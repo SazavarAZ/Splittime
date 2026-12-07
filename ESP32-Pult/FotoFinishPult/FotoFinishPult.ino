@@ -42,8 +42,13 @@
 // ---------- Настройки ----------
 #define PULT_LR 1                         // 1 — радио в режиме Long Range (так же должен быть собран мост)
 static const char* PULT_ID = "FFPULT1";
-static const char* FW_VERSION = "2.1";          // версия прошивки пульта (экран, сервис, событие «V»)
-static const char* FW_DATE    = "06.12.2026";
+static const char* FW_VERSION = "2.2";          // версия прошивки пульта (экран, сервис, событие «V»)
+static const char* FW_DATE    = "08.12.2026";
+// 2.2 — 08.12.2026: после сброса (#c — «Сброс» на пульте или из приложения) датчик 2–3 с занят и отвергает команды
+// (проверено на датчике 25.11.2026). Раньше пульт тут же слал следующему в очереди номер и «старт готов» — датчик мог
+// их не принять, а спортсмен уходил без времени. Теперь 3 с после сброса отсчёт не начинается. Таймеры экрана,
+// зуммера и подтверждения очистки — без сбоя при переполнении millis() (через 49 суток работы).
+static const uint32_t RESET_SETTLE_MS = 3000;   // сколько датчик занят после сброса
 static const uint16_t COUNT_SEC = 5;          // отсчёт зуммером перед стартом
 static const uint16_t DEFAULT_SEC = 10;       // минимальный интервал от предыдущего старта, если не задан
 static const float VBAT_WARN = 3.40f;         // предупреждение о разряде
@@ -106,6 +111,7 @@ int screen = SCR_START;
 bool menuMode = false;
 int menuEdit = 0;              // 1 — ввод интервала по умолчанию
 uint32_t clearConfirmUntil = 0;
+uint32_t settleUntil = 0;               // до этого момента после сброса датчик занят — номер и «старт готов» не шлём
 char entry[4] = {0}; int entryLen = 0; uint32_t entryAt = 0;
 String flashText; uint32_t flashUntil = 0; bool flashInverse = false;
 uint8_t brightness = 3;        // 0..3
@@ -506,7 +512,10 @@ void removeFromQueue(uint16_t bib) {
 }
 
 // Начать 5-секундный отсчёт для первого в очереди
+bool sensorSettling() { return settleUntil && (int32_t)(settleUntil - millis()) > 0; }
+
 void beginCountdown() {
+  if (sensorSettling()) return;   // датчик ещё занят после сброса — отсчёт начнёт autoStartLoop, когда освободится
   // Как в приложении: сначала номер стартующего (#n — его покажет датчик и запишет в «Start n»),
   // затем «Старт готов» (#T). #T — с задержкой, чтобы команды не пришли на датчик в обратном порядке.
   if (!armed && armAt == 0 && qn > 0) {
@@ -527,6 +536,7 @@ void pressStart() {
   if (!bridgeOnline) { flash("НЕТ СВЯЗИ С МОСТОМ", 2000, true); beep(400); return; }
   if (!sensorConnected) { flash("НЕТ ДАТЧИКА - СТАРТ НЕЛЬЗЯ", 2000, true); beep(400); return; }
   autoPaused = false;
+  if (sensorSettling()) { flash("ДАТЧИК ЗАНЯТ - 3 С", 1500); return; }   // отсчёт начнётся сам, когда датчик освободится
   if (cdState == CD_IDLE) beginCountdown();
 }
 
@@ -551,7 +561,7 @@ void autoStartLoop() {
     return;
   }
   if (cdState == CD_IDLE) {
-    if (autoPaused || !bridgeOnline || !sensorConnected || entryLen) return;
+    if (autoPaused || !bridgeOnline || !sensorConnected || entryLen || sensorSettling()) return;
     uint32_t ready = lastStartMs ? lastStartMs + (uint32_t)queueArr[0].sec * 1000 : 0;
     uint32_t earliest = lastEnqueueMs + 1000;            // секунда, чтобы стартёр увидел номер
     if (ready > earliest) earliest = ready;
@@ -676,6 +686,8 @@ void markDnf() {
 }
 
 void clearCourseState() {
+  settleUntil = millis() + RESET_SETTLE_MS;   // приложение прислало «C» после своего #c — датчик занят
+  if (!settleUntil) settleUntil = 1;
   cn = 0;
   saveCourse();
   armed = false;
@@ -686,6 +698,8 @@ void clearCourseState() {
 
 void resetCourse() {
   sendSensor("#c");
+  settleUntil = millis() + RESET_SETTLE_MS;
+  if (!settleUntil) settleUntil = 1;
   sendEvent("C");             // приложение тоже очищает «На трассе»
   cn = 0;
   saveCourse();
@@ -816,7 +830,7 @@ void onMenuKey(char k) {
     case '3': sendSensor("#T"); armed = true; flash("СТАРТ ГОТОВ", 1500); menuMode = false; break;
     case '4': brightness = (brightness + 1) % 4; oled.setContrast(40 + brightness * 70); prefs.putUChar("bright", brightness); break;
     case '5':
-      if (millis() < clearConfirmUntil) {
+      if (clearConfirmUntil && (int32_t)(clearConfirmUntil - millis()) > 0) {
         while (qn) removeLastQueued();
         cdState = CD_IDLE; menuMode = false; flash("ОЧЕРЕДЬ ОЧИЩЕНА", 1500);
       } else { clearConfirmUntil = millis() + 3000; flash("НАЖМИТЕ 5 ЕЩЁ РАЗ", 3000); }
@@ -1036,7 +1050,7 @@ void render() {
   if (millis() - last < 100) return;
   last = millis();
   oled.clearBuffer();
-  if (millis() < flashUntil) drawFlash();
+  if (flashUntil && (int32_t)(flashUntil - millis()) > 0) drawFlash();
   else if (menuMode) drawMenu();
   else if (screen == SCR_START) drawStart();
   else if (screen == SCR_QUEUE) drawQueue();
@@ -1097,7 +1111,7 @@ void loop() {
   powerLoop();
   ledLoop();
   if (entryLen && millis() - entryAt > 15000) { entryLen = 0; entry[0] = 0; }
-  if (buzzUntil && millis() > buzzUntil) { digitalWrite(PIN_BUZZ, LOW); buzzUntil = 0; }
+  if (buzzUntil && (int32_t)(millis() - buzzUntil) > 0) { digitalWrite(PIN_BUZZ, LOW); buzzUntil = 0; }
   render();
   delay(5);
 }

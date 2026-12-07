@@ -152,7 +152,7 @@ struct TrainingStats {
     static func ruSeconds(_ v: Double?) -> String {
         guard let v else { return "" }
         // Сотые без округления — как на экране и в протоколе.
-        let cs = Int((max(0, v) * 100 + 0.001).rounded(.down))
+        let cs = Int((max(0, v) * 100 + TimeParser.slackCS).rounded(.down))
         return String(format: "%d,%02d", cs / 100, cs % 100)
     }
 

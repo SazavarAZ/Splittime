@@ -197,7 +197,8 @@ struct StatsView: View {
                         Button { share = exportItem(stats) } label: {
                             Label("CSV — протокол (номера и попытки)", systemImage: "doc.plaintext")
                         }
-                        Button { share = fisItem(stats) } label: {
+                        // FIS XML: время до сотых без округления — места как в протоколе соревнования (08.12.2026).
+                        Button { share = fisItem(TrainingStats(filtered, fis: true)) } label: {
                             Label("FIS XML — для программ соревнований", systemImage: "chevron.left.forwardslash.chevron.right")
                         }
                         Divider()

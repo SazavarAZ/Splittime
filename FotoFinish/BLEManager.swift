@@ -247,6 +247,27 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var startRefusal: StartRefusal?
     func clearStartRefusal() { startRefusal = nil }
 
+    /// Последняя команда, которую пульт отправил датчику («@pult cmd #T»), и когда.
+    private(set) var lastPultCommand: (text: String, date: Date)?
+    /// Датчик ответил отказом («Invalid action») на номер или «старт готов» от пульта: пульт считает старт
+    /// взведённым, а датчик — нет, спортсмен уйдёт без времени. Раньше это видно не было (проверка 08.12.2026).
+    @Published private(set) var pultStartRefusedAt: Date?
+    func clearPultStartRefusal() { pultStartRefusedAt = nil }
+
+    /// Отказ датчика относится к команде пульта: она — последняя из команд датчику и не старше 4 с.
+    static func refusalIsPults(pult: (text: String, date: Date)?, phone: (text: String, date: Date)?, now: Date = Date()) -> Bool {
+        guard let p = pult, now.timeIntervalSince(p.date) < 4 else { return false }
+        let t = p.text.lowercased()
+        guard t == "#t" || t.hasPrefix("#n") else { return false }
+        return phone.map { $0.date < p.date } ?? true
+    }
+
+    /// Пульт слал датчику команду меньше 1,6 с назад — мост наш сброс (#c) не пропустит («датчик занят пультом»),
+    /// и очищать трассу пульта тогда нельзя: пульт забыл бы, кто едет, а датчик продолжил бы отсчёт (08.12.2026).
+    static func pultHoldsChannel(_ pult: (text: String, date: Date)?, now: Date = Date()) -> Bool {
+        pult.map { now.timeIntervalSince($0.date) < 1.6 } ?? false
+    }
+
     /// Часы датчика: поставлены ли они с этого телефона после подключения к датчику.
     enum ClockState: Equatable { case notSet, sending, set(Date), refused }
     @Published private(set) var clockState: ClockState = .notSet
@@ -292,7 +313,10 @@ final class BLEManager: NSObject, ObservableObject {
                 else if reply == .ok || refused { clockFailed() }
             }
         }
-        if reply == .invalidAction, let last = lastSensorCommand, Date().timeIntervalSince(last.date) < 4,
+        if reply == .invalidAction, Self.refusalIsPults(pult: lastPultCommand, phone: lastSensorCommand) {
+            pultStartRefusedAt = Date()
+            addLog(.error, "датчик не принял команду пульта \(lastPultCommand?.text ?? "")")
+        } else if reply == .invalidAction, let last = lastSensorCommand, Date().timeIntervalSince(last.date) < 4,
            last.text == Cmd.sync || last.text.lowercased().hasPrefix("#n") {
             // Сверка после установки часов — не старт спортсмена: карточку «Датчик не принял старт» не показываем.
             if clockSync == .running, last.text == Cmd.sync { clockSyncRefused() }
@@ -388,6 +412,11 @@ final class BLEManager: NSObject, ObservableObject {
     }
     private var sensorBatteryTimer: Timer?
     private var lastSensorLineAt = Date.distantPast
+    /// Задержка строк датчика по пути мост → телефон (по отметкам «@ts» моста 2.8).
+    private var lineDelay = BridgeLineDelay()
+    /// Когда текущая строка датчика пришла на мост, по часам телефона: время прихода минус задержка доставки.
+    /// Без отметок моста — время прихода на телефон. Читается в `onSensorLine`.
+    private(set) var lineArrivedAt = Date()
     private var sensorLowWarned = false
 
     /// Раз в 5 минут спрашивать заряд датчика (#e) — только в паузе, когда датчик молчит
@@ -1145,7 +1174,7 @@ final class BLEManager: NSObject, ObservableObject {
         if text.lowercased().hasPrefix("#n") || text.lowercased() == "#c" { startRefusal = nil }
         hapticTap()
         // Сброс датчика из приложения — пульт тоже очищает свой список «на трассе».
-        if text.lowercased() == "#c", pult.online {
+        if text.lowercased() == "#c", pult.online, !Self.pultHoldsChannel(lastPultCommand) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.send("@pult C") }
         }
     }
@@ -1638,6 +1667,7 @@ final class BLEManager: NSObject, ObservableObject {
             }
         case .pult(let payload):
             let event = PultEvent.parse(payload)
+            if case .command(let c) = event { lastPultCommand = (c.trimmingCharacters(in: .whitespaces), Date()) }
             if case .status(_, let mv?, let ch) = event, mv > 0 { BatteryWatch.shared.pult(millivolts: mv, charging: ch) }
             let wasOnline = pult.online
             if let text = pult.apply(event) {
@@ -1683,6 +1713,8 @@ final class BLEManager: NSObject, ObservableObject {
         case .operatorRequest(let who):
             operatorRequest = who
             if let who { addLog(.info, "мост: телефон \(who) просит роль оператора") }
+        case .stamp(let ms):
+            lineDelay.stamp(ms: ms, at: Date())
         case .other:
             addLog(.info, "мост: " + raw)
         }
@@ -1703,6 +1735,9 @@ final class BLEManager: NSObject, ObservableObject {
         recentReceived.insert(line, at: 0)
         if recentReceived.count > 20 { recentReceived.removeLast() }
         lastSensorLineAt = Date()
+        let delay = lineDelay.lineArrived(at: lastSensorLineAt)
+        lineArrivedAt = lastSensorLineAt.addingTimeInterval(-delay)
+        if delay >= 1 { addLog(.info, String(format: "строка датчика шла от моста %.1f с — момент взят по отметке моста", delay)) }
         noteSensorReply(line)
         onSensorLine?(line)
     }

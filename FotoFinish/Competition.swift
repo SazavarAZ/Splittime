@@ -38,11 +38,11 @@ struct Competition: Codable, Identifiable, Equatable {
 
 /// Правила FIS для протокола: время — до сотых без округления (31.479 → 31.47).
 enum FIS {
-    static func hundredths(_ s: Double) -> Double { (s * 100 + 0.001).rounded(.down) / 100 }
+    static func hundredths(_ s: Double) -> Double { (s * 100 + TimeParser.slackCS).rounded(.down) / 100 }
 
     /// «31.47», «1:02.50».
     static func format(_ s: Double) -> String {
-        let cs = Int((s * 100 + 0.001).rounded(.down))   // запас — от ошибок сложения сотых
+        let cs = Int((s * 100 + TimeParser.slackCS).rounded(.down))   // запас — от ошибок сложения сотых
         let m = cs / 6000, rest = cs % 6000
         let sec = String(format: "%d.%02d", rest / 100, rest % 100)
         return m > 0 ? "\(m):" + (rest < 1000 ? "0" : "") + sec : sec

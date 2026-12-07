@@ -13,6 +13,8 @@ struct SkiRaceView: View {
     @EnvironmentObject var roster: RosterStore
     @State private var showConditions = false
     @State private var attemptsUsed: Int?
+    /// Набрали № 999 — это номер пробного заезда: его финиш не попадает в протокол.
+    @State private var trialBibTyped = false
     /// Classic ведёт одного спортсмена: спросить, прежде чем новым стартом сбросить время того, кто на трассе.
     @State private var overrideRunner: Int?
     @ObservedObject private var competitions = CompetitionStore.shared
@@ -226,6 +228,11 @@ struct SkiRaceView: View {
             // Новое значение — из параметра: `variant` в этом замыкании ещё прежний, и режим откатывался.
             .onChange(of: variantRaw) { raw in session.variant = RaceVariant(rawValue: raw) ?? .ski }
             .sheet(isPresented: $showConditions) { ConditionsEditor(date: results.currentDay) }
+            .alert("№ 999 — номер пробного заезда", isPresented: $trialBibTyped) {
+                Button("Понятно", role: .cancel) {}
+            } message: {
+                Text("Финиш с этим номером не попадает в протокол. Дайте спортсмену другой номер.")
+            }
             .alert("№ \(attemptsUsed.map { String(format: "%03d", $0) } ?? "") уже использовал все попытки",
                    isPresented: Binding(get: { attemptsUsed != nil }, set: { if !$0 { attemptsUsed = nil } })) {
                 Button("Понятно", role: .cancel) {}
@@ -943,6 +950,7 @@ struct SkiRaceView: View {
 
                 // Датчик отказался принять старт — показываем сразу здесь, а не в журнале.
                 if let refusal = ble.startRefusal { startRefusalCard(refusal) }
+                if let at = ble.pultStartRefusedAt, Date().timeIntervalSince(at) < 120 { pultRefusalCard }
 
                 // Красная проверка, из-за которой время потеряется, — «СТАРТ» закрыт до «Стартовать всё равно».
                 if readinessBlocked { readinessBlockCard }
@@ -966,6 +974,20 @@ struct SkiRaceView: View {
                 }
             }
         }
+    }
+
+    /// Датчик не принял номер или «старт готов» от пульта: пульт считает старт взведённым, а датчик — нет.
+    private var pultRefusalCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Датчик не принял старт с пульта", systemImage: "exclamationmark.octagon.fill")
+                .font(.headline).foregroundStyle(Theme.worst)
+            Text("Задержите спортсмена: калитка не взведена, время не пойдёт. Повторите «Старт готов» на пульте («D» → «3») или нажмите на пульте «Сброс» и стартуйте заново.")
+                .font(.caption).foregroundStyle(Theme.secondary)
+            Button("Понятно") { ble.clearPultStartRefusal() }
+                .buttonStyle(.bordered).font(.caption.weight(.semibold))
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.worst.opacity(0.12)))
     }
 
     /// Датчик ответил «Invalid action» на номер или «старт готов»: спортсмен числится на трассе, а датчик не взведён.
@@ -1075,6 +1097,9 @@ struct SkiRaceView: View {
     private func start(force: Bool = false) {
         let number = bib
         guard number > 0 else { Haptics.error(); return }
+        // № 999 — номер пробного заезда: мост пишет его финиш в журнал, и при загрузке журнала такой финиш
+        // не принимается в протокол. Спортсмену этот номер давать нельзя (проверка 08.12.2026).
+        guard number != TrialRun.bib else { trialBibTyped = true; Haptics.error(); return }
         // Второе нажатие подряд (дрожание пальца, перчатки) взвело бы датчик на следующий по очереди номер,
         // и результат первого спортсмена достался бы ему.
         if !force, Date().timeIntervalSince(lastStartTap) < 1.2 { Haptics.error(); return }

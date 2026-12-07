@@ -79,6 +79,8 @@ enum BridgeMessage: Equatable {
     case pult(String)        // «@pult …» — события выносного стартового пульта
     case battery(BridgeBattery?)   // «@bat 3950mV [charging]» или «@bat none» (питание от USB)
     case operatorRequest(String?)  // роль оператора просит другой телефон (адрес); nil — запрос снят
+    /// «@ts <мс>» — мост 2.8 перед каждой строкой датчика: когда она пришла на мост, по часам моста (мс с включения).
+    case stamp(UInt64)
     case other(String)
 
     static func parse(_ line: String) -> BridgeMessage? {
@@ -137,6 +139,9 @@ enum BridgeMessage: Equatable {
             return .logDone(count: p.count > 2 ? Int(p[2]) ?? 0 : 0, last: p.count > 3 ? Int(p[3]) ?? 0 : 0)
         case "@pong":
             return .pong
+        case "@ts":
+            guard let ms = UInt64(arg1) else { return .other(line) }
+            return .stamp(ms)
         case "@bat":
             guard arg1 != "none", let mv = Int(arg1.replacingOccurrences(of: "mV", with: "")) else { return .battery(nil) }
             return .battery(BridgeBattery(millivolts: mv, charging: tail.contains("charging")))
@@ -273,7 +278,7 @@ struct LineSplitter {
 
     private static let bridgeTokens = ["@state ", "@dev ", "@scan ", "@err ", "@ok ", "@auth ", "@help",
                                        "@rec ", "@logged ", "@log ", "@loginfo ", "@pong", "@wifi ",
-                                       "@pult ", "@bat ", "@warn "]
+                                       "@pult ", "@bat ", "@warn ", "@ts ", "@operator "]
 
     /// «12.345@state connected HC-06» → ["12.345", "@state connected HC-06"].
     static func splitGluedBridgeLine(_ text: String) -> [String] {
@@ -475,6 +480,46 @@ enum SensorReply: Equatable {
     }
 }
 
+/// Задержка доставки строки датчика от моста до телефона (рывок Wi-Fi, повтор пакетов). Мост 2.8 шлёт «@ts <мс>»
+/// перед каждой строкой датчика: когда она пришла на мост, по его часам. Часы моста и телефона не связаны, поэтому
+/// у каждой строки «пришло на телефон − отметка моста» = постоянный сдвиг + задержка этой строки. Наименьший сдвиг
+/// за 30 минут — доставка без задержки; задержка строки — её сдвиг минус наименьший. Ход часов моста и телефона
+/// за 30 минут расходится на сотые доли секунды (кварц ±20 млн⁻¹).
+/// Зачем: в последовательном старте финиш ищет «своего» по моменту старта = пришло − время заезда. Строка, опоздавшая
+/// на 3–6 с, находила того, кто стартовал на эти секунды позже (стресс-проверка 08.12.2026: при стартах через 3–6 с —
+/// до 10 % финишей чужому номеру, половина без пометки). Без отметок моста (прошивка до 2.8) задержка — 0, как раньше.
+struct BridgeLineDelay {
+    private var samples: [(at: Date, offset: TimeInterval)] = []
+    private var lastMs: UInt64?
+    private var pending: (ms: UInt64, at: Date)?
+    static let window: TimeInterval = 1800
+    /// Больше — не верим (сбой часов или отметка не от этой строки).
+    static let maxDelay: TimeInterval = 120
+
+    /// Пришла отметка моста — относится к следующей строке датчика.
+    mutating func stamp(ms: UInt64, at now: Date) {
+        // Мост перезапустился — его часы начались заново. Небольшой откат (строки двух телефонов, повтор) — не перезапуск.
+        if let last = lastMs, ms + 5000 < last { samples.removeAll() }
+        lastMs = ms
+        pending = (ms, now)
+    }
+
+    /// Пришла строка датчика: на сколько секунд она опоздала по пути мост → телефон (0 — нет отметки).
+    mutating func lineArrived(at now: Date) -> TimeInterval {
+        guard let p = pending else { return 0 }
+        pending = nil
+        guard now.timeIntervalSince(p.at) < 1 else { return 0 }   // отметка не от этой строки
+        let offset = now.timeIntervalSince1970 - Double(p.ms) / 1000
+        samples.removeAll { now.timeIntervalSince($0.at) > Self.window }
+        if let m = samples.map({ $0.offset }).min(), abs(offset - m) > 3600 { samples.removeAll() }
+        samples.append((now, offset))
+        if samples.count > 300 { samples.removeFirst(samples.count - 300) }
+        let base = samples.map { $0.offset }.min() ?? offset
+        let delay = offset - base
+        return delay > Self.maxDelay ? 0 : max(0, delay)
+    }
+}
+
 /// Время из ответа датчика: «Fin: 00-00-31-48» → 31.48 с, «00:12.345» → 12.345 с, «1:02,50» → 62.5 с.
 enum TimeParser {
     private static let pattern = try! NSRegularExpression(
@@ -494,6 +539,12 @@ enum TimeParser {
         return total
     }
 
+    /// Запас при отбрасывании до сотых — только от ошибок вычислений с двоичными дробями (31,48 хранится как
+    /// 31,4799999…), в сотых долях секунды. Было 0,001 сотой (0,00001 с): время с поправкой хода часов у самой границы
+    /// сотой поднималось вверх — 18,6099 → «18.61» вместо «18.60» по FIS, около 0,1 % значений (проверка 08.12.2026).
+    /// Ошибки вычислений с сотыми — меньше 1e-9 сотой, запас 1e-5 их перекрывает с большим запасом.
+    static let slackCS: Double = 0.00001
+
     /// Точное значение — для хранения и правки вручную: 12.345 → «12.345», 62.5 → «1:02.500».
     static func precise(_ s: Double) -> String {
         let ms = Int((s * 1000).rounded())
@@ -505,7 +556,7 @@ enum TimeParser {
     /// Для экрана и протоколов — сотые, как их отдаёт датчик: 31.48 → «31.48», 62.5 → «1:02.50».
     /// Тысячные (бывают только у времени, введённого вручную) отбрасываются без округления, как в FIS.
     static func format(_ s: Double) -> String {
-        let cs = Int((max(0, s) * 100 + 0.001).rounded(.down))
+        let cs = Int((max(0, s) * 100 + Self.slackCS).rounded(.down))
         let minutes = cs / 6000
         let rest = cs % 6000
         return minutes > 0 ? String(format: "%d:%02d.%02d", minutes, rest / 100, rest % 100)

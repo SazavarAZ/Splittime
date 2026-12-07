@@ -118,7 +118,8 @@ final class RaceSession: ObservableObject {
         get { defaults.object(forKey: SettingKey.nextBib) as? Int ?? 1 }
         set {
             objectWillChange.send()
-            defaults.set(min(999, max(0, newValue)), forKey: SettingKey.nextBib)
+            // 999 — номер пробного заезда (`TrialRun.bib`), спортсменам его не предлагаем.
+            defaults.set(min(998, max(0, newValue)), forKey: SettingKey.nextBib)
         }
     }
 

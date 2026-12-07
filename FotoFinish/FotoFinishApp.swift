@@ -146,6 +146,9 @@ struct FotoFinishApp: App {
         let importRecord: (BridgeRecord) -> Bool = { [weak store, weak race, weak lanes] rec in
             // Строки пробного заезда из журнала моста — не результаты.
             if TrialRun.shared.covers(text: rec.text, at: rec.date) { return false }
+            // № 999 в журнале — номер пробного заезда (мост пишет последний «#n»). Пробные заезды приложение помнит
+            // только до перезапуска, и «Загрузить всю историю с моста» вносила их в протокол как «№ 999» (08.12.2026).
+            if rec.athlete == TrialRun.bib { return false }
             if rec.isNew, let date = rec.date, journalStart(rec.text, date) { return false }
             guard let results = store, let session = race,
                   !results.hasBridgeSeq(rec.seq, text: rec.text), ResultDetector.looksLikeTime(rec.text) else { return false }
@@ -258,7 +261,8 @@ struct FotoFinishApp: App {
                 if session.variant != .turn || session.onCourse.isEmpty { pendingSplits = [:] }
                 // Момент старта — по часам датчика из строки «Start n: гг/мм/дд чч-мм-сс», если строка дошла
                 // с задержкой (повторы в эфире, переподключение). Часы телефона — только когда строка дошла.
-                let received = Date()
+                // Момент прихода на мост (мост 2.8 присылает отметку): рывок Wi-Fi телефона не сдвигает старт.
+                let received = ble.lineArrivedAt
                 let crossed = SensorStartClock.shared.crossing(line: line, receivedAt: received)
                 // Строка старта опоздала (мост досылает накопленное после пропадания связи) — финиш, пришедший
                 // с ней одной пачкой, тоже опоздал: его момент считается от старта, а не от прихода.
@@ -288,7 +292,8 @@ struct FotoFinishApp: App {
             // Лыжи и последовательный старт: результат — тому, чей старт был «время забега» назад,
             // иначе первому стартовавшему из тех, кто на трассе.
             let queued = session.variant != .parallel
-            let arrived = Date()
+            // Момент прихода строки на мост, если мост прислал отметку (2.8), иначе — на телефон.
+            let arrived = ble.lineArrivedAt
             let runTime = TimeParser.seconds(from: line)
             var match = queued ? session.finisherMatch(runTime: runTime, at: arrived) : nil
             // Финиш в запоздавшей пачке (Wi-Fi телефона пропадал, мост досылает старт и финиш вместе):

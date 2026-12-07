@@ -33,7 +33,10 @@ final class TimingTests: XCTestCase {
         let r = RaceResult(date: Date(), athlete: 1, mode: "Лыжи", text: "Res: 00:00:30:00")
         XCTAssertEqual(r.seconds!, 30, accuracy: 1e-9)
         ClockCorrection.ppm = ClockCorrection.measuredPPM
-        XCTAssertEqual(r.seconds!, 29.920, accuracy: 1e-9)
+        XCTAssertEqual(r.seconds!, 29.9196, accuracy: 1e-9)
+        // По FIS лишнее отбрасывается: 29,9196 → «29.91». Прежнее округление до тысячных давало «29.92» (08.12.2026).
+        XCTAssertEqual(TimeParser.format(r.seconds!), "29.91")
+        XCTAssertEqual(FIS.hundredths(r.seconds!), 29.91, accuracy: 1e-9)
         XCTAssertEqual(r.rawSeconds!, 30, accuracy: 1e-9)
         var hand = r
         hand.manual = true

@@ -2414,6 +2414,59 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(FISXMLExport.e("A&B<"), "A&amp;B&lt;")
     }
 
+    /// FIS XML строится по времени до сотых: 31,481 и 31,489 — одно место, как в протоколе соревнования (08.12.2026).
+    func testFISXMLTiesByHundredths() {
+        let t0 = Date(timeIntervalSince1970: 1_796_600_000)
+        var a = RaceResult(date: t0, athlete: 5, mode: "Лыжи", text: "31.489"); a.manual = true
+        var b = RaceResult(date: t0.addingTimeInterval(60), athlete: 6, mode: "Лыжи", text: "31.481"); b.manual = true
+        let xml = FISXMLExport.make(TrainingStats([a, b], fis: true), header: .init(date: t0), bySum: false)
+        XCTAssertEqual(xml.components(separatedBy: "<Rank>1</Rank>").count - 1, 2)
+        XCTAssertFalse(xml.contains("<Rank>2</Rank>"))
+    }
+
+    /// Мост 2.8: «@ts <мс>» перед строкой датчика — задержка доставки считается от самой быстрой строки (08.12.2026).
+    func testBridgeLineDelay() {
+        XCTAssertEqual(BridgeMessage.parse("@ts 123456"), .stamp(123456))
+        XCTAssertEqual(BridgeMessage.parse("@ts x"), .other("@ts x"))
+        XCTAssertEqual(LineSplitter.splitGluedBridgeLine("Fin: 00-00-31-48@ts 5000"), ["Fin: 00-00-31-48", "@ts 5000"])
+        var d = BridgeLineDelay()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        // Строки приходят через 0,2 с после моста, одна — застряла на 4,5 с.
+        XCTAssertEqual(d.lineArrived(at: t0), 0)                       // без отметки — 0, как со старым мостом
+        d.stamp(ms: 10_000, at: t0.addingTimeInterval(0.2)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(0.2)), 0, accuracy: 1e-6)
+        d.stamp(ms: 40_000, at: t0.addingTimeInterval(30.3)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(30.3)), 0.1, accuracy: 1e-6)
+        d.stamp(ms: 70_000, at: t0.addingTimeInterval(64.7)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(64.7)), 4.5, accuracy: 1e-6)
+        d.stamp(ms: 80_000, at: t0.addingTimeInterval(70.15)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(70.15)), 0, accuracy: 1e-6)
+        // Отметка не от этой строки (пришла давно) — не учитывается.
+        d.stamp(ms: 90_000, at: t0.addingTimeInterval(80)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(82)), 0)
+        // Мост перезапустился (часы с нуля) — история сброшена, задержка не выдумывается.
+        d.stamp(ms: 1_000, at: t0.addingTimeInterval(100)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(100)), 0)
+    }
+
+    /// № 999 — номер пробного заезда: «следующий номер» его не предлагает (08.12.2026).
+    func testTrialBibIsReserved() {
+        let session = RaceSession(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        XCTAssertEqual(TrialRun.bib, 999)
+        session.nextBib = 999
+        XCTAssertEqual(session.nextBib, 998)
+        session.started(998)
+        XCTAssertEqual(session.nextBib, 998)
+    }
+
+    /// Отказ датчика относится к пульту, только если команда пульта — последняя и свежая; очистку трассы пульта
+    /// не шлём, пока мост держит канал за пультом (08.12.2026).
+    func testPultCommandRefusalAndChannel() {
+        let now = Date()
+        XCTAssertTrue(BLEManager.refusalIsPults(pult: ("#T", now.addingTimeInterval(-1)), phone: nil, now: now))
+        XCTAssertTrue(BLEManager.refusalIsPults(pult: ("#n005", now.addingTimeInterval(-1)), phone: ("?z", now.addingTimeInterval(-3)), now: now))
+        XCTAssertFalse(BLEManager.refusalIsPults(pult: ("#T", now.addingTimeInterval(-2)), phone: ("#T", now.addingTimeInterval(-1)), now: now))
+        XCTAssertFalse(BLEManager.refusalIsPults(pult: ("#T", now.addingTimeInterval(-5)), phone: nil, now: now))
+        XCTAssertFalse(BLEManager.refusalIsPults(pult: ("#c", now.addingTimeInterval(-1)), phone: nil, now: now))
+        XCTAssertTrue(BLEManager.pultHoldsChannel(("#T", now.addingTimeInterval(-1)), now: now))
+        XCTAssertFalse(BLEManager.pultHoldsChannel(("#T", now.addingTimeInterval(-2)), now: now))
+        XCTAssertFalse(BLEManager.pultHoldsChannel(nil, now: now))
+    }
+
     func testLiveAthletesForParents() {
         let cal = Calendar.current
         let today = cal.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!

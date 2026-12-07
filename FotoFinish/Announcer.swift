@@ -26,7 +26,7 @@ final class Announcer {
 
     /// «31 и 25», «1 мин 2 и 05» — сотые без округления, как в протоколе FIS.
     static func timeWords(_ s: Double) -> String {
-        let cs = Int((s * 100 + 0.001).rounded(.down))
+        let cs = Int((s * 100 + TimeParser.slackCS).rounded(.down))
         let m = cs / 6000, sec = (cs % 6000) / 100, h = cs % 100
         let tail = String(format: "%02d", h)
         return m > 0 ? "\(m) мин \(sec) и \(tail)" : "\(sec) и \(tail)"
