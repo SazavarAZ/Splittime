@@ -799,7 +799,12 @@ final class SensorReplyTests: XCTestCase {
         XCTAssertEqual(Appearance(rawValue: "x") ?? .dark, .dark)   // по умолчанию — как раньше, тёмная
     }
 
-    func testBridgePasswordMovesToKeychain() {
+    func testBridgePasswordMovesToKeychain() throws {
+        // Автопроверка на GitHub собирает без подписи — там у симулятора нет доступа к связке ключей.
+        let probe = "test-probe-\(UUID().uuidString)"
+        Keychain.save("1", account: probe)
+        defer { Keychain.delete(probe) }
+        try XCTSkipIf(Keychain.read(probe) == nil, "связка ключей недоступна (сборка без подписи)")
         let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
         Keychain.delete(BLEManager.bridgePasswordAccount)
         defer { Keychain.delete(BLEManager.bridgePasswordAccount) }
