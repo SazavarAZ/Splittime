@@ -780,7 +780,8 @@ void handleAppCommand(String cmd) {
     flash("СБРОС ИЗ ПРИЛОЖЕНИЯ", 1500);
   } else if (k == 'W' && sp > 0) {   // «W <был> <стал>» — приложение поправило номер последнего финиша
     uint16_t was = a.substring(0, sp).toInt(), now = a.substring(sp + 1).toInt();
-    for (int i = 0; i < rn; i++) if (results[i].bib == was) {
+    // Только среди трёх последних: повтор того же «W» (пульт досылает события после обрыва) не трогает старые записи.
+    for (int i = 0; i < rn && i < 3; i++) if (results[i].bib == was) {
       results[i].bib = now;
       String t = String(results[i].txt);
       if (bestTxt == String(was) + " " + t) bestTxt = String(now) + " " + t;

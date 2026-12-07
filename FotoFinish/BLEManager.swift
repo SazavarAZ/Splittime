@@ -1471,6 +1471,10 @@ final class BLEManager: NSObject, ObservableObject {
     func setBridgePassword(_ newPassword: String, ownerPassword: String = "") {
         let pw = newPassword.trimmingCharacters(in: .whitespaces)
         guard Self.canSetBridgePassword(pw), isBridge, case .ready = status else { return }
+        if bridgePhones > 1, bridgeRole == .observer {
+            passwordChange = .refused("оператор на мосту — другой телефон: сначала «Стать оператором»")
+            return
+        }
         pendingBridgePassword = pw
         passwordChange = .sending
         bridgeCommand(Self.setPasswordCommand(pw, owner: ownerPassword))
