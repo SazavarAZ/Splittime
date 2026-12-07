@@ -408,6 +408,31 @@ final class ModeEdgeTests: XCTestCase {
         XCTAssertEqual(s.onCourse.map(\.bib), [2, 1])
     }
 
+    /// Аудит 08.12.2026: старты через 4 с, строка финиша № 1 опоздала на 5 с (повтор на пути датчик → мост).
+    /// По времени она ближе к старту № 2 — номер уходит ему, но с пометкой «возможно, это № 001».
+    /// Обгон со строкой, пришедшей вовремя, — без пометки.
+    func testLateFinishLineFlagsEarlierRider() {
+        let s = session()
+        s.variant = .turn
+        let t0 = Date()
+        s.started(1, at: t0, crossed: true)
+        s.started(2, at: t0.addingTimeInterval(4), crossed: true)
+        let late = s.finisherMatch(runTime: 30.0, at: t0.addingTimeInterval(35))
+        XCTAssertEqual(late.bib, 2)
+        XCTAssertTrue(late.ambiguous)
+        XCTAssertEqual(s.lateRival(of: 2, runTime: 30.0, at: t0.addingTimeInterval(35)), 1)
+        XCTAssertTrue(s.doubtNote(for: 2, runTime: 30.0, at: t0.addingTimeInterval(35)).contains("001"))
+        // № 2 обогнал № 1, строка пришла через 0,3 с — совпадение точное, пометки нет.
+        let overtake = s.finisherMatch(runTime: 28.0, at: t0.addingTimeInterval(32.3))
+        XCTAssertEqual(overtake.bib, 2)
+        XCTAssertFalse(overtake.ambiguous)
+        // Стартовавший раньше больше чем на 8 с до ожидаемого старта — опозданием не объяснить.
+        XCTAssertNil(s.lateRival(of: 2, runTime: 20.0, at: t0.addingTimeInterval(35)))
+        // Шорт-трек не проверяем.
+        s.variant = .shortTrack
+        XCTAssertNil(s.lateRival(of: 2, runTime: 30.0, at: t0.addingTimeInterval(35)))
+    }
+
     /// Старты через 3 с, финиш 4,0 с на пятой секунде: оба старта подходят — пометка «под сомнением».
     func testCloseStartsAreAmbiguous() {
         let s = session()

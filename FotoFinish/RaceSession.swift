@@ -260,7 +260,8 @@ final class RaceSession: ObservableObject {
             hadCandidates = !candidates.isEmpty
             if let best = candidates.first, best.1 <= Self.matchTolerance {
                 let rival = candidates.dropFirst().first
-                let ambiguous = rival.map { $0.1 <= Self.matchTolerance && $0.1 - best.1 < Self.ambiguityGap } ?? false
+                let close = rival.map { $0.1 <= Self.matchTolerance && $0.1 - best.1 < Self.ambiguityGap } ?? false
+                let ambiguous = close || lateRival(of: best.0, runTime: runTime, at: now) != nil
                 return (best.0, true, false, ambiguous)
             }
             // Шорт-трек: после круга спортсмен остаётся на трассе, поэтому «первый на трассе» — чаще всего
@@ -299,6 +300,41 @@ final class RaceSession: ObservableObject {
 
     /// Второй старт ближе к ожидаемому, чем на столько секунд, — выбор между ними ненадёжен.
     static let ambiguityGap: TimeInterval = 1.5
+
+    /// На сколько строка финиша может опоздать на пути датчик → плата А → мост (повторы Bluetooth и радио).
+    /// Отметка «@ts» моста 2.8 этот участок не видит (аудит 08.12.2026).
+    static let lateLineWindow: TimeInterval = 8
+    /// Строка своего финиша при обычной доставке расходится с его стартом не больше чем на столько:
+    /// такое совпадение — его финиш, а не чужой опоздавший (обгон — обычное дело при частых стартах).
+    static let cleanFit: TimeInterval = 0.9
+
+    /// Строка финиша только опаздывает, раньше она не приходит. Если финиш достался `bib`, но совпал с его
+    /// стартом неточно (больше `cleanFit`), а на трассе ещё едет стартовавший раньше него, и строка,
+    /// опоздав не больше `lateLineWindow`, могла быть его, — номер этого соперника (старты через 3–6 с:
+    /// финиш с задержкой 3 с и больше уходил соседу без пометки). В симуляции (8 тысяч финишей) это убрало
+    /// чужие номера без пометки при рывках связи и не добавило ни одной лишней пометки.
+    /// Шорт-трек — круги, там порядок другой — не проверяем.
+    func lateRival(of bib: Int, runTime: Double?, at now: Date) -> Int? {
+        guard variant != .shortTrack, let runTime, runTime > 0,
+              let mine = onCourse.first(where: { $0.bib == bib })?.crossedAt else { return nil }
+        let expected = now.addingTimeInterval(-runTime)
+        guard abs(expected.timeIntervalSince(mine)) > Self.cleanFit else { return nil }
+        return onCourse
+            .compactMap { s -> (bib: Int, at: Date)? in
+                guard s.bib != bib, let at = s.crossedAt, at < mine,
+                      expected.timeIntervalSince(at) <= Self.lateLineWindow else { return nil }
+                return (s.bib, at)
+            }
+            .max { $0.at < $1.at }?.bib
+    }
+
+    /// Пояснение «Проверить номер», когда номер под сомнением: опоздавшая строка или два близких старта.
+    func doubtNote(for bib: Int?, runTime: Double?, at now: Date) -> String {
+        if let bib, let rival = lateRival(of: bib, runTime: runTime, at: now) {
+            return String(format: "строка финиша могла опоздать — возможно, это № %03d", rival)
+        }
+        return Self.ambiguousNote
+    }
 
     /// Пояснение для «Проверить номер», когда номер взят наугад.
     static let guessNote = "старт по времени не найден — взят первый на трассе"

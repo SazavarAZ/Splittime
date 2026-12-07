@@ -198,7 +198,9 @@ struct FotoFinishApp: App {
             // Номер взят не по времени старта — как и у живого финиша, пометка «Проверить номер».
             if let saved, let fromQueue, saved.athlete == fromQueue, let match {
                 if match.guessed { results.flagBib(RaceSession.guessNote, for: saved.id) }
-                else if match.ambiguous { results.flagBib(RaceSession.ambiguousNote, for: saved.id) }
+                else if match.ambiguous {
+                    results.flagBib(session.doubtNote(for: fromQueue, runTime: TimeParser.seconds(from: rec.text), at: when), for: saved.id)
+                }
             }
             if let saved, let lane = journalLane {
                 lanes?.record(saved, lane: lane)
@@ -341,7 +343,7 @@ struct FotoFinishApp: App {
                 }
             } else if saved.athlete == fromQueue, fromQueue != nil {
                 if match?.guessed == true { note = RaceSession.guessNote }
-                else if match?.ambiguous == true { note = RaceSession.ambiguousNote }
+                else if match?.ambiguous == true { note = session.doubtNote(for: fromQueue, runTime: runTime, at: arrived) }
             } else if fromQueue == nil, session.variant != .ski, saved.athlete == current {
                 note = RaceSession.currentNote
             }
@@ -470,7 +472,7 @@ struct FotoFinishApp: App {
                 if match.byTime, let phoneBib = match.bib {
                     athlete = phoneBib
                     if let pultBib, pultBib != phoneBib { note = String(format: "пульт дал № %03d", pultBib) }
-                    else if match.ambiguous { note = RaceSession.ambiguousNote }
+                    else if match.ambiguous { note = session.doubtNote(for: phoneBib, runTime: TimeParser.seconds(from: result), at: Date()) }
                 } else if let pultBib {
                     athlete = pultBib
                 } else {
