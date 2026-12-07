@@ -73,6 +73,69 @@ struct SkiRaceView: View {
     @AppStorage(SettingKey.finishVideo) private var finishVideo = true
     private var videoOn: Bool { phonePlace == PhonePlace.finish.rawValue && finishVideo }
 
+    /// Карточка параметров режима на экране старта — у режимов с отрезками, подрежимом, показом результата.
+    private var showsModeCard: Bool { !gloves && variant != .ski && variant != .turn }
+
+    /// Рабочий экран идущей тренировки или соревнования: номеронабиратель, СТАРТ, «На трассе», табло.
+    @ViewBuilder private var workScreen: some View {
+        // На старте последний финиш — под «На трассе» (07.12.2026); у остальных ролей — сверху, как раньше.
+        if !(keypadScreen && role == .start) { LastResultCard(mode: variant.title) }
+        if role == .watch {
+            // «Я смотрю» — только просмотр, в любом режиме гонки: кто на трассе и табло.
+            // Ни старта, ни финиша, ни «Закончить», ни списка, ни правки записей.
+            watchBlock
+        } else if keypadScreen && role == .start {
+            // Все режимы с одним стартом — один экран: пульт с кнопками и список «На трассе».
+            startBlock
+            if !session.onCourse.isEmpty { onCourseCard(actions: true) }
+            LastResultCard(mode: variant.title)
+            // «Дальше по списку» — внизу: касание ставит спортсмена на старт.
+            queueCard
+            // Список на тренировку и «Закончить тренировку».
+            if !gloves { trainingQuickBar }
+            // Параметры режима (отрезки, авто, показ результата) — у режимов, где они есть.
+            if showsModeCard { ModeSetupCard(variant: variant) }
+            // «В перчатках» на экране только номер, СТАРТ, «На трассе» и последнее время.
+            if gloves { glovesMore }
+        } else if keypadScreen {
+            // «Я на финише»: без номеронабирателя — кто на трассе с кнопкой «ФИНИШ» и табло.
+            if session.onCourse.isEmpty {
+                Text(role == .finish ? "На трассе никого. Когда дадут старт, здесь появится спортсмен и кнопка «ФИНИШ» на случай, если луч не сработает."
+                                     : "На трассе никого. Результаты появятся на табло сами.")
+                    .font(.subheadline).foregroundStyle(Theme.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(RoundedRectangle(cornerRadius: 18).fill(Theme.card))
+            } else {
+                onCourseCard(actions: role == .finish)
+            }
+            trainingQuickBar
+        } else {
+            ModeSetupCard(variant: variant)
+            if variant == .parallel { ParallelLanesCard(); BracketCard() }
+            if variant.needsAthleteCard { AthleteCard() }
+            ModeControls(variant: variant)
+            trainingQuickBar
+        }
+        if videoOn { FinishCameraCard() }
+        if !judgeFocus || moreInGloves {
+            ResultsBoardCard(mode: variant.title, limit: role != .start ? 12 : (gloves ? 3 : (keypadScreen ? 5 : 8)),
+                             readOnly: role == .watch)
+        }
+        // В перчатках служебное скрыто, но из роли без номеронабирателя должен быть выход.
+        if gloves && role != .start { rolePicker }
+        // «В перчатках» — только номер, СТАРТ, кто на трассе и табло; остальное — в «Ещё».
+        if !gloves {
+            rolePicker
+            if keypadScreen && role != .watch { serviceCard }
+            if ble.demoMode { DemoBanner() }
+            if role != .watch { modeChip }
+        }
+        // Тренировка (начать, закончить, условия) — в «Ещё» → «Тренировка и соревнование»; здесь только идущее соревнование:
+        // его карточка нужна у старта (следующий по старт-листу, DNS, следующая попытка).
+        if competitions.active != nil { CompetitionCard() }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -84,64 +147,8 @@ struct SkiRaceView: View {
                     if sessionOpen, !ble.demoMode, !ble.canSendToSensor { StartVerdictCard { showWizard = true } }
                     if sessionOpen {
                         // Идёт тренировка или соревнование — рабочий экран: номеронабиратель, СТАРТ, табло.
-                        Group {
-                        // На старте последний финиш — под «На трассе» (07.12.2026); у остальных ролей — сверху, как раньше.
-                        if !(keypadScreen && role == .start) { LastResultCard(mode: variant.title) }
-                        if role == .watch {
-                            // «Я смотрю» — только просмотр, в любом режиме гонки: кто на трассе и табло.
-                            // Ни старта, ни финиша, ни «Закончить», ни списка, ни правки записей.
-                            watchBlock
-                        } else if keypadScreen && role == .start {
-                            // Все режимы с одним стартом — один экран: пульт с кнопками и список «На трассе».
-                            startBlock
-                            if !session.onCourse.isEmpty { onCourseCard(actions: true) }
-                            LastResultCard(mode: variant.title)
-                            // «Дальше по списку» — внизу: касание ставит спортсмена на старт.
-                            queueCard
-                            // Список на тренировку и «Закончить тренировку».
-                            if !gloves { trainingQuickBar }
-                            // Параметры режима (отрезки, авто, показ результата) — у режимов, где они есть.
-                            if !gloves, variant != .ski && variant != .turn { ModeSetupCard(variant: variant) }
-                            // «В перчатках» на экране только номер, СТАРТ, «На трассе» и последнее время.
-                            if gloves { glovesMore }
-                        } else if keypadScreen {
-                            // «Я на финише»: без номеронабирателя — кто на трассе с кнопкой «ФИНИШ» и табло.
-                            if session.onCourse.isEmpty {
-                                Text(role == .finish ? "На трассе никого. Когда дадут старт, здесь появится спортсмен и кнопка «ФИНИШ» на случай, если луч не сработает."
-                                                     : "На трассе никого. Результаты появятся на табло сами.")
-                                    .font(.subheadline).foregroundStyle(Theme.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(16)
-                                    .background(RoundedRectangle(cornerRadius: 18).fill(Theme.card))
-                            } else {
-                                onCourseCard(actions: role == .finish)
-                            }
-                            trainingQuickBar
-                        } else {
-                            ModeSetupCard(variant: variant)
-                            if variant == .parallel { ParallelLanesCard(); BracketCard() }
-                            if variant.needsAthleteCard { AthleteCard() }
-                            ModeControls(variant: variant)
-                            trainingQuickBar
-                        }
-                        if videoOn { FinishCameraCard() }
-                        if !judgeFocus || moreInGloves {
-                            ResultsBoardCard(mode: variant.title, limit: role != .start ? 12 : (gloves ? 3 : (keypadScreen ? 5 : 8)),
-                                             readOnly: role == .watch)
-                        }
-                        // В перчатках служебное скрыто, но из роли без номеронабирателя должен быть выход.
-                        if gloves && role != .start { rolePicker }
-                        // «В перчатках» — только номер, СТАРТ, кто на трассе и табло; остальное — в «Ещё».
-                        if !gloves {
-                            rolePicker
-                            if keypadScreen && role != .watch { serviceCard }
-                            if ble.demoMode { DemoBanner() }
-                            if role != .watch { modeChip }
-                        }
-                        // Тренировка (начать, закончить, условия) — в «Ещё» → «Тренировка и соревнование»; здесь только идущее соревнование:
-                        // его карточка нужна у старта (следующий по старт-листу, DNS, следующая попытка).
-                        if competitions.active != nil { CompetitionCard() }
-                        }
+                        // Рабочий экран вынесен в отдельное свойство: в одном body Xcode не успевал проверить типы (08.12.2026).
+                        workScreen
                     } else {
                         // При запуске — короткая плашка: настройка, «Начать», и только потом рабочий экран.
                         // Ответ на «можно ли стартовать?»: зелёная строка или что сделать, чтобы связь появилась.
