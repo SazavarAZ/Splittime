@@ -18,9 +18,10 @@ concurrency:
 
 jobs:
   test:
-    # xcode-27 07.12.2026 не дал машину («not acquired … after multiple attempts») — берём macOS 26
-    # и самый новый Xcode, какой на ней есть (Xcode 27, если установлен).
-    runs-on: macos-26
+    # 07.12.2026 машины с процессором Apple (xcode-27, macos-26) не достались дважды: GitHub отменял задание —
+    # «not acquired … after multiple attempts; due to capacity constraints … macOS arm64». Берём Mac с Intel
+    # и самый новый Xcode на нём (Xcode 27, если установлен).
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
