@@ -1,0 +1,1115 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+/// Одна ручная правка результата.
+struct ResultChange: Codable, Equatable {
+    var date: Date
+    /// Кто правил: имя тренера из «Сессии тренера» или роль и устройство («Я на старте · iPad»).
+    var by: String
+    /// Что изменилось: «№ 012 · 31.48 → № 013 · 31.48», «DSQ: Пропуск ворот 12».
+    var what: String
+
+    private static let format: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "dd.MM HH:mm:ss"
+        return f
+    }()
+    var line: String { "\(Self.format.string(from: date)) · \(by): \(what)" }
+}
+
+/// Один результат забега.
+struct RaceResult: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var date: Date
+    var athlete: Int?
+    var mode: String
+    var text: String
+    /// Результат получен в демо-режиме (без настоящего датчика).
+    var demo: Bool? = nil
+    /// Номер записи в журнале моста ESP32 (по нему не допускаются дубли).
+    var bridgeSeq: Int? = nil
+    /// Результат загружен из журнала моста (телефона не было на связи).
+    var fromBridgeLog: Bool? = nil
+    /// Дорожка в параллельном старте: номер и название («Дорожка 2» или «Красная»).
+    var lane: Int? = nil
+    var laneName: String? = nil
+    /// Карточка спортсмена из списка на момент результата (фамилия, имя, год, пол, разряд, клуб).
+    var info: Athlete? = nil
+    /// Промежуточные отсечки датчиков (t1, t2, …), секунды — в порядке номеров.
+    var splits: [Double]? = nil
+    /// Результат записан по сообщению пульта (строка датчика не дошла).
+    var fromPult: Bool? = nil
+    /// Ролик финиша (имя файла в Documents/FinishVideos), если телефон стоял на финише.
+    var video: String? = nil
+    /// Соревнование и номер попытки в нём (у тренировочных результатов — nil).
+    var competition: UUID? = nil
+    var run: Int? = nil
+    /// Дисквалификация: результат заменён на «DSQ», здесь — исходное время (чтобы можно было отменить).
+    var dsqFrom: String? = nil
+    /// Причина дисквалификации: «Пропуск ворот 12», «Фальстарт» …
+    var dsqReason: String? = nil
+    /// Изменено судьёй вручную (номер, время или статус); `manualFrom` — как было до первой правки: «№ 012 · 31.479».
+    var manual: Bool? = nil
+    var manualFrom: String? = nil
+    /// Резервное время забега по часам телефона (от сообщения датчика о старте до финиша), секунды.
+    var backup: Double? = nil
+    /// Номер под сомнением: «пульт дал № 012» или «старт по времени не найден — взят первый на трассе».
+    var bibCheck: String? = nil
+    /// Финиш уже совмещён со своей парой (строка датчика ↔ сообщение пульта): второй раз не совмещается.
+    var paired: Bool? = nil
+    /// История ручных правок: когда, кто, что было и что стало (номер, время, DSQ, перезаезд).
+    var history: [ResultChange]? = nil
+
+    var isManual: Bool { manual == true }
+
+    /// «t1 12.340 · t2 25.110»
+    var splitsText: String? {
+        guard let splits, !splits.isEmpty else { return nil }
+        return splits.enumerated().map { "t\($0.offset + 1) " + TimeParser.format($0.element) }.joined(separator: " · ")
+    }
+
+    var name: String? { info?.name }
+    var group: String? { info?.group }
+
+    /// «№ 007 · Иванов Пётр» или «№ 007».
+    var athleteLabel: String { BibLabel.full(athlete, name) }
+
+    var isFromBridgeLog: Bool { fromBridgeLog == true }
+
+    var isDemo: Bool { demo == true }
+}
+
+/// Условия тренировки: трасса, погода, снег, мазь — для протокола и сравнения дней.
+struct TrainingConditions: Codable, Equatable {
+    var track = ""
+    var weather = ""
+    var temperature = ""
+    var wax = ""
+    var note = ""
+
+    var isEmpty: Bool { [track, weather, temperature, wax, note].allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+
+    /// «Трасса: …; Погода: …; Температура: …; Мазь: …; …» — для протоколов.
+    var summary: String {
+        [("Трасса", track), ("Погода и снег", weather), ("Температура", temperature), ("Мазь / подготовка", wax), ("Заметка", note)]
+            .map { ($0.0, $0.1.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .filter { !$0.1.isEmpty }
+            .map { "\($0.0): \($0.1)" }
+            .joined(separator: "; ")
+    }
+}
+
+/// Протокол результатов: сохраняется на телефоне и выгружается в CSV.
+final class ResultsStore: ObservableObject {
+    @Published private(set) var items: [RaceResult] = []
+
+    private let fileURL: URL
+
+    /// Начало текущей тренировки: табло и протокол на экранах гонки показывают результаты с этого момента.
+    /// Прошлые тренировки остаются в истории («Ещё» → «Статистика»).
+    @Published private(set) var trainingStart: Date
+    /// Когда тренировку закончили кнопкой «Закончить тренировку» (nil — идёт или не начиналась).
+    @Published private(set) var trainingEnd: Date?
+    private let defaults: UserDefaults
+    static let trainingKey = "training.start"
+    static let trainingEndKey = "training.end"
+
+    /// Тренировка начата и ещё не закончена.
+    var isTrainingActive: Bool { trainingStart != .distantPast && trainingEnd == nil }
+
+    /// Попадает ли момент в текущую (или последнюю законченную) тренировку.
+    func inCurrentTraining(_ date: Date) -> Bool {
+        date >= trainingStart && (trainingEnd.map { date <= $0 } ?? true)
+    }
+
+    /// Результаты, пришедшие после окончания тренировки (датчик продолжал работать).
+    var afterEndCount: Int {
+        guard let end = trainingEnd else { return 0 }
+        return items.filter { $0.date > end }.count
+    }
+
+    /// Откуда брать имя и группу по номеру (список спортсменов). Задаётся при запуске приложения.
+    var lookup: ((Int) -> Athlete?)?
+
+    // MARK: Условия тренировки (по дням)
+    @Published private(set) var conditionsByDay: [String: TrainingConditions] = [:]
+    static let conditionsKey = "training.conditions"
+
+    static func dayKey(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+
+    func conditions(for date: Date) -> TrainingConditions { conditionsByDay[Self.dayKey(date)] ?? TrainingConditions() }
+
+    func setConditions(_ c: TrainingConditions, for date: Date) {
+        conditionsByDay[Self.dayKey(date)] = c.isEmpty ? nil : c
+        defaults.set(try? JSONEncoder().encode(conditionsByDay), forKey: Self.conditionsKey)
+    }
+
+    /// Результаты из общей сессии другого тренера: добавить те, которых ещё нет (по id), в порядке времени.
+    /// Возвращает число добавленных.
+    @discardableResult
+    func importShared(_ list: [RaceResult]) -> Int {
+        let have = Set(items.map(\.id))
+        let new = list.filter { !have.contains($0.id) }
+        guard !new.isEmpty else { return 0 }
+        items = (items + new).sorted { $0.date > $1.date }
+        save()
+        return new.count
+    }
+
+    /// Номер попытки для нового результата спортсмена в соревновании: первая незанятая.
+    /// Обычно это «сколько уже есть + 1», но после перезаезда или удаления освобождается именно та попытка.
+    private func nextRun(_ cid: UUID, bib: Int, except id: RaceResult.ID) -> Int {
+        let taken = Set(items.filter { $0.competition == cid && $0.athlete == bib && $0.id != id }.compactMap(\.run))
+        var n = 1
+        while taken.contains(n) { n += 1 }
+        return n
+    }
+
+    /// Перезаезд: попытка не засчитывается. Результат выходит из протокола соревнования (в журнале остаётся
+    /// с пометкой), спортсмен снова ждёт старта в этой попытке, а его новый результат получит её номер.
+    func markRerun(_ id: RaceResult.ID) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].competition != nil else { return }
+        let run = items[i].run
+        items[i].competition = nil
+        items[i].run = nil
+        if items[i].manualFrom == nil {
+            items[i].manualFrom = "перезаезд: попытка" + (run.map { " \($0)" } ?? "") + " соревнования не засчитана"
+        }
+        logChange(i, "перезаезд: попытка" + (run.map { " \($0)" } ?? "") + " не засчитана")
+        save()
+    }
+
+    // MARK: Копии и перенос данных
+
+    /// Страховочная копия результатов за день (делается сама при первом запуске в этот день).
+    struct AutoBackup: Identifiable {
+        let url: URL
+        let title: String
+        /// День копии, ГГГГММДД — по нему же ищется копия списков спортсменов.
+        let day: String
+        var id: URL { url }
+    }
+
+    var autoBackups: [AutoBackup] {
+        let prefix = fileURL.deletingPathExtension().lastPathComponent + "-backup-"
+        let dir = fileURL.deletingLastPathComponent()
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0.hasPrefix(prefix) && $0.hasSuffix(".json") }
+            .sorted(by: >)
+        return names.map { name in
+            let d = String(name.dropFirst(prefix.count).dropLast(5))     // ГГГГММДД
+            let title = d.count == 8 ? "\(d.suffix(2)).\(d.dropFirst(4).prefix(2)).\(d.prefix(4))" : d
+            return AutoBackup(url: dir.appendingPathComponent(name), title: title, day: d)
+        }
+    }
+
+    /// Сколько результатов из копии ещё нет в приложении.
+    func newCount(in list: [RaceResult]) -> Int {
+        let have = Set(items.map(\.id))
+        return list.filter { !have.contains($0.id) }.count
+    }
+
+    /// Условия тренировок из копии — только для дней, где своих записей нет.
+    func mergeConditions(_ other: [String: TrainingConditions]) {
+        var changed = false
+        for (day, c) in other where conditionsByDay[day] == nil && !c.isEmpty {
+            conditionsByDay[day] = c
+            changed = true
+        }
+        if changed { defaults.set(try? JSONEncoder().encode(conditionsByDay), forKey: Self.conditionsKey) }
+    }
+
+    /// День текущей тренировки (если тренировка не начата — сегодня).
+    var currentDay: Date { trainingStart == .distantPast ? Date() : trainingStart }
+
+    /// Идёт соревнование — его id (результат получит соревнование и номер попытки спортсмена).
+    var competitionTag: (() -> UUID?)?
+
+    private func fillName(_ r: inout RaceResult) {
+        r.info = r.athlete.flatMap { lookup?($0) }
+        if r.competition == nil, let cid = competitionTag?(), let bib = r.athlete {
+            r.competition = cid
+            r.run = nextRun(cid, bib: bib, except: r.id)
+        }
+    }
+
+    /// Дисквалифицировать результат (DSQ) или снять дисквалификацию.
+    func toggleDSQ(_ id: RaceResult.ID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        if let original = items[i].dsqFrom {
+            items[i].text = original
+            items[i].dsqFrom = nil
+            items[i].dsqReason = nil
+        } else {
+            items[i].dsqFrom = items[i].text
+            items[i].text = "DSQ"
+        }
+        save()
+    }
+
+    init(fileURL: URL? = nil, defaults: UserDefaults = .standard) {
+        self.fileURL = fileURL ?? FileManager.default
+            .urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("results.json")
+        self.defaults = defaults
+        trainingStart = defaults.object(forKey: Self.trainingKey) as? Date ?? .distantPast
+        trainingEnd = defaults.object(forKey: Self.trainingEndKey) as? Date
+        if let data = defaults.data(forKey: Self.conditionsKey),
+           let c = try? JSONDecoder().decode([String: TrainingConditions].self, from: data) {
+            conditionsByDay = c
+        }
+        load()
+    }
+
+    /// Результаты текущей тренировки.
+    var currentItems: [RaceResult] { items.filter { inCurrentTraining($0.date) } }
+
+    /// Результаты прошлых тренировок.
+    var previousCount: Int { items.count - currentItems.count }
+
+    /// Начать новую тренировку; при желании — удалить все прошлые результаты.
+    func startNewTraining(deletePrevious: Bool, now: Date = Date()) {
+        if deletePrevious {
+            items.removeAll()
+            save()
+        }
+        trainingStart = now
+        defaults.set(now, forKey: Self.trainingKey)
+        trainingEnd = nil
+        defaults.removeObject(forKey: Self.trainingEndKey)
+    }
+
+    /// Закончить текущую тренировку. Её результаты остаются «последней тренировкой».
+    func endTraining(now: Date = Date()) {
+        guard isTrainingActive else { return }
+        trainingEnd = now
+        defaults.set(now, forKey: Self.trainingEndKey)
+    }
+
+    /// Решить, считать ли строку датчика результатом, и если да — записать.
+    /// - Parameters:
+    ///   - lastCommand: последняя команда, отправленная датчику, и когда.
+    /// - Returns: записанный результат или nil.
+    @discardableResult
+    func consider(_ line: String, athlete: Int?, mode: String,
+                  lastCommand: (text: String, date: Date)?, now: Date = Date(),
+                  demo: Bool = false, bridgeSeq: Int? = nil, fromBridgeLog: Bool = false,
+                  fromPult: Bool = false) -> RaceResult? {
+        if let bridgeSeq, hasBridgeSeq(bridgeSeq, text: line) { return nil }
+        guard ResultDetector.looksLikeTime(line) else { return nil }
+        // Запись журнала моста, которая уже пришла вживую: номер записи приклеивается к ней.
+        if let bridgeSeq, attachBridgeSeq(bridgeSeq, text: line, near: now) { return nil }
+        // Пульт и датчик сообщают один и тот же финиш. Сравнивается время, а не строка:
+        // у пульта и датчика разный формат. Совмещаются только пара «пульт + датчик», и каждая запись —
+        // один раз: раньше при одинаковом до сотой времени двух спортсменов вторая строка датчика
+        // сливалась с первой записью пульта и пропадала.
+        if let secs = TimeParser.seconds(from: line), let i = items.firstIndex(where: { item in
+            // Окно 15 мин: пульт хранит финиш, пока мост не на связи, и может прислать его через минуты.
+            guard abs(item.date.timeIntervalSince(now)) < 900, let s = item.rawSeconds, abs(s - secs) < 0.02 else { return false }
+            // Запись журнала моста — копия строки датчика: помечает уже совмещённую пару, а не новый финиш.
+            if fromBridgeLog { return item.fromPult == true }
+            return item.paired != true && (item.fromPult == true) != fromPult
+        }) {
+            if !fromBridgeLog { items[i].paired = true }
+            if items[i].athlete == nil, let athlete {
+                items[i].athlete = athlete
+                fillName(&items[i])
+            } else if !fromBridgeLog, let athlete, let had = items[i].athlete, had != athlete, items[i].bibCheck == nil {
+                // Номер первой записи уже выбран телефоном по времени старта — он остаётся,
+                // а расхождение со вторым источником видно как «Проверить номер».
+                items[i].bibCheck = String(format: fromPult ? "пульт дал № %03d" : "по строке датчика — № %03d", athlete)
+            }
+            if let bridgeSeq, items[i].bridgeSeq == nil { items[i].bridgeSeq = bridgeSeq }
+            save()
+            return nil
+        }
+        // Ответ на служебную команду (напряжение, версия, дата…) — не результат.
+        // Строка «Fin: …» — всегда результат, даже сразу после служебной команды.
+        let isFinishLine: Bool = { if case .finish = SensorReply.parse(line) { return true }; return false }()
+        if !isFinishLine, let last = lastCommand, ResultDetector.isServiceCommand(last.text),
+           now.timeIntervalSince(last.date) < 3 {
+            return nil
+        }
+        var result = RaceResult(date: now, athlete: athlete, mode: mode,
+                                text: fromPult ? TimeParser.seconds(from: line).map { TimeParser.precise($0) } ?? line : line,
+                                demo: demo ? true : nil,
+                                bridgeSeq: bridgeSeq, fromBridgeLog: fromBridgeLog ? true : nil,
+                                fromPult: fromPult ? true : nil)
+        fillName(&result)
+        // Протокол упорядочен от новых к старым; загруженные из журнала могут быть старше.
+        items.insert(result, at: items.firstIndex { $0.date < now } ?? items.count)
+        save()
+        return result
+    }
+
+    /// Строка «Num 5 St: … Fin: …» — не новый финиш: номер в ней сверяется с уже записанным результатом
+    /// с тем же временем (за последние 15 мин). Не совпал — «Проверить номер». Возвращает true, если это такая строка.
+    @discardableResult
+    func checkNumLine(_ line: String, now: Date = Date()) -> Bool {
+        guard let n = SensorReply.numLineBib(line) else { return false }
+        guard case .finish(let secs) = SensorReply.parse(line) else { return true }
+        guard let i = items.firstIndex(where: { item in
+            guard abs(item.date.timeIntervalSince(now)) < 900, let s = item.rawSeconds else { return false }
+            return abs(s - secs) < 0.02
+        }) else { return true }
+        if items[i].athlete != n, items[i].bibCheck == nil {
+            items[i].bibCheck = String(format: "по строке датчика — № %03d", n)
+            save()
+        }
+        return true
+    }
+
+    /// Записать результат вручную (например, DNF).
+    func addManual(_ text: String, athlete: Int?, mode: String, now: Date = Date(), demo: Bool = false) {
+        var r = RaceResult(date: now, athlete: athlete, mode: mode, text: text, demo: demo ? true : nil)
+        fillName(&r)
+        items.insert(r, at: 0)
+        save()
+    }
+
+    /// Финиш, остановленный вручную кнопкой на телефоне (луч не сработал): время — по часам телефона.
+    func addHandFinish(_ text: String, athlete: Int, mode: String, now: Date = Date()) {
+        var r = RaceResult(date: now, athlete: athlete, mode: mode, text: text)
+        fillName(&r)
+        r.manual = true
+        r.manualFrom = "ручной финиш с телефона"
+        items.insert(r, at: 0)
+        save()
+    }
+
+    /// Вписать результат попытки соревнования вручную (луч не сработал, время с ручного секундомера).
+    @discardableResult
+    func addCompetitionManual(_ text: String, athlete: Int, competition: UUID, run: Int, mode: String,
+                              now: Date = Date()) -> RaceResult {
+        var r = RaceResult(date: now, athlete: athlete, mode: mode, text: text)
+        r.info = lookup?(athlete)
+        r.competition = competition
+        r.run = run
+        r.manual = true
+        r.manualFrom = "нет результата"
+        items.insert(r, at: 0)
+        save()
+        return r
+    }
+
+    /// Исправить результат вручную: номер спортсмена и/или время или статус («31.47», «DNF», «DNS», «DSQ»).
+    /// Результат получает пометку «изменено вручную»; исходные номер и время запоминаются при первой правке.
+    /// Попытка соревнования остаётся той же.
+    func editResult(_ id: RaceResult.ID, bib: Int?, text: String) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        let old = items[i]
+        guard old.athlete != bib || old.text != t else { return }
+        if old.manualFrom == nil {
+            items[i].manualFrom = [old.athlete.map { String(format: "№ %03d", $0) }, old.text].compactMap { $0 }.joined(separator: " · ")
+        }
+        func label(_ b: Int?, _ t: String) -> String { (b.map { String(format: "№ %03d", $0) } ?? "без номера") + " · " + t }
+        logChange(i, label(old.athlete, old.text) + " → " + label(bib, t))
+        items[i].manual = true
+        if old.athlete != bib { applyBib(bib, at: i) }
+        if old.text != t {
+            items[i].text = t
+            // Поставили время — дисквалификация снята; поставили DSQ вручную — без исходного времени.
+            items[i].dsqFrom = nil
+            if t.uppercased() != "DSQ" { items[i].dsqReason = nil }
+        }
+        save()
+    }
+
+    var hasDemo: Bool { items.contains { $0.isDemo } }
+
+    /// Эта запись журнала моста уже есть в протоколе. Сравнивается и текст:
+    /// у другой платы (или после стирания памяти) номера записей начинаются заново.
+    /// После дисквалификации или ручной правки текст результата другой («DSQ», «31.480»), а исходная
+    /// строка датчика хранится в `dsqFrom` / в конце `manualFrom` — иначе повторная загрузка журнала
+    /// вернула бы снятый или исправленный результат второй записью.
+    func hasBridgeSeq(_ seq: Int, text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        return items.contains { r in
+            guard r.bridgeSeq == seq else { return false }
+            return r.text == t || r.dsqFrom == t || (!t.isEmpty && (r.manualFrom?.hasSuffix(t) ?? false))
+        }
+    }
+
+    /// Запись журнала моста (или «@logged N строка») совпадает с финишем, уже принятым вживую:
+    /// приклеить к нему номер записи. Ищется строка с тем же текстом без номера, ±2 мин.
+    /// При равенстве времени двух спортсменов каждая запись находит свою строку — отмеченные пропускаются.
+    @discardableResult
+    func attachBridgeSeq(_ seq: Int, text: String, near date: Date) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard let i = items.firstIndex(where: {
+            $0.bridgeSeq == nil && $0.text.trimmingCharacters(in: .whitespaces) == t
+                && abs($0.date.timeIntervalSince(date)) < 120
+        }) else { return false }
+        items[i].bridgeSeq = seq
+        save()
+        return true
+    }
+
+    /// Отметить результат, полученный в реальном времени, номером записи журнала моста.
+    func tagBridgeSeq(_ seq: Int, for id: RaceResult.ID) {
+        guard let i = items.firstIndex(where: { $0.id == id }), !hasBridgeSeq(seq, text: items[i].text) else { return }
+        items[i].bridgeSeq = seq
+        save()
+    }
+
+    func removeDemo() {
+        items.removeAll { $0.isDemo }
+        save()
+    }
+
+    /// Пример тренировки для знакомства с приложением: 6 спортсменов по 3 попытки, один DNF.
+    func addSampleTraining(mode: String = RaceVariant.ski.title, now: Date = Date()) {
+        var t = now.addingTimeInterval(-50 * 60)
+        let base: [Int: Double] = [3: 31.2, 7: 29.8, 12: 33.5, 15: 30.6, 21: 34.9, 24: 32.1]
+        var sample: [RaceResult] = []
+        for attempt in 0..<3 {
+            for bib in base.keys.sorted() {
+                t = t.addingTimeInterval(Double.random(in: 40...90))
+                if bib == 21 && attempt == 1 {
+                    sample.append(RaceResult(date: t, athlete: bib, mode: mode, text: "DNF", demo: true))
+                    continue
+                }
+                // С каждой попыткой спортсмены немного быстрее, плюс случайный разброс.
+                let s = base[bib]! - Double(attempt) * Double.random(in: 0.2...0.6) + Double.random(in: -0.5...0.5)
+                sample.append(RaceResult(date: t, athlete: bib, mode: mode, text: BLEManager.demoTimeString(s), demo: true))
+            }
+        }
+        for i in sample.indices { fillName(&sample[i]) }
+        items.insert(contentsOf: sample.reversed(), at: 0)
+        items.sort { $0.date > $1.date }
+        save()
+    }
+
+    /// Результаты текущей тренировки для экрана гонки (nil — все виды гонки).
+    /// Что показывает табло: текущая тренировка и финиши, пришедшие уже после её окончания
+    /// (они «без тренировки», но теряться с табло не должны).
+    var boardItems: [RaceResult] { items.filter { $0.date >= trainingStart } }
+
+    /// Удалить результаты с табло насовсем (без сохранения в истории).
+    func removeBoardItems(mode: String? = nil) {
+        items.removeAll { $0.date >= trainingStart && (mode == nil || $0.mode == mode) }
+        save()
+        pruneVideos()
+    }
+
+    func items(for mode: String?) -> [RaceResult] {
+        let current = boardItems
+        guard let mode else { return current }
+        return current.filter { $0.mode == mode }
+    }
+
+    func clear(mode: String) {
+        items.removeAll { $0.mode == mode }
+        save()
+        pruneVideos()
+    }
+
+    /// Дисквалифицировать с причиной (`on == true`) или снять дисквалификацию.
+    func setDSQ(_ on: Bool, reason: String? = nil, for id: RaceResult.ID, by: String? = nil) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        if on {
+            let before = items[i].text
+            if items[i].dsqFrom == nil, items[i].text.uppercased() != "DSQ" {
+                items[i].dsqFrom = items[i].text
+                items[i].text = "DSQ"
+            }
+            let r = reason?.trimmingCharacters(in: .whitespaces)
+            items[i].dsqReason = r?.isEmpty == false ? r : nil
+            logChange(i, before + " → DSQ" + (items[i].dsqReason.map { ": \($0)" } ?? ""), by: by)
+        } else if let original = items[i].dsqFrom {
+            items[i].text = original
+            items[i].dsqFrom = nil
+            items[i].dsqReason = nil
+            logChange(i, "DSQ снята → " + original, by: by)
+        }
+        save()
+    }
+
+    /// Поменять номера у двух результатов: спортсмены финишировали не в том порядке, в каком стартовали.
+    func swapAthletes(_ a: RaceResult.ID, _ b: RaceResult.ID) {
+        guard let i = items.firstIndex(where: { $0.id == a }), let j = items.firstIndex(where: { $0.id == b }), i != j else { return }
+        let bibI = items[i].athlete, infoI = items[i].info
+        func lbl(_ x: Int?) -> String { x.map { String(format: "№ %03d", $0) } ?? "без номера" }
+        logChange(i, "обмен номерами: \(lbl(bibI)) → \(lbl(items[j].athlete))")
+        logChange(j, "обмен номерами: \(lbl(items[j].athlete)) → \(lbl(bibI))")
+        items[i].athlete = items[j].athlete
+        items[i].info = items[j].athlete.flatMap { lookup?($0) } ?? items[j].info
+        items[j].athlete = bibI
+        items[j].info = bibI.flatMap { lookup?($0) } ?? infoI
+        save()
+    }
+
+    func setAthlete(_ athlete: Int?, for id: RaceResult.ID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        if items[i].athlete != athlete {
+            func b(_ x: Int?) -> String { x.map { String(format: "№ %03d", $0) } ?? "без номера" }
+            logChange(i, "номер \(b(items[i].athlete)) → \(b(athlete))")
+        }
+        items[i].athlete = athlete
+        fillName(&items[i])
+        save()
+    }
+
+    /// Удалить ролики финиша, у которых больше нет результата.
+    func pruneVideos() {
+        let used = Set(items.compactMap(\.video))
+        let dir = FinishVideoRecorder.directory
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where !used.contains(f) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+        }
+    }
+
+    func setVideo(_ file: String, for id: RaceResult.ID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].video = file
+        save()
+    }
+
+    func setBackup(_ seconds: Double?, for id: RaceResult.ID) {
+        guard let seconds, let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].backup = seconds
+        save()
+    }
+
+    func setSplits(_ splits: [Double], for id: RaceResult.ID) {
+        guard !splits.isEmpty, let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].splits = splits
+        save()
+    }
+
+    /// Такое же время уже записано недавно (за `within` секунд) — например, строка датчика дошла.
+    func hasRecent(seconds: Double, within: TimeInterval = 120, now: Date = Date()) -> Bool {
+        items.contains { r in
+            guard abs(now.timeIntervalSince(r.date)) < within, let s = r.rawSeconds else { return false }
+            return abs(s - seconds) < 0.0005
+        }
+    }
+
+    /// Кто правит на этом телефоне: место (старт, финиш, наблюдатель) и устройство — «Финиш · iPad»;
+    /// если в «Сессии тренера» задано имя — «Тренер Петров (Финиш)».
+    static func editorName(defaults: UserDefaults = .standard) -> String {
+        let role = SessionRole(rawValue: defaults.string(forKey: SessionRole.storageKey) ?? "") ?? .start
+        let place: String
+        switch role {
+        case .start: place = "Старт"
+        case .finish: place = "Финиш"
+        case .watch: place = "Наблюдатель"
+        }
+        let coach = (defaults.string(forKey: "coach.name") ?? "").trimmingCharacters(in: .whitespaces)
+        return coach.isEmpty ? place + " · " + UIDevice.current.model : "\(coach) (\(place))"
+    }
+
+    /// Записать ручную правку в историю результата (`by` — правка пришла с другого телефона).
+    private func logChange(_ i: Int, _ what: String, by: String? = nil, now: Date = Date()) {
+        var h = items[i].history ?? []
+        h.append(ResultChange(date: now, by: by ?? Self.editorName(), what: what))
+        items[i].history = h
+    }
+
+    /// Режим копий: финиши, которые этот телефон записал, пока тренировкой управлял другой (протокол — на старте).
+    /// Отдельный вид гонки — в «Статистике» они не смешиваются со своими тренировками.
+    static let observerCopyMode = "Копия · протокол на старте"
+
+    /// Сменить номер результата (на старте или с финиша) с учётом соревнования.
+    private func applyBib(_ bib: Int?, at i: Int) {
+        let old = items[i]
+        items[i].athlete = bib
+        items[i].info = bib.flatMap { lookup?($0) }
+        guard let bib else { return }
+        if let cid = old.competition {
+            // Попытка соревнования переходит к другому спортсмену: номер попытки — его, а не прежнего.
+            items[i].run = nextRun(cid, bib: bib, except: old.id)
+        } else if old.athlete == nil, let cid = competitionTag?(), inCurrentTraining(old.date) {
+            // Финиш пришёл без номера во время соревнования: с номером он попадает в протокол соревнования.
+            items[i].competition = cid
+            items[i].run = nextRun(cid, bib: bib, except: old.id)
+        }
+    }
+
+    // MARK: Правки с телефона на финише (по сети моста)
+
+    /// Финиш поставил другой номер.
+    func remoteSetBib(_ bib: Int?, for id: RaceResult.ID, by: String) -> Bool {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return false }
+        let old = items[i]
+        guard old.athlete != bib else { return true }
+        func lbl(_ x: Int?) -> String { x.map { String(format: "№ %03d", $0) } ?? "без номера" }
+        if old.manualFrom == nil {
+            items[i].manualFrom = [old.athlete.map { String(format: "№ %03d", $0) }, old.text].compactMap { $0 }.joined(separator: " · ")
+        }
+        applyBib(bib, at: i)
+        items[i].manual = true
+        items[i].bibCheck = nil
+        logChange(i, "номер \(lbl(old.athlete)) → \(lbl(bib))", by: by)
+        save()
+        return true
+    }
+
+    /// Финиш подтвердил номер: пометка «Проверить номер» снимается.
+    func remoteConfirmBib(for id: RaceResult.ID, by: String) -> Bool {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return false }
+        items[i].bibCheck = nil
+        logChange(i, "номер подтверждён", by: by)
+        save()
+        return true
+    }
+
+    /// Финиш дисквалифицировал результат (пропуск ворот, фальстарт…).
+    func remoteDSQ(for id: RaceResult.ID, reason: String?, by: String) -> Bool {
+        guard items.contains(where: { $0.id == id }) else { return false }
+        setDSQ(true, reason: reason, for: id, by: by)
+        return true
+    }
+
+    /// Финиш отметил: этот финиш — не спортсмена (он не доехал), время заменяется на DNF.
+    func remoteMarkDNF(for id: RaceResult.ID, by: String) -> Bool {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return false }
+        let old = items[i]
+        guard old.text.uppercased() != "DNF" else { return true }
+        if old.manualFrom == nil {
+            items[i].manualFrom = [old.athlete.map { String(format: "№ %03d", $0) }, old.text].compactMap { $0 }.joined(separator: " · ")
+        }
+        items[i].text = "DNF"
+        items[i].dsqFrom = nil
+        items[i].dsqReason = nil
+        items[i].manual = true
+        logChange(i, old.text + " → DNF: не финишировал", by: by)
+        save()
+        return true
+    }
+
+    /// Финиш отметил: спортсмен не доехал (упал, сошёл).
+    func remoteDNF(_ bib: Int, mode: String, by: String) {
+        addManual("DNF", athlete: bib, mode: mode)
+        items[0].manual = true
+        items[0].manualFrom = "не финишировал"
+        logChange(0, String(format: "№ %03d · DNF: не финишировал", bib), by: by)
+        save()
+    }
+
+    /// Пометить номер результата как сомнительный (номер не меняется).
+    func flagBib(_ note: String, for id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].bibCheck == nil else { return }
+        items[i].bibCheck = note
+        save()
+    }
+
+    /// Финиш с выносного пульта, если строка датчика с этим временем не дошла.
+    @discardableResult
+    func addFromPult(_ text: String, athlete: Int?, mode: String, now: Date = Date()) -> RaceResult? {
+        guard TimeParser.seconds(from: text) != nil else { return nil }
+        return consider(text, athlete: athlete, mode: mode, lastCommand: nil, now: now, fromPult: true)
+    }
+
+    /// Результат, принятый в реальном времени, который мост записал в журнал, но номер записи
+    /// к нему не привязался (ответ «@logged» потерялся или пришёл поздно). Сравнивается время финиша
+    /// и момент записи (±2 мин; без даты в журнале — за последние 3 часа).
+    func liveMatch(_ text: String, near date: Date?, now: Date = Date()) -> RaceResult.ID? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        let sec = TimeParser.seconds(from: t)
+        return items.first { r in
+            guard r.bridgeSeq == nil, !r.isFromBridgeLog, !r.isDemo else { return false }
+            if let a = sec, let b = r.rawSeconds { guard abs(a - b) < 0.0005 else { return false } }
+            else if r.text != t { return false }
+            if let date { return abs(r.date.timeIntervalSince(date)) < 120 }
+            return now.timeIntervalSince(r.date) < 3 * 3600
+        }?.id
+    }
+
+    func setLane(_ lane: Int?, name: String? = nil, for id: RaceResult.ID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].lane = lane
+        items[i].laneName = name
+        save()
+    }
+
+    func delete(at offsets: IndexSet) {
+        items.remove(atOffsets: offsets)
+        save()
+        pruneVideos()
+    }
+
+    func clear() {
+        items.removeAll()
+        save()
+        pruneVideos()
+    }
+
+    /// CSV для Excel/Numbers: разделитель «;», UTF-8 с BOM.
+    func csv() -> String { Self.csv(for: items) }
+
+    /// CSV по выбранным результатам (от новых к старым на входе, в файле — по порядку).
+    static func csv(for items: [RaceResult]) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "dd.MM.yyyy HH:mm:ss"
+        func esc(_ raw: String) -> String {
+            let s = CSVText.safe(raw)
+            return s.contains(";") || s.contains("\"") || s.contains("\n")
+                ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+        }
+        // «Результат» — время, как на экране (или DNF / DSQ / DNS); «Секунды» — число для формул Excel;
+        // исходная строка датчика («Res: 00:00:31:48») — отдельным последним столбцом.
+        var rows = ["№;Спортсмен;Имя;Группа;Результат;Секунды;Получено;Режим;Дорожка;Отсечки;Причина DSQ;Строка датчика;Правки"]
+        for (i, r) in items.reversed().enumerated() {
+            rows.append([String(i + 1),
+                         r.athlete.map { String(format: "%03d", $0) } ?? "",
+                         esc(r.name ?? ""), esc(r.group ?? ""),
+                         esc(r.seconds.map { TimeParser.format($0) } ?? r.text),
+                         r.seconds.map { TrainingStats.ruSeconds($0) } ?? "",
+                         f.string(from: r.date), esc(r.mode),
+                         esc(r.laneName ?? r.lane.map(String.init) ?? ""),
+                         esc(r.splitsText ?? ""), esc(r.dsqReason ?? ""), esc(r.text),
+                         esc((r.history ?? []).map(\.line).joined(separator: " | "))].joined(separator: ";"))
+        }
+        return "\u{FEFF}" + rows.joined(separator: "\r\n") + "\r\n"
+    }
+
+    /// Записать CSV во временный файл для «Поделиться».
+    func exportCSV() -> URL? {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd_HH-mm"
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Результаты_\(f.string(from: Date())).csv")
+        do {
+            try csv().write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// Файл результатов есть, но прочитать его не удалось (повреждён или записан другой версией приложения).
+    /// Его копия сохранена рядом — см. `damagedCopy`.
+    @Published private(set) var loadFailed = false
+    private(set) var damagedCopy: URL?
+
+    private func sibling(_ suffix: String) -> URL {
+        let base = fileURL.deletingPathExtension().lastPathComponent
+        return fileURL.deletingLastPathComponent().appendingPathComponent("\(base)-\(suffix).json")
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL) else { return }
+        if let list = try? JSONDecoder().decode([RaceResult].self, from: data) {
+            items = list
+            backupOncePerDay(data)
+            return
+        }
+        // Раньше в этом случае список молча становился пустым, и первое же сохранение стирало файл.
+        // Теперь нечитаемый файл остаётся рядом под другим именем — результаты можно восстановить.
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let copy = sibling("damaged-" + f.string(from: Date()))
+        if (try? data.write(to: copy, options: .atomic)) != nil { damagedCopy = copy }
+        loadFailed = true
+    }
+
+    /// Приложение вернули на экран: если копии за сегодня ещё нет — делаем (оно может не перезапускаться днями).
+    func backupIfNeeded() {
+        guard !loadFailed, let data = try? Data(contentsOf: fileURL) else { return }
+        backupOncePerDay(data)
+    }
+
+    /// Страховочная копия: раз в день, хранятся последние семь. Нужна на случай ошибочного удаления
+    /// или сбоя записи — вернуть результаты можно из файла «…-backup-ГГГГММДД.json» в папке приложения.
+    private func backupOncePerDay(_ data: Data) {
+        guard !items.isEmpty else { return }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd"
+        let today = sibling("backup-" + f.string(from: Date()))
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: today.path) else { return }
+        try? data.write(to: today, options: .atomic)
+        let prefix = fileURL.deletingPathExtension().lastPathComponent + "-backup-"
+        let dir = fileURL.deletingLastPathComponent()
+        let old = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0.hasPrefix(prefix) && $0.hasSuffix(".json") }
+            .sorted()
+        for name in old.dropLast(7) { try? fm.removeItem(at: dir.appendingPathComponent(name)) }
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(items) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+}
+
+// MARK: - Экран результатов
+
+struct ResultsView: View {
+    @EnvironmentObject var results: ResultsStore
+    /// Показать только этот вариант гонки (nil — все).
+    var mode: String? = nil
+
+    @AppStorage(SettingKey.autoIncrement) private var autoIncrement = false
+    @AppStorage(SettingKey.metric) private var metric = ResultMetric.time
+    @AppStorage(SettingKey.distance) private var distance = 30.0
+    @AppStorage(SettingKey.order) private var order = ResultOrder.ranking
+    @State private var share: ShareItem?
+    @State private var confirmClear = false
+    @State private var showBoard = false
+    @State private var videoResult: RaceResult?
+    @State private var courseClip: CourseClip?
+    @State private var dsqResult: RaceResult?
+    @State private var swapFrom: RaceResult?
+    @State private var editResult: RaceResult?
+    @AppStorage(SessionRole.storageKey) private var roleRaw = SessionRole.start.rawValue
+    /// Роль «Я смотрю»: только просмотр.
+    private var watching: Bool { roleRaw == SessionRole.watch.rawValue }
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    var body: some View {
+        let items = results.items(for: mode)
+        let stats = ResultStats(items)
+        let ordered = order.apply(items)
+        List {
+            Section {
+                Picker("Порядок", selection: $order) {
+                    ForEach(ResultOrder.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Показывать", selection: $metric) {
+                    ForEach(ResultMetric.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                if metric == .speed {
+                    Stepper(value: $distance, in: 5...1000, step: 5) {
+                        Text("Дистанция: **\(Int(distance)) м**")
+                    }
+                }
+                Toggle("Увеличивать номер спортсмена после результата", isOn: $autoIncrement)
+                if results.hasDemo && !watching {
+                    Button("Удалить демо-результаты", role: .destructive) { results.removeDemo() }
+                }
+            } footer: {
+                Text("Номер спортсмена для результата берётся из стартового блока (кто стартовал первым, тот и финишировал), а если стартового блока нет — текущий номер на экране.")
+            }
+            .listRowBackground(Theme.card)
+
+            Section {
+                if watching {
+                    Label("Роль «Я смотрю»: протокол только для просмотра. Чтобы исправить или удалить запись, смените роль на вкладке «Тренировка».",
+                          systemImage: "eye")
+                        .font(.footnote).foregroundStyle(Theme.secondary)
+                }
+                if items.isEmpty {
+                    Text("Результатов пока нет. Сюда попадают ответы датчика, похожие на время.")
+                        .foregroundStyle(Theme.secondary)
+                }
+                if let first = swapFrom {
+                    HStack {
+                        Image(systemName: "arrow.left.arrow.right")
+                        Text("Обмен номерами: \(first.athleteLabel) — коснитесь второго результата")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button("Отмена") { swapFrom = nil }.buttonStyle(.borderless)
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+                ForEach(Array(ordered.enumerated()), id: \.element.id) { i, r in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ResultRow(result: r, rank: i + 1, stats: stats, metric: metric, distance: distance)
+                        HStack {
+                            Text("\(Self.timeFormat.string(from: r.date)) · \(r.mode)" + (r.dsqReason.map { " · DSQ: \($0)" } ?? "")
+                                 + (r.manualFrom.map { " · было: \($0)" } ?? "")
+                                 + (r.bibCheck.map { " · проверить номер: \($0)" } ?? ""))
+                                .font(.caption2).foregroundStyle(Theme.secondary)
+                            Spacer()
+                            if let clip = CourseClipStore.shared.clips(for: r).first {
+                                Button { courseClip = clip } label: {
+                                    Label("Трасса", systemImage: "film").font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderless)
+                                .tint(Theme.accent)
+                            }
+                            if r.video != nil {
+                                Button { videoResult = r } label: {
+                                    Label("Видео финиша", systemImage: "video.fill").font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderless)
+                                .tint(Theme.accent)
+                            }
+                        }
+                    }
+                    .swipeActions {
+                        // В роли «Я смотрю» записи не удаляют и не правят — действий по смахиванию нет.
+                        if !watching {
+                            Button(role: .destructive) {
+                                results.delete(at: IndexSet(results.items.indices.filter { results.items[$0].id == r.id }))
+                            } label: { Label("Удалить", systemImage: "trash") }
+                            // Дисквалификация: время заменяется на DSQ с причиной (попытка засчитана, места нет).
+                            if r.dsqFrom != nil {
+                                Button { results.setDSQ(false, for: r.id) } label: { Label("Снять DSQ", systemImage: "nosign") }
+                                    .tint(Theme.wait)
+                            } else if r.seconds != nil {
+                                Button { dsqResult = r } label: { Label("DSQ", systemImage: "nosign") }
+                                    .tint(Theme.wait)
+                            }
+                        }
+                    }
+                    .swipeActions(edge: .leading) {
+                        if !watching {
+                            // Финишировали не в том порядке — поменять номера у двух результатов.
+                            Button { swapFrom = r } label: { Label("Обмен", systemImage: "arrow.left.arrow.right") }
+                                .tint(.blue)
+                            Button { editResult = r } label: { Label("Изменить", systemImage: "pencil") }
+                                .tint(.purple)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard let first = swapFrom else { return }
+                        if first.id != r.id { results.swapAthletes(first.id, r.id) }
+                        swapFrom = nil
+                    }
+                    .listRowBackground(swapFrom?.id == r.id ? Theme.accent.opacity(0.25) : Theme.card)
+                }
+            } header: {
+                Text("Протокол (\(items.count))")
+            }
+            .listRowBackground(Theme.card)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle(mode ?? "Все результаты")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button { showBoard = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .accessibilityLabel("Табло на весь экран")
+                Menu {
+                    Button {
+                        let data = TrainingReport.workbook(TrainingStats(items), period: "Весь протокол",
+                                                           discipline: mode ?? "Все виды")
+                        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол.xlsx")
+                        if (try? data.write(to: url, options: .atomic)) != nil { share = ShareItem(items: [url]) }
+                    } label: { Label("Excel (.xlsx) — статистика и графики", systemImage: "tablecells") }
+                    Button {
+                        if let url = results.exportCSV() { share = ShareItem(items: [url]) }
+                    } label: { Label("CSV — только таблица", systemImage: "doc.plaintext") }
+                    Button {
+                        if let url = FederationProtocol.export(items, title: mode ?? "Все результаты") { share = ShareItem(items: [url]) }
+                    } label: { Label("Протокол для федерации (.txt, колонки)", systemImage: "doc.text") }
+                    ForEach(ReceiptPrint.Width.allCases) { w in
+                        Button {
+                            ReceiptPrint.print(items, title: mode ?? "Результаты", width: w)
+                        } label: { Label("Печать лентой \(w.title)", systemImage: "printer") }
+                    }
+                } label: { Image(systemName: "square.and.arrow.up") }
+                .disabled(items.isEmpty)
+                .accessibilityLabel("Выгрузить протокол")
+                if !watching {
+                    Button(role: .destructive) { confirmClear = true } label: { Image(systemName: "trash") }
+                        .disabled(items.isEmpty)
+                        .accessibilityLabel("Очистить протокол")
+                }
+            }
+        }
+        .confirmationDialog(mode == nil ? "Удалить все результаты?" : "Удалить результаты «\(mode!)»?",
+                            isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) {
+                if let mode { results.clear(mode: mode) } else { results.clear() }
+            }
+        }
+        .sheet(item: $share) { ShareSheet(items: $0.items) }
+        .fullScreenCover(isPresented: $showBoard) { FullScreenBoard(mode: mode) }
+        .sheet(item: $dsqResult) { r in DSQSheet(result: r) }
+        .sheet(item: $editResult) { r in ResultEditSheet(result: r) }
+        .sheet(item: $courseClip) { CourseClipPlayer(clip: $0) }
+        .sheet(item: $videoResult) { r in
+            if let file = r.video {
+                FinishVideoPlayer(url: FinishVideoRecorder.url(for: file),
+                                  title: r.athleteLabel + " · " + (r.seconds.map { TimeParser.format($0) } ?? r.text),
+                                  total: r.rawSeconds)
+            }
+        }
+    }
+}
+
+// MARK: - «Поделиться»
+
+struct ShareItem: Identifiable {
+    let id = UUID()
+    let items: [Any]
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Дисквалификация с причиной
+
+struct DSQSheet: View {
+    let result: RaceResult
+    @EnvironmentObject var results: ResultsStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var reason = "Пропуск ворот"
+    @State private var gate = 0
+    @State private var custom = ""
+
+    static let reasons = ["Пропуск ворот", "Неправильное прохождение ворот", "Фальстарт", "Помощь посторонних",
+                          "Снаряжение не по правилам", "Другое"]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(result.athleteLabel + " · " + (result.seconds.map { TimeParser.format($0) } ?? result.text)) {
+                    Picker("Причина", selection: $reason) { ForEach(Self.reasons, id: \.self) { Text($0).tag($0) } }
+                        .pickerStyle(.inline).labelsHidden()
+                    if reason.contains("ворот") {
+                        Stepper(value: $gate, in: 0...99) { Text(gate == 0 ? "Номер ворот: не указан" : "Ворота № \(gate)") }
+                    }
+                    if reason == "Другое" { TextField("Причина", text: $custom) }
+                }
+                Section {
+                    Text("Время сохраняется — DSQ можно снять смахиванием влево. В протоколе спортсмен без места в этой попытке, причина — в CSV и на странице результатов.")
+                        .font(.footnote).foregroundStyle(Theme.secondary)
+                }
+            }
+            .navigationTitle("Дисквалификация")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("DSQ") {
+                        var text = reason == "Другое" ? custom : reason
+                        if reason.contains("ворот"), gate > 0 { text += " \(gate)" }
+                        results.setDSQ(true, reason: text, for: result.id)
+                        dismiss()
+                    }
+                    .disabled(reason == "Другое" && custom.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+/// Текст для ячейки CSV. Строку, начинающуюся с «=», «+», «-», «@» (или табуляции), Excel читает
+/// как формулу — имя из стартового списка могло бы выполнить её у тренера. Такой текст получает апостроф.
+enum CSVText {
+    static func safe(_ s: String) -> String {
+        guard let c = s.first, "=+-@\t\r".contains(c) else { return s }
+        return "'" + s
+    }
+}

@@ -1,0 +1,164 @@
+import Foundation
+import SwiftUI
+
+// Резервное время и поправка хода часов датчика.
+//
+// Резервное время — второй, независимый канал, как у профессионального хронометража:
+// телефон сам отмечает по своим часам, когда датчик сообщил старт и когда — финиш.
+// Обе строки идут по одному пути (датчик → мост → телефон), задержки почти вычитаются,
+// поэтому разница с временем датчика обычно в пределах полсекунды. Если больше — результат
+// помечается «Проверить»: возможно, финиш достался не тому или луч сработал не от спортсмена.
+
+enum BackupTime {
+    /// Допуск сверки с датчиком, секунды: доставка строк по радио и мосту идёт ступеньками по ~0,5 с.
+    static let tolerance: Double = 1.5
+
+    /// Резервное время забега по часам телефона: от сообщения датчика о старте до сообщения о финише.
+    static func runTime(crossedAt: Date?, finishedAt: Date) -> Double? {
+        guard let crossedAt else { return nil }
+        let t = finishedAt.timeIntervalSince(crossedAt)
+        return t > 0 && t < 24 * 3600 ? t : nil
+    }
+
+    /// Расхождение заметное: допуск плюс 2% от времени (на длинных заездах доставка неровнее).
+    static func isSuspicious(sensor: Double, backup: Double) -> Bool {
+        abs(sensor - backup) > tolerance + 0.02 * backup
+    }
+}
+
+/// Момент старта по часам датчика. Строка «Start n: гг/мм/дд чч-мм-сс» несёт время старта с точностью
+/// до секунды. Часы датчика расходятся с телефоном (на 26.11 — на 13–15 с, и уходят на ~10 с в час),
+/// поэтому их сдвиг относительно телефона оценивается по последним стартам: медиана «пришло − отметка»
+/// за 4 минуты (до 6 стартов). Медиана включает и обычную задержку доставки, и среднюю долю секунды,
+/// а опоздавшие строки в оценку не попадают. Строка, пришедшая больше чем на 1,5 с позже, чем должна,
+/// получает момент старта по часам датчика — иначе финиш искал бы старт не там и доставался бы чужому
+/// номеру. Точность — около ±1 с (в строке нет долей секунды); допуск сверки финиша — 2,5 с.
+/// (Прежняя оценка по самой быстрой доставке при уходе часов давала ошибку до 1,5 с — нашёл тест 27.11.)
+final class SensorStartClock {
+    static let shared = SensorStartClock()
+
+    private var samples: [(at: Date, offset: TimeInterval)] = []
+    /// Последний известный сдвиг — на случай, когда за 4 минуты стартов не было.
+    private var lastMedian: (at: Date, offset: TimeInterval)?
+    static let window: TimeInterval = 240
+    /// Сколько помнить сдвиг после последнего старта: часы датчика уходят до ~10 с в час, за 10 минут — до 1,7 с.
+    static let fallbackWindow: TimeInterval = 600
+    static let lateAfter: TimeInterval = 1.5
+
+    private static let stampRe = try! NSRegularExpression(
+        pattern: #"(\d{2})/(\d{2})/(\d{2})\s+(\d{1,2})-(\d{2})-(\d{2})"#)
+
+    /// Время из строки старта (часы датчика; часовой пояс — телефона).
+    static func stamp(of line: String) -> Date? {
+        guard let m = stampRe.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
+        let v = (1...6).compactMap { Range(m.range(at: $0), in: line).flatMap { Int(line[$0]) } }
+        guard v.count == 6 else { return nil }
+        var c = DateComponents()
+        c.year = 2000 + v[0]; c.month = v[1]; c.day = v[2]; c.hour = v[3]; c.minute = v[4]; c.second = v[5]
+        return Calendar.current.date(from: c)
+    }
+
+    /// Когда спортсмен на самом деле стартовал, по часам телефона.
+    func crossing(line: String, receivedAt: Date) -> Date {
+        guard let stamp = Self.stamp(of: line) else { return receivedAt }
+        let offset = receivedAt.timeIntervalSince(stamp)
+        samples.removeAll { receivedAt.timeIntervalSince($0.at) > Self.window }
+        var median: TimeInterval?
+        if !samples.isEmpty {
+            let sorted = samples.map(\.offset).sorted()
+            median = sorted.count % 2 == 1 ? sorted[sorted.count / 2]
+                                           : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+        } else if let last = lastMedian, receivedAt.timeIntervalSince(last.at) <= Self.fallbackWindow {
+            median = last.offset
+        }
+        if let median {
+            // Когда такая строка пришла бы при обычной доставке.
+            let expected = stamp.addingTimeInterval(median)
+            if receivedAt.timeIntervalSince(expected) > Self.lateAfter { return expected }   // опоздала — не в оценку
+        }
+        samples.append((receivedAt, offset))
+        if samples.count > 6 { samples.removeFirst(samples.count - 6) }
+        let sorted = samples.map(\.offset).sorted()
+        lastMedian = (receivedAt, sorted[sorted.count / 2])
+        return receivedAt
+    }
+
+    func reset() { samples.removeAll(); lastMedian = nil }
+}
+
+/// Поправка хода часов датчика. Замер 26.11.2026: датчик «Фото-финиш.рф» 3.3 считает
+/// на 0,27 % длиннее реального времени (2680 миллионных). У всех спортсменов одинаково — места
+/// не меняются, поэтому по умолчанию выключено.
+enum ClockCorrection {
+    static let key = "sensor.clockPPM"
+    /// Измеренная поправка, миллионные доли (ppm).
+    static let measuredPPM: Double = 2680
+
+    static var ppm: Double {
+        get { UserDefaults.standard.double(forKey: key) }
+        set { UserDefaults.standard.set(min(max(newValue, -20000), 20000), forKey: key) }
+    }
+
+    static var isOn: Bool { ppm != 0 }
+
+    /// Время датчика с поправкой, с точностью до тысячных.
+    static func apply(_ seconds: Double, ppm: Double = ClockCorrection.ppm) -> Double {
+        guard ppm != 0 else { return seconds }
+        return (seconds * (1 - ppm / 1_000_000) * 1000).rounded() / 1000
+    }
+}
+
+extension RaceResult {
+    /// Время из строки как есть (без поправки) — для сверки записей между собой.
+    var rawSeconds: Double? { TimeParser.seconds(from: text) }
+
+    /// Поправка часов касается только времени, измеренного датчиком.
+    var isSensorTime: Bool { !isManual && !isDemo && fromPult != true }
+
+    /// Время для табло и протоколов: время датчика с поправкой хода часов, если она включена.
+    var seconds: Double? {
+        guard let s = rawSeconds else { return nil }
+        return isSensorTime ? ClockCorrection.apply(s) : s
+    }
+
+    /// Резервное время расходится с датчиком больше допуска.
+    var backupMismatch: Bool {
+        guard let b = backup, let s = rawSeconds, isSensorTime else { return false }
+        return BackupTime.isSuspicious(sensor: s, backup: b)
+    }
+}
+
+/// Настройки: поправка хода часов и резервное время (тема «Часы и диагностика»).
+struct TimingSettingsSection: View {
+    @AppStorage(ClockCorrection.key) private var ppm: Double = 0
+    @State private var text = ""
+
+    var body: some View {
+        Section {
+            Toggle("Поправка хода часов датчика", isOn: Binding(
+                get: { ppm != 0 },
+                set: { ppm = $0 ? ClockCorrection.measuredPPM : 0; text = Self.format(ppm) }))
+            if ppm != 0 {
+                HStack {
+                    Text("Датчик спешит на")
+                    Spacer()
+                    TextField("2680", text: $text)
+                        .keyboardType(.numbersAndPunctuation)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 90)
+                        .onSubmit { if let v = Double(text.replacingOccurrences(of: ",", with: ".")) { ppm = v } ; text = Self.format(ppm) }
+                    Text("млн⁻¹").foregroundStyle(.secondary)
+                }
+                Text("30,00 с датчика → \(TimeParser.format(ClockCorrection.apply(30, ppm: ppm))) с")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Точность времени")
+        } footer: {
+            Text("Замер 26.11: датчик считает на 0,27 % длиннее (2680 млн⁻¹) — на 30–40 с это 0,08–0,11 с, у всех одинаково, места не меняются. Поправка меняет только показ и протоколы; строка датчика хранится как есть, выключить можно в любой момент. Резервное время телефона пишется всегда: если оно расходится с датчиком больше чем на 1,5 с, у результата появляется отметка «Проверить».")
+        }
+        .onAppear { text = Self.format(ppm) }
+    }
+
+    private static func format(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(v) }
+}

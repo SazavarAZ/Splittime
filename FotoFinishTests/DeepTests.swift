@@ -1,0 +1,437 @@
+import XCTest
+@testable import FotoFinish
+
+// Углублённые тесты (27.11.2026): сеть между телефонами, совмещение финишей пульта и датчика на случайных
+// последовательностях, устойчивость разбора к мусору, сохранение и чтение протокола, сопоставление
+// финишей со стартами при частых стартах и уходе часов датчика.
+
+/// Простой повторяемый генератор случайных чисел — один и тот же прогон при каждом запуске.
+struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+    init(_ seed: UInt64) { state = seed &+ 0x9E3779B97F4A7C15 }
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+}
+
+private func tempStore() -> ResultsStore {
+    ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"),
+                 defaults: UserDefaults(suiteName: "deep-\(UUID().uuidString)")!)
+}
+
+private func sensorLine(_ s: Double) -> String {
+    let cs = Int((s * 100).rounded())
+    return String(format: "Fin: 00-%02d-%02d-%02d", cs / 6000, (cs / 100) % 60, cs % 100)
+}
+
+// MARK: - Сеть: страница и правки на телефоне ведущего
+
+@MainActor
+final class LiveServerNetworkTests: XCTestCase {
+    private var server: LiveServer { LiveServer.shared }
+
+    override func setUp() async throws {
+        server.start()
+        // Сокет открывается асинхронно.
+        for _ in 0..<50 where !server.running { try await Task.sleep(nanoseconds: 50_000_000) }
+        try XCTSkipUnless(server.running, "порт 8080 в симуляторе не открылся")
+    }
+
+    override func tearDown() async throws {
+        server.onEdit = nil
+        // Сервер не останавливаем между тестами: порт после закрытия освобождается не сразу.
+    }
+
+    private func get(_ path: String) async throws -> Int {
+        let (_, r) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8080\(path)")!)
+        return (r as? HTTPURLResponse)?.statusCode ?? -1
+    }
+
+    private func post(_ body: Data, key: String) async throws -> Int {
+        var q = URLRequest(url: URL(string: "http://127.0.0.1:8080/edit?k=\(key)")!)
+        q.httpMethod = "POST"
+        q.httpBody = body
+        q.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (_, r) = try await URLSession.shared.data(for: q)
+        return (r as? HTTPURLResponse)?.statusCode ?? -1
+    }
+
+    func testPagesNeedKey() async throws {
+        let k = LiveServer.accessKey
+        let noKey = try await get("/data.json")
+        let badKey = try await get("/session.json?k=wrong")
+        let ok = try await get("/data.json?k=\(k)")
+        let page = try await get("/?k=\(k)")
+        let missing = try await get("/nope?k=\(k)")
+        XCTAssertEqual(noKey, 403)
+        XCTAssertEqual(badKey, 403)
+        XCTAssertEqual(ok, 200)
+        XCTAssertEqual(page, 200)
+        XCTAssertEqual(missing, 404)
+    }
+
+    /// Ключ правок «телефона на финише», которому судья уже разрешил.
+    private let editor = "deeptestsfinishphone"
+
+    func testEditReachesHandler() async throws {
+        EditorGate.shared.allow(key: editor, name: "Финиш · iPad")
+        defer { EditorGate.shared.forget(key: editor) }
+        var got: [FinishEdit] = []
+        server.onEdit = { e in got.append(e); return e.action != .ok }
+        let id = UUID()
+        let edit = FinishEdit(action: .dsq, id: id, bib: nil, by: "Финиш · iPad", reason: "Пропуск ворот 3", editor: editor)
+        let dsq = try JSONEncoder().encode(edit)
+        let code1 = try await post(dsq, key: LiveServer.accessKey)
+        XCTAssertEqual(code1, 200)
+        XCTAssertEqual(got.last, edit)
+        // Обработчик сказал «не нашёл» — 404, без ключа — 403, мусор — 400.
+        let ok = try JSONEncoder().encode(FinishEdit(action: .ok, id: id, bib: nil, by: "x", editor: editor))
+        let code2 = try await post(ok, key: LiveServer.accessKey)
+        let code3 = try await post(ok, key: "wrong")
+        let code4 = try await post(Data("не json".utf8), key: LiveServer.accessKey)
+        XCTAssertEqual(code2, 404)
+        XCTAssertEqual(code3, 403)
+        XCTAssertEqual(code4, 400)
+        XCTAssertEqual(got.count, 2)   // без ключа и с мусором обработчик не вызывался
+    }
+
+    /// Телефон на финише шлёт правки через FinishEdit.send — тот же путь, что в приложении.
+    func testFinishEditSendRoundTrip() async throws {
+        // Правка уходит с ключом правок этого телефона; судья его уже разрешил.
+        EditorGate.shared.allow(key: EditorKey.mine(), name: "Финиш · iPhone")
+        defer { EditorGate.shared.forget(key: EditorKey.mine()) }
+        var got: FinishEdit?
+        server.onEdit = { e in got = e; return true }
+        let session = URL(string: "http://127.0.0.1:8080/session.json?k=\(LiveServer.accessKey)")!
+        let ok = await FinishEdit.send(FinishEdit(action: .dnf, id: nil, bib: 12, by: "Финиш · iPhone"), session: session)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(got?.bib, 12)
+        XCTAssertEqual(got?.action, .dnf)
+        XCTAssertEqual(got?.editor, EditorKey.mine())
+    }
+
+    /// Ключ просмотра знает любой телефон в сети моста — править может только тот, кому разрешил судья.
+    func testEditNeedsJudgePermission() async throws {
+        let gate = EditorGate.shared
+        let stranger = "stranger" + EditorKey.make()   // новый при каждом прогоне: отказ помнится 10 минут
+        if gate.request != nil { gate.answer(allow: false) }
+        gate.forget(key: stranger)
+        defer { gate.forget(key: stranger) }
+        var calls = 0
+        server.onEdit = { _ in calls += 1; return true }
+        let id = UUID()
+
+        // Без ключа правок (прежняя версия приложения на финише) — отказ, судью не беспокоим.
+        let old = try JSONEncoder().encode(FinishEdit(action: .ok, id: id, bib: nil, by: "Прежняя версия"))
+        let noKey = try await post(old, key: LiveServer.accessKey)
+        XCTAssertEqual(noKey, 403)
+        XCTAssertNil(gate.request)
+
+        // Незнакомый телефон: правка не применяется, судье — вопрос с подписью телефона.
+        let edit = try JSONEncoder().encode(FinishEdit(action: .ok, id: id, bib: nil, by: "Финиш · iPhone", editor: stranger))
+        let first = try await post(edit, key: LiveServer.accessKey)
+        XCTAssertEqual(first, 403)
+        XCTAssertEqual(gate.request?.key, stranger)
+        XCTAssertEqual(gate.request?.name, "Финиш · iPhone")
+        XCTAssertEqual(calls, 0)
+
+        // Судья разрешил — та же правка проходит, телефон виден в списке.
+        gate.answer(allow: true)
+        XCTAssertNil(gate.request)
+        XCTAssertTrue(gate.names.contains("Финиш · iPhone"))
+        let allowed = try await post(edit, key: LiveServer.accessKey)
+        XCTAssertEqual(allowed, 200)
+        XCTAssertEqual(calls, 1)
+
+        // «hello» только спрашивает: до протокола не доходит.
+        let session = URL(string: "http://127.0.0.1:8080/session.json?k=\(LiveServer.accessKey)")!
+        let ask = FinishEdit(action: .hello, id: nil, bib: nil, by: "Финиш · iPhone", editor: stranger)
+        let hello = await FinishEdit.deliver(ask, session: session)
+        XCTAssertEqual(hello, .applied)
+        XCTAssertEqual(calls, 1)
+
+        // Разрешение отозвали — снова ждём судью; он отказал — отказ.
+        gate.forget(key: stranger)
+        let waiting = await FinishEdit.deliver(ask, session: session)
+        XCTAssertEqual(waiting, .waiting)
+        gate.answer(allow: false)
+        let denied = await FinishEdit.deliver(ask, session: session)
+        XCTAssertEqual(denied, .denied)
+        XCTAssertEqual(calls, 1)
+
+        // Устаревший адрес тренировки (не тот ключ просмотра) — это не отказ судьи.
+        let stale = await FinishEdit.deliver(ask, session: URL(string: "http://127.0.0.1:8080/session.json?k=wrong")!)
+        XCTAssertEqual(stale, .failed)
+    }
+
+    /// Несколько телефонов спрашивают одновременно (8 устройств на мосту).
+    func testParallelViewers() async throws {
+        let k = LiveServer.accessKey
+        let codes = try await withThrowingTaskGroup(of: Int.self) { g in
+            for i in 0..<16 { g.addTask { try await self.get(i % 2 == 0 ? "/session.json?k=\(k)" : "/data.json?k=\(k)") } }
+            return try await g.reduce(into: [Int]()) { $0.append($1) }
+        }
+        XCTAssertEqual(codes.count, 16)
+        XCTAssertTrue(codes.allSatisfy { $0 == 200 }, "\(codes)")
+    }
+}
+
+// MARK: - Совмещение финишей пульта и датчика
+
+final class MergeFuzzTests: XCTestCase {
+    /// Каждый настоящий финиш приходит строкой датчика и сообщением пульта в случайном порядке, часть —
+    /// только одним из них; часть спортсменов — с одинаковым до сотой временем. Ни одна запись не теряется
+    /// и не задваивается.
+    func testRandomPultSensorSequencesKeepEveryFinish() {
+        var rng = SeededRandom(2711)
+        for round in 0..<40 {
+            let store = tempStore()
+            let n = Int.random(in: 3...14, using: &rng)
+            var times: [Double] = []
+            for _ in 0..<n {
+                // Каждый третий — то же время, что у предыдущего (одинаковое до сотой).
+                if let last = times.last, Int.random(in: 0..<3, using: &rng) == 0 { times.append(last) }
+                else { times.append(Double(Int.random(in: 2500...4500, using: &rng)) / 100) }
+            }
+            enum Ev { case sensor(Int), pult(Int) }
+            var events: [Ev] = []
+            // Известный предел: если у двух спортсменов одно и то же до сотой время и у одного потерялась
+            // строка датчика, а у другого — сообщение пульта, две половинки неотличимы от одного финиша.
+            // Такие (очень редкие) сочетания здесь не генерируются: у финишей с общим временем есть оба источника.
+            let shared = Set(times.indices.filter { i in times.indices.contains { $0 != i && times[$0] == times[i] } })
+            for i in 0..<n {
+                switch shared.contains(i) ? 9 : Int.random(in: 0..<10, using: &rng) {
+                case 0: events.append(.sensor(i))                 // пульт не дошёл
+                case 1: events.append(.pult(i))                   // строка датчика не дошла
+                default: events += Int.random(in: 0..<2, using: &rng) == 0 ? [.sensor(i), .pult(i)] : [.pult(i), .sensor(i)]
+                }
+            }
+            // Перемешиваем соседей: события разных финишей могут прийти вперемешку.
+            for k in stride(from: events.count - 1, to: 0, by: -1) where Int.random(in: 0..<4, using: &rng) == 0 {
+                events.swapAt(k, k - 1)
+            }
+            let t0 = Date()
+            for (k, e) in events.enumerated() {
+                let now = t0.addingTimeInterval(Double(k))
+                switch e {
+                case .sensor(let i): store.consider(sensorLine(times[i]), athlete: 100 + i, mode: "Лыжи", lastCommand: nil, now: now)
+                case .pult(let i): store.addFromPult(String(format: "%.2f", times[i]), athlete: 100 + i, mode: "Лыжи", now: now)
+                }
+            }
+            XCTAssertEqual(store.items.count, n, "раунд \(round): \(times)")
+        }
+    }
+
+    /// Журнал моста после переподключения повторяет уже принятые финиши — новых строк не появляется.
+    func testBridgeLogReplayAddsNothing() {
+        let store = tempStore()
+        let t0 = Date()
+        for i in 0..<20 {
+            let line = sensorLine(30 + Double(i) * 0.37)
+            store.consider(line, athlete: i + 1, mode: "Лыжи", lastCommand: nil, now: t0.addingTimeInterval(Double(i) * 20),
+                           bridgeSeq: i + 1)
+        }
+        for i in 0..<20 {
+            let line = sensorLine(30 + Double(i) * 0.37)
+            XCTAssertNil(store.consider(line, athlete: nil, mode: "Журнал моста", lastCommand: nil,
+                                        now: t0.addingTimeInterval(Double(i) * 20), bridgeSeq: i + 1, fromBridgeLog: true))
+        }
+        XCTAssertEqual(store.items.count, 20)
+    }
+}
+
+// MARK: - Разбор: мусор не роняет программу
+
+final class ParserRobustnessTests: XCTestCase {
+    func testGarbageNeverCrashes() {
+        var rng = SeededRandom(42)
+        let alphabet = Array("Fin:Res Start@#0123456789-:./,;=()[]<>abcxyzАБВ \t\r\n\u{0}é😀")
+        let seeds = ["Fin: 00-00-31-48", "Res: 00:00:10:43", "Start 5: 26/11/26  10-42-18", "@ok share http://192.168.4.2:8080/session.json?k=x",
+                     "@operator request 192.168.4.5", "@pult F 12 31.48", "@log 5 1795678925 12 Fin: 00-00-31-48", "Int 1: 00:00:10:43"]
+        for i in 0..<3000 {
+            var s: String
+            if i % 3 == 0 {
+                s = String((0..<Int.random(in: 0...60, using: &rng)).map { _ in alphabet.randomElement(using: &rng)! })
+            } else {
+                // Испорченная настоящая строка: вырезан, вставлен или заменён кусок.
+                var c = Array(seeds.randomElement(using: &rng)!)
+                for _ in 0..<Int.random(in: 1...4, using: &rng) where !c.isEmpty {
+                    let p = Int.random(in: 0..<c.count, using: &rng)
+                    switch Int.random(in: 0..<3, using: &rng) {
+                    case 0: c.remove(at: p)
+                    case 1: c.insert(alphabet.randomElement(using: &rng)!, at: p)
+                    default: c[p] = alphabet.randomElement(using: &rng)!
+                    }
+                }
+                s = String(c)
+            }
+            _ = SensorReply.parse(s)
+            _ = BridgeMessage.parse(s)
+            _ = TimeParser.seconds(from: s)
+            _ = ResultDetector.looksLikeTime(s)
+            _ = SensorStartClock.stamp(of: s)
+            _ = CSVText.safe(s)
+            _ = CoachSessionCode.urls(from: s)
+            _ = LiveServer.key(of: s)
+            _ = LiveServer.path(of: s)
+            _ = LiveServer.isComplete(Data(s.utf8))
+        }
+    }
+
+    func testTimeRoundTripsAtHundredths() {
+        var rng = SeededRandom(7)
+        for _ in 0..<2000 {
+            let cs = Int.random(in: 1...(59 * 6000), using: &rng)
+            let s = Double(cs) / 100
+            XCTAssertEqual(TimeParser.seconds(from: sensorLine(s)) ?? -1, s, accuracy: 0.0001)
+            XCTAssertEqual(TimeParser.seconds(from: TimeParser.format(s)) ?? -1, s, accuracy: 0.0001)
+        }
+    }
+}
+
+// MARK: - Протокол на диске
+
+final class PersistenceTests: XCTestCase {
+    func testHistoryFlagsAndSplitsSurviveRestart() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let d = UserDefaults(suiteName: "persist-\(UUID().uuidString)")!
+        do {
+            let s = ResultsStore(fileURL: url, defaults: d)
+            let r = s.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil)!
+            s.flagBib("пульт дал № 012", for: r.id)
+            s.setSplits([12.34, 25.11], for: r.id)
+            s.editResult(r.id, bib: 8, text: "Fin: 00-00-31-48")
+            s.setDSQ(true, reason: "Фальстарт", for: r.id)
+        }
+        let again = ResultsStore(fileURL: url, defaults: d)
+        let r = again.items.first!
+        XCTAssertEqual(r.athlete, 8)
+        XCTAssertEqual(r.text, "DSQ")
+        XCTAssertEqual(r.dsqReason, "Фальстарт")
+        XCTAssertEqual(r.bibCheck, "пульт дал № 012")
+        XCTAssertEqual(r.splits, [12.34, 25.11])
+        XCTAssertEqual(r.history?.count, 2)
+        XCTAssertFalse(again.loadFailed)
+    }
+
+    func testSessionPayloadRoundTrip() {
+        var r = RaceResult(date: Date(), athlete: 5, mode: "Лыжи", text: "Fin: 00-00-31-48")
+        r.history = [ResultChange(date: Date(), by: "Финиш · iPad", what: "номер № 004 → № 005")]
+        r.bibCheck = "пульт дал № 004"
+        let p = CoachSessionPayload(title: "Тренировка", coach: "Тренер", updated: Date(), results: [r],
+                                    onCourse: [Starter(bib: 6, startedAt: Date())], conditions: TrainingConditions(), competition: nil)
+        let back = CoachSessionPayload.decode(CoachSessionPayload.encode(p))
+        XCTAssertEqual(back?.results.first?.history?.first?.by, "Финиш · iPad")
+        XCTAssertEqual(back?.results.first?.bibCheck, "пульт дал № 004")
+        XCTAssertEqual(back?.onCourse.first?.bib, 6)
+    }
+}
+
+// MARK: - Финиш находит своего: частые старты, уход часов датчика
+
+final class MatchingStressTests: XCTestCase {
+    /// Старты каждые 8 с, время заезда 25–40 с: на трассе одновременно до пяти человек. Каждый финиш
+    /// по времени забега находит своего, даже если финишируют не в порядке старта.
+    func testFrequentStartsMatchByRunTime() {
+        var rng = SeededRandom(99)
+        let s = RaceSession(defaults: UserDefaults(suiteName: "match-\(UUID().uuidString)")!)
+        let t0 = Date()
+        var runs: [(bib: Int, start: Date, run: Double)] = []
+        for i in 0..<30 {
+            let start = t0.addingTimeInterval(Double(i) * 8)
+            s.started(i + 1, at: start, crossed: true)
+            runs.append((i + 1, start, Double(Int.random(in: 2500...4000, using: &rng)) / 100))
+        }
+        var wrong = 0
+        for r in runs.sorted(by: { $0.start.addingTimeInterval($0.run) < $1.start.addingTimeInterval($1.run) }) {
+            // Строка финиша доходит с задержкой до 0,6 с.
+            let arrived = r.start.addingTimeInterval(r.run + Double(Int.random(in: 0...60, using: &rng)) / 100)
+            let m = s.finisherMatch(runTime: r.run, at: arrived)
+            if m.bib != r.bib { wrong += 1 }
+            s.finished(m.bib)
+        }
+        XCTAssertEqual(wrong, 0)
+    }
+
+    /// Часы датчика уходят на 10 с в час: часовая тренировка, старт каждые 40 с, каждая пятая строка старта
+    /// опаздывает на 3–6 с. Опоздавшие получают момент старта по часам датчика с точностью ±1 с.
+    func testSensorClockDriftOverAnHour() {
+        var rng = SeededRandom(5)
+        let clock = SensorStartClock()
+        let f = DateFormatter()
+        f.dateFormat = "yy/MM/dd  HH-mm-ss"
+        let phone0 = Date(timeIntervalSince1970: 1_795_670_000)
+        for i in 0..<90 {
+            let truth = phone0.addingTimeInterval(Double(i) * 40 + Double(Int.random(in: 0...99, using: &rng)) / 100)
+            let drift = 13 + truth.timeIntervalSince(phone0) * 10 / 3600      // часы датчика впереди и уходят
+            let sensorTime = truth.addingTimeInterval(drift)
+            let late = i % 5 == 4 ? Double(Int.random(in: 300...600, using: &rng)) / 100 : 0.3
+            let line = "Start \(i + 1): " + f.string(from: sensorTime)
+            let got = clock.crossing(line: line, receivedAt: truth.addingTimeInterval(late))
+            // Цель — момент, когда строка пришла бы при обычной доставке (0,3 с после старта).
+            XCTAssertEqual(got.timeIntervalSince(truth), late <= 1.5 ? late : 0.3, accuracy: 1.2, "старт \(i + 1)")
+        }
+    }
+}
+
+// MARK: - Замечания 27.11: шорт-трек, короткие интервалы
+
+final class ModeEdgeTests: XCTestCase {
+    private func session() -> RaceSession { RaceSession(defaults: UserDefaults(suiteName: "mode-\(UUID().uuidString)")!) }
+
+    /// Шорт-трек: после круга спортсмен остаётся на трассе, следующий круг находит его же, часы — от конца круга.
+    func testShortTrackLapsKeepAthleteOnCourse() {
+        let s = session()
+        let t0 = Date()
+        s.started(7, at: t0, crossed: true)
+        let lap1 = s.finisherMatch(runTime: 10.0, at: t0.addingTimeInterval(10.2))
+        XCTAssertEqual(lap1.bib, 7)
+        s.lapFinished(7, at: t0.addingTimeInterval(10.2))
+        XCTAssertEqual(s.onCourse.map(\.bib), [7])
+        XCTAssertEqual(s.onCourse.first?.crossedAt, t0.addingTimeInterval(10.2))
+        let lap2 = s.finisherMatch(runTime: 9.8, at: t0.addingTimeInterval(20.3))
+        XCTAssertEqual(lap2.bib, 7)
+        XCTAssertTrue(lap2.byTime)
+    }
+
+    /// Шорт-трек вдвоём: после круга первый встаёт за вторым.
+    func testShortTrackRotation() {
+        let s = session()
+        let t0 = Date()
+        s.started(1, at: t0, crossed: true)
+        s.started(2, at: t0.addingTimeInterval(1), crossed: true)
+        s.lapFinished(1, at: t0.addingTimeInterval(11))
+        XCTAssertEqual(s.onCourse.map(\.bib), [2, 1])
+    }
+
+    /// Старты через 3 с, финиш 4,0 с на пятой секунде: оба старта подходят — пометка «под сомнением».
+    func testCloseStartsAreAmbiguous() {
+        let s = session()
+        let t0 = Date()
+        s.started(1, at: t0, crossed: true)
+        s.started(2, at: t0.addingTimeInterval(3), crossed: true)
+        let m = s.finisherMatch(runTime: 4.0, at: t0.addingTimeInterval(5))
+        XCTAssertEqual(m.bib, 1)
+        XCTAssertTrue(m.ambiguous)
+        // Однозначный случай — без пометки.
+        let clear = s.finisherMatch(runTime: 30.0, at: t0.addingTimeInterval(33.2))
+        XCTAssertEqual(clear.bib, 2)
+        XCTAssertFalse(clear.ambiguous)
+    }
+
+    /// Параллельный старт: номер датчика в строке определяет дорожку; без него — первая свободная (это и помечается).
+    func testParallelLaneFromSensorNumber() {
+        let lanes = ParallelHeat(defaults: UserDefaults(suiteName: "lanes-\(UUID().uuidString)")!)
+        XCTAssertNil(ParallelHeat.sensorNumber(in: "Fin: 00-00-31-48"))
+        XCTAssertEqual(ParallelHeat.sensorNumber(in: "Fin2: 00-00-31-48"), 2)
+        XCTAssertNotNil(lanes.laneFor(line: "Fin: 00-00-31-48"))
+        // Чужой номер датчика (Fin9 при двух дорожках) — дорожка не «по датчику»: будет пометка.
+        XCTAssertFalse(lanes.laneIsFromSensor(line: "Fin9: 00-00-31-48"))
+        XCTAssertFalse(lanes.laneIsFromSensor(line: "Fin: 00-00-31-48"))
+        XCTAssertTrue(lanes.laneIsFromSensor(line: "Fin2: 00-00-31-48") || lanes.laneIsFromSensor(line: "Fin1: 00-00-31-48"))
+    }
+}

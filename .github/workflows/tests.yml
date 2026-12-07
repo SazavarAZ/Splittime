@@ -1,0 +1,57 @@
+# Автопроверка: сборка и все тесты на симуляторе iPhone при каждой отправке в main.
+# Облачный Mac расходует бесплатный лимит GitHub (около 190 минут в месяц) — прогон около 8–10 минут.
+name: Тесты
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "ESP32-TwoBoards/**"
+      - "ESP32-Pult/**"
+      - "**/*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия Xcode
+        run: xcodebuild -version
+
+      - name: Сборка и тесты
+        run: |
+          SIM=$(python3 tools/pick-simulator.py)
+          set +e
+          xcodebuild test \
+            -project FotoFinish.xcodeproj \
+            -scheme FotoFinish \
+            -destination "id=$SIM" \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            > xcodebuild.log 2>&1
+          code=$?
+          grep -E "error:|unable to type-check|Test Case .* failed|Executed [0-9]+ tests|\*\* (TEST|BUILD) " xcodebuild.log | tail -80
+          exit $code
+
+      - name: Итог для разбора
+        if: always()
+        run: |
+          grep -E "error:|Test Case .* failed|Executed [0-9]+ tests|\*\* (TEST|BUILD) " xcodebuild.log | tail -60 > summary.txt || true
+          cat summary.txt
+
+      - name: Сохранить журнал
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log
+          path: |
+            xcodebuild.log
+            summary.txt
+          retention-days: 7

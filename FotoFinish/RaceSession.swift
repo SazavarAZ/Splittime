@@ -1,0 +1,349 @@
+import Foundation
+
+/// Вариант гонки. Главный экран — лыжи и сноуборд, остальные — на вкладке «Режимы».
+enum RaceVariant: String, CaseIterable, Identifiable {
+    case ski, timeTrial, shuttle, parallel, turn, shortTrack
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ski: return "Лыжи / сноуборд"
+        case .timeTrial: return "По времени"
+        case .shuttle: return "Челночный бег"
+        case .parallel: return "Параллельный старт"
+        case .turn: return "Последовательный старт"
+        case .shortTrack: return "Шорт-трек"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .ski: return "Старт по номеру, один спортсмен на трассе"
+        case .timeTrial: return "Classic: старт — финиш, промежуточные отсечки"
+        case .shuttle: return "Челнок с заданным числом отрезков"
+        case .parallel: return "Один старт и до 14 финишей"
+        case .turn: return "Друг за другом, до 20 спортсменов на трассе"
+        case .shortTrack: return "Круги на одном датчике"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .ski: return "figure.skiing.downhill"
+        case .timeTrial: return "stopwatch"
+        case .shuttle: return "arrow.left.arrow.right"
+        case .parallel: return "equal"
+        case .turn: return "list.number"
+        case .shortTrack: return "arrow.triangle.2.circlepath"
+        }
+    }
+
+    var timerMode: TimerMode {
+        switch self {
+        case .ski, .timeTrial: return .classic
+        case .shuttle: return .shuttle
+        case .parallel: return .parallel
+        case .turn: return .turn
+        case .shortTrack: return .shortTrack
+        }
+    }
+
+    /// Типичное время забега для демо-режима, секунды.
+    var demoTimeRange: ClosedRange<Double> {
+        switch self {
+        case .ski: return 25...45
+        case .timeTrial: return 10...14
+        case .shuttle: return 8...16
+        case .parallel: return 6...9
+        case .turn: return 10...14
+        case .shortTrack: return 9...12
+        }
+    }
+
+    /// Варианты для вкладки «Режимы» (лыжи — на главном экране).
+    static var others: [RaceVariant] { allCases.filter { $0 != .ski } }
+}
+
+/// Спортсмен на трассе.
+struct Starter: Identifiable, Equatable, Codable {
+    var id: Int { bib }
+    let bib: Int
+    /// Когда судья нажал «СТАРТ» (датчик взведён).
+    let startedAt: Date
+    /// Когда датчик сообщил настоящий старт («Start n: …» — пересечён луч или открыта калитка).
+    var crossedAt: Date? = nil
+    /// СТАРТ нажали, но датчик не принял или его взвели заново для следующего, а старт достался тому.
+    /// Такой спортсмен остаётся в списке «ждёт старта», но чужой финиш ему не отдаётся.
+    var passedOver: Bool? = nil
+    /// Шорт-трек: прежние отметки (старт и круги) до `crossedAt`. Круг, пришедший из журнала моста позже
+    /// следующего круга, сверяется и с ними — иначе он доставался соседу (прогон 28.11: 6 из 511).
+    var marks: [Date]? = nil
+
+    /// Все отметки, от которых мог начаться круг или заезд.
+    var allMarks: [Date] { (crossedAt.map { [$0] } ?? []) + (marks ?? []) }
+}
+
+/// Текущая гонка: какой вариант открыт и кто сейчас на трассе.
+final class RaceSession: ObservableObject {
+    /// Стартовавшие и ещё не финишировавшие, в порядке старта.
+    @Published private(set) var onCourse: [Starter] = [] {
+        didSet { saveCourse() }
+    }
+    @Published var variant: RaceVariant = .ski
+    /// Когда последний спортсмен ушёл со старта — для интервала старта соревнования.
+    @Published private(set) var lastStartAt: Date?
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        // Режим, выбранный на вкладке «Режимы», — сразу после запуска, до появления экранов.
+        variant = defaults.string(forKey: "race.variant").flatMap(RaceVariant.init(rawValue:)) ?? .ski
+        // «На трассе» переживает перезапуск приложения (не старше 3 часов).
+        if let data = defaults.data(forKey: Self.courseKey),
+           let saved = try? JSONDecoder().decode([Starter].self, from: data) {
+            onCourse = saved.filter { Date().timeIntervalSince($0.startedAt) < 3 * 3600 }
+        }
+    }
+
+    private static let courseKey = "race.onCourse"
+
+    private func saveCourse() {
+        if let data = try? JSONEncoder().encode(onCourse) { defaults.set(data, forKey: Self.courseKey) }
+    }
+
+    /// Следующий номер для стартового блока.
+    var nextBib: Int {
+        get { defaults.object(forKey: SettingKey.nextBib) as? Int ?? 1 }
+        set {
+            objectWillChange.send()
+            defaults.set(min(999, max(0, newValue)), forKey: SettingKey.nextBib)
+        }
+    }
+
+    /// Спортсмен ушёл со старта. `crossed` — старт уже зафиксирован датчиком (например, через пульт).
+    func started(_ bib: Int, at date: Date = Date(), crossed: Bool = false) {
+        onCourse.removeAll { $0.bib == bib }
+        onCourse.append(Starter(bib: bib, startedAt: date, crossedAt: crossed ? date : nil))
+        lastStartAt = date
+        nextBib = bib + 1
+    }
+
+    /// Датчик сообщил старт. Отмечаем последнего взведённого, кто ещё не стартовал:
+    /// каждое «СТАРТ» заново взводит датчик (#T), поэтому старт относится к последнему нажатию.
+    /// Если раньше взведённый так и не ушёл (судья нажал «СТАРТ» следующему), он остаётся «ждёт старта»
+    /// и финиш ему не достанется.
+    func sensorStarted(at date: Date = Date()) {
+        guard let i = onCourse.lastIndex(where: { $0.crossedAt == nil }) else { return }
+        markCrossed(i, at: date)
+        lastStartAt = date
+    }
+
+    /// Старт достался взведённому под номером `i`. Кроме последовательного старта (там датчик держит
+    /// несколько стартов сразу), взведённые раньше него и не ушедшие уже не стартуют: «СТАРТ» следующему
+    /// взвёл датчик заново. Раньше такой спортсмен висел «ждёт старта» и, когда трасса пустела, молча
+    /// получал следующий финиш или круг (прогон 27.11, шорт-трек: круг 24-го записан 23-му).
+    private func markCrossed(_ i: Int, at date: Date) {
+        onCourse[i].crossedAt = date
+        guard variant != .turn else { return }
+        for k in onCourse.indices where k < i && onCourse[k].crossedAt == nil { onCourse[k].passedOver = true }
+    }
+
+    /// Строки «Start …», уже учтённые. Одна и та же строка может прийти дважды: вживую и уведомлением
+    /// журнала моста («@logged»/«@rec»). В строке — номер старта и время до секунды, так что она уникальна.
+    private var seenStarts: [(line: String, at: Date)] = []
+
+    /// Эту строку старта ещё не учитывали — запоминаем и отвечаем true; повтор — false.
+    func takeStartLine(_ line: String, now: Date = Date()) -> Bool {
+        let key = line.trimmingCharacters(in: .whitespaces)
+        seenStarts.removeAll { now.timeIntervalSince($0.at) > 900 || $0.at > now.addingTimeInterval(60) }
+        guard !seenStarts.contains(where: { $0.line == key }) else { return false }
+        seenStarts.append((key, now))
+        if seenStarts.count > 200 { seenStarts.removeFirst(seenStarts.count - 200) }
+        return true
+    }
+
+    /// Старт, который вживую не дошёл (обрыв связи с датчиком или мостом) и пришёл из журнала моста.
+    /// Без него спортсмен так и оставался «ждёт старта»: его финиш не находил старта по времени
+    /// и доставался следующему, а дальше сдвиг тянулся цепочкой (прогон 26–27.11: 21 из 581).
+    /// Взведённых позже этого старта не трогаем, «следующий номер» не меняем.
+    func lateSensorStart(number: Int?, at date: Date) {
+        if variant == .turn, let number {
+            // Последовательный старт: номер — из строки датчика; спортсмена взвели раньше, он на своём месте.
+            guard let i = onCourse.firstIndex(where: { $0.bib == number && $0.crossedAt == nil }) else { return }
+            onCourse[i].crossedAt = date
+            return
+        }
+        // Старт — последнего взведённого до этого момента (с запасом на точность часов датчика).
+        let slack: TimeInterval = 2
+        guard let i = onCourse.lastIndex(where: { $0.crossedAt == nil && $0.startedAt <= date.addingTimeInterval(slack) })
+        else { return }
+        markCrossed(i, at: date)
+    }
+
+    /// Кому принадлежит следующий результат: первому из тех, чей старт подтвердил датчик.
+    /// Если датчик старты не сообщает (ни у кого нет отметки) — первому, кого отправили со старта,
+    /// кроме тех, чей старт достался следующему.
+    var nextFinisher: Int? {
+        (onCourse.first { $0.crossedAt != nil } ?? onCourse.first { $0.passedOver != true })?.bib
+    }
+
+    /// Допуск сверки «время забега ↔ момент старта», секунды.
+    static let matchTolerance: TimeInterval = 2.5
+
+    /// Кому принадлежит финиш со временем забега `runTime`, пришедший в `now`.
+    /// Старт этого спортсмена — около `now − runTime`: так финиш находит своего, даже если кто-то
+    /// впереди упал и не доехал, а его не сняли кнопкой DNF. Если подходящего нет — первый на трассе.
+    func finisher(runTime: Double?, at now: Date = Date()) -> Int? {
+        finisherMatch(runTime: runTime, at: now).bib
+    }
+
+    /// То же, что `finisher`, и вдобавок: `byTime` — номер найден по времени старта;
+    /// `guessed` — старты на трассе отмечены, но ни один не подошёл по времени, и номер взят «первый на трассе»
+    /// (такой результат надо проверить: задержка строки «Start» или частые старты могли дать чужой номер).
+    /// До какого момента строки от датчика приходят пачкой с опозданием: строка старта только что пришла
+    /// позже, чем должна (связь с мостом пропадала, мост досылает накопленное). Финиш из той же пачки
+    /// тоже опоздал: «пришёл минус время заезда» в нём — не момент старта.
+    var lateBurstUntil: Date?
+
+    /// Строка старта пришла с опозданием — следующие за ней строки той же пачки тоже запоздали.
+    func noteLateLine(at now: Date = Date()) { lateBurstUntil = now.addingTimeInterval(Self.lateBurstGap) }
+
+    /// Строки одной пачки приходят в пределах долей секунды.
+    static let lateBurstGap: TimeInterval = 1.5
+
+    /// Финиш пришёл в запоздавшей пачке — сейчас.
+    func inLateBurst(_ now: Date = Date()) -> Bool { lateBurstUntil.map { now <= $0 } ?? false }
+
+    /// Когда пришла последняя строка старта (по часам телефона, как пришла).
+    private(set) var lastStartLineAt: Date?
+    func noteStartLine(at now: Date = Date()) { lastStartLineAt = now }
+
+    /// Строки одной пачки идут друг за другом за миллисекунды; живые старт и финиш одного заезда — через время заезда.
+    static let sameBurstGap: TimeInterval = 0.5
+
+    /// Запоздавший финиш: момент прихода ничего не говорит о том, когда он был, известно только, что не позже.
+    /// Два признака опоздания:
+    /// 1) строка старта в этой пачке распознана как опоздавшая (по часам датчика) — тогда подходят те, чей финиш
+    ///    «старт + время заезда» уже наступил; момент финиша известен точно (`exact`);
+    /// 2) сдвиг часов датчика ещё не известен (приложение только что открыто), но строка старта пришла меньше
+    ///    чем за полсекунды до финиша, а финиш по времени заезда должен был быть раньше её прихода, —
+    ///    живой финиш так прийти не может, это пачка. Номер — первого стартовавшего, момент финиша неизвестен.
+    /// Подходят несколько — пометка «по времени подходят два старта».
+    func lateFinisher(runTime: Double, at now: Date) -> (bib: Int, finishedAt: Date, ambiguous: Bool, exact: Bool)? {
+        let crossed = onCourse.compactMap { s in s.crossedAt.map { (bib: s.bib, at: $0) } }.sorted { $0.at < $1.at }
+        if inLateBurst(now) {
+            let fits = crossed.map { (bib: $0.bib, at: $0.at.addingTimeInterval(runTime)) }
+                .filter { $0.at <= now.addingTimeInterval(Self.matchTolerance) }
+            if let first = fits.first { return (first.bib, first.at, fits.count > 1, true) }
+        }
+        guard let lastLine = lastStartLineAt, now.timeIntervalSince(lastLine) >= 0,
+              now.timeIntervalSince(lastLine) <= Self.sameBurstGap,
+              let last = crossed.last, last.at.addingTimeInterval(runTime) > now.addingTimeInterval(Self.matchTolerance),
+              let first = crossed.first else { return nil }
+        return (first.bib, now, crossed.count > 1, false)
+    }
+
+    /// `ambiguous` — по времени подходят два старта почти одинаково (старты через 2–3 с, короткий заезд):
+    /// выбран ближний, но номер под сомнением.
+    func finisherMatch(runTime: Double?, at now: Date = Date()) -> (bib: Int?, byTime: Bool, guessed: Bool, ambiguous: Bool) {
+        var hadCandidates = false
+        if let runTime, runTime > 0 {
+            let expected = now.addingTimeInterval(-runTime)
+            // Отметка, от которой начался этот заезд или круг: у шорт-трека — и прежние круги спортсмена.
+            let candidates = onCourse.compactMap { s in
+                s.allMarks.map { abs($0.timeIntervalSince(expected)) }.min().map { (s.bib, $0) }
+            }
+            .sorted { $0.1 < $1.1 }
+            hadCandidates = !candidates.isEmpty
+            if let best = candidates.first, best.1 <= Self.matchTolerance {
+                let rival = candidates.dropFirst().first
+                let ambiguous = rival.map { $0.1 <= Self.matchTolerance && $0.1 - best.1 < Self.ambiguityGap } ?? false
+                return (best.0, true, false, ambiguous)
+            }
+            // Шорт-трек: после круга спортсмен остаётся на трассе, поэтому «первый на трассе» — чаще всего
+            // давно закончивший. Если круг не нашёл своего (предыдущий круг пришёл позже, из журнала моста),
+            // он скорее у того, кто проходил отметку последним до начала этого круга (прогон 28.11:
+            // третий круг № 24 ушёл № 21, закончившему за две минуты до того).
+            if variant == .shortTrack {
+                let limit = expected.addingTimeInterval(Self.matchTolerance)
+                let latest = onCourse.compactMap { s in s.allMarks.filter { $0 <= limit }.max().map { (s.bib, $0) } }
+                if let recent = latest.max(by: { $0.1 < $1.1 }) { return (recent.0, false, true, false) }
+            }
+        }
+        let next = nextFinisher
+        return (next, false, hadCandidates && next != nil, false)
+    }
+
+    /// Шорт-трек: спортсмен прошёл круг — остаётся на трассе, следующий круг отсчитывается от этого момента;
+    /// в очереди он встаёт за остальными (следующим круг заканчивает другой).
+    func lapFinished(_ bib: Int, at date: Date) {
+        guard let i = onCourse.firstIndex(where: { $0.bib == bib }) else { return }
+        var s = onCourse[i]
+        var marks = (s.marks ?? []).filter { date.timeIntervalSince($0) < 900 }
+        if let last = s.crossedAt, last > date {
+            // Круг пришёл из журнала позже следующего — последняя отметка и место в очереди не меняются.
+            marks.append(date)
+            s.marks = Array(marks.suffix(12))
+            onCourse[i] = s
+            return
+        }
+        if let last = s.crossedAt { marks.append(last) }
+        s.marks = Array(marks.suffix(12))
+        s.crossedAt = date
+        onCourse.remove(at: i)
+        onCourse.append(s)
+    }
+
+    /// Второй старт ближе к ожидаемому, чем на столько секунд, — выбор между ними ненадёжен.
+    static let ambiguityGap: TimeInterval = 1.5
+
+    /// Пояснение для «Проверить номер», когда номер взят наугад.
+    static let guessNote = "старт по времени не найден — взят первый на трассе"
+    /// Финиш пришёл из журнала моста с опозданием, старт по времени не найден.
+    static let lateJournalNote = "финиш пришёл из журнала моста с опозданием, старт по времени не найден — впишите номер"
+    /// Два старта подходят по времени почти одинаково.
+    static let ambiguousNote = "по времени подходят два старта — выбран ближний"
+    /// Старт не отмечен, номер — из поля «текущий номер» на этом телефоне.
+    static let currentNote = "на трассе никого — номер из поля «текущий»"
+    /// Параллельный старт: дорожка не определилась по номеру датчика.
+    static let laneGuessNote = "номер датчика в строке не найден — дорожка выбрана первой свободной"
+
+    /// Спортсмены, которых взвели, но датчик так и не сообщил их старт, хотя следом уже стартовали другие.
+    var notStarted: [Int] {
+        guard let last = onCourse.lastIndex(where: { $0.crossedAt != nil }) else { return [] }
+        return onCourse[..<last].filter { $0.crossedAt == nil }.map(\.bib)
+    }
+
+    /// Результат записан — финишировал `bib` (по умолчанию — тот, кому он и полагался).
+    func finished(_ bib: Int? = nil) {
+        guard let b = bib ?? nextFinisher else { return }
+        onCourse.removeAll { $0.bib == b }
+    }
+
+    /// Ручной финиш в последовательном старте: датчику ушла команда снять первого (#u), он ответит «DNF».
+    /// Этот ответ — не сход: его надо пропустить (в течение нескольких секунд).
+    private var skipSensorDNFUntil: Date?
+    func expectSensorDNF() { skipSensorDNFUntil = Date().addingTimeInterval(6) }
+    func consumeSensorDNF() -> Bool {
+        guard let until = skipSensorDNFUntil else { return false }
+        skipSensorDNFUntil = nil
+        return Date() < until
+    }
+
+    /// Спортсмен сошёл (DNF) — убираем его с трассы.
+    func remove(_ bib: Int) {
+        onCourse.removeAll { $0.bib == bib }
+    }
+
+    /// Отмена ручного финиша или DNF: вернуть спортсмена на прежнее место в списке «На трассе».
+    func restore(_ s: Starter, at index: Int) {
+        onCourse.removeAll { $0.bib == s.bib }
+        onCourse.insert(s, at: min(max(0, index), onCourse.count))
+    }
+
+    func clearCourse() {
+        onCourse.removeAll()
+    }
+}

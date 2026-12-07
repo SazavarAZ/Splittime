@@ -1,0 +1,12 @@
+# Xcode — личные настройки и сборки
+xcuserdata/
+DerivedData/
+build/
+*.xcresult
+*.ipa
+*.dSYM.zip
+.DS_Store
+# журналы прогонов моста (могут содержать служебные строки)
+tools/*.log
+# Android — ведётся отдельно
+Android/

@@ -1,0 +1,748 @@
+import SwiftUI
+import Charts
+
+/// Вкладка «Статистика»: итоги тренировки по дню и виду гонки.
+struct StatsView: View {
+    @EnvironmentObject var results: ResultsStore
+    @Environment(\.dismiss) private var dismiss
+    /// Открыть сразу на текущей тренировке (кнопка «Статистика» на экране старта).
+    private let initialCurrent: Bool
+    /// Результаты текущей тренировки со стартового телефона (просмотр онлайн); nil — свои.
+    private let remote: [RaceResult]?
+
+    /// Вкладка «Протокол»: закрывать нечего, заголовок «Протокол».
+    private let asTab: Bool
+    /// Открыта окном из «Ещё»: кнопка «Готово».
+    private let closable: Bool
+
+    init(initialCurrent: Bool = false, remote: [RaceResult]? = nil, asTab: Bool = false, closable: Bool = false) {
+        self.asTab = asTab
+        self.closable = closable
+        self.initialCurrent = initialCurrent || remote != nil
+        self.remote = remote
+        // Онлайн-статистику открывают ради неё самой — сразу показана.
+        _showStats = State(initialValue: remote != nil)
+    }
+    @EnvironmentObject var disk: YandexDisk
+    @EnvironmentObject var hub: HubController
+    @State private var diskAlert = false
+    @State private var day: Date?            // nil — все дни
+    /// Только текущая тренировка (с момента «Новая тренировка»).
+    @State private var current = false
+    @State private var didSetDefault = false
+    @State private var mode: String?         // nil — все виды гонки
+    @State private var share: ShareItem?
+    /// Рейтинг спортсменов: по лучшей попытке или по сумме двух лучших.
+    @AppStorage("stats.bySum") private var bySum = false
+    @State private var editConditions = false
+    @State private var publishAlert = false
+    /// Выбор спортсменов для сравнения.
+    @State private var picking = false
+    @State private var picked: Set<Int> = []
+    @State private var compareRows: [AthleteCompare.Row]?
+    /// Статистика показана кнопкой «Показать статистику» (по умолчанию — только список попыток).
+    @State private var showStats = false
+    @AppStorage(SessionRole.storageKey) private var roleRaw = SessionRole.start.rawValue
+    /// Роль «Я смотрю»: только просмотр — без удаления результатов и правки условий.
+    private var watching: Bool { roleRaw == SessionRole.watch.rawValue }
+
+    private static let dayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMMM, EEEE"
+        return f
+    }()
+
+    /// Статистика — не больше чем за один день: «Все дни» убраны. Текущая тренировка, если она идёт
+    /// с прошлого дня, показывается за её последний день.
+    private var filtered: [RaceResult] {
+        if let remote { return remote.filter { mode == nil || $0.mode == mode } }
+        let cal = Calendar.current
+        let lastTrainingDay = current ? results.currentItems.map(\.date).max() : nil
+        return results.items.filter { r in
+            guard mode == nil || r.mode == mode else { return false }
+            if current {
+                guard results.inCurrentTraining(r.date) else { return false }
+                return lastTrainingDay.map { cal.isDate(r.date, inSameDayAs: $0) } ?? true
+            }
+            guard let day else { return false }
+            return cal.isDate(r.date, inSameDayAs: day)
+        }
+    }
+
+    private var title: String {
+        return "\(periodText) · \(mode ?? "все виды")"
+    }
+
+    private static let clockFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMMM, HH:mm"
+        return f
+    }()
+
+    /// Подпись выбранного периода — в фильтре, отчётах и на Яндекс Диске.
+    private var periodText: String {
+        if remote != nil { return "Текущая тренировка (онлайн)" }
+        if current {
+            let start = results.trainingStart == .distantPast ? nil : results.trainingStart
+            if let end = results.trainingEnd, let start {
+                return "Последняя тренировка (\(Self.timeFormat.string(from: start)) – \(Self.clockFormat.string(from: end)))"
+            }
+            return "Текущая тренировка" + (start.map { " (с \(Self.timeFormat.string(from: $0)))" } ?? "")
+        }
+        return day.map { Self.dayFormat.string(from: $0) } ?? "Выберите день"
+    }
+
+    /// День, к которому относятся условия: текущая тренировка или выбранный день (для «Все дни» — нет).
+    private var conditionsDate: Date? { remote != nil ? nil : current ? results.currentDay : day }
+    private var conditionsText: String { conditionsDate.map { results.conditions(for: $0).summary } ?? "" }
+
+    /// Дата для имён файлов и папки.
+    private var fileDate: Date { current ? (TrainingStats(filtered).start ?? Date()) : (day ?? Date()) }
+
+    var body: some View {
+        let stats = TrainingStats(filtered)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    if results.loadFailed {
+                        // Файл результатов не прочитался: история не показана, но не потеряна — копия сохранена.
+                        Label("Файл результатов не удалось прочитать — прошлые результаты не показаны. Копия файла сохранена в папке приложения; новые результаты записываются как обычно.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote).foregroundStyle(Theme.wait)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
+                    }
+                    if remote == nil { filters } else {
+                        Label("Текущая тренировка со стартового телефона — обновляется сама", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.footnote).foregroundStyle(Theme.best)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let d = conditionsDate { conditionsCard(d) }
+                    if stats.attempts == 0 && remote != nil {
+                        Card { Text("Результатов в текущей тренировке пока нет.").foregroundStyle(Theme.secondary) }
+                    } else if stats.attempts == 0 {
+                        Card {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("За выбранный период результатов нет. Статистика появится после первых попыток на вкладке «Тренировка».")
+                                    .foregroundStyle(Theme.secondary)
+                                Button {
+                                    results.addSampleTraining()
+                                    day = Calendar.current.startOfDay(for: Date())
+                                    current = false
+                                    mode = nil
+                                } label: {
+                                    Label("Показать пример тренировки (демо)", systemImage: "wand.and.stars")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                    } else {
+                        // Статистика (лучшее, ход трассы, таблица) — только по кнопке; при каждом открытии вкладки
+                        // она снова убрана. Данные тренировки (все попытки) видны всегда.
+                        Button {
+                            withAnimation { showStats.toggle() }
+                        } label: {
+                            Label(showStats ? "Убрать статистику" : "Показать статистику",
+                                  systemImage: showStats ? "chart.bar.xaxis" : "chart.bar.fill")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if !showStats { attemptsCard(stats) }
+                    }
+                    if stats.attempts > 0 && showStats {
+                        summary(stats)
+                        if stats.times.count > 1 {
+                            Card {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    SectionLabel("Ход трассы за тренировку")
+                                    TrackTrendChart(results: stats.results, name: { bib in
+                                        stats.athletes.first { $0.athlete == bib }?.name
+                                    })
+                                }
+                            }
+                        }
+                        athletesCard(stats)
+                        if remote == nil && results.hasDemo && !watching {
+                            Button("Удалить демо-результаты", role: .destructive) { results.removeDemo() }
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+                .padding()
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle(asTab ? "Протокол" : "Статистика")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if (initialCurrent && !asTab) || closable { Button("Готово") { dismiss() } } else { GuidesButton() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        Button { share = excelItem(stats) } label: {
+                            Label("Excel (.xlsx) — статистика и графики", systemImage: "tablecells")
+                        }
+                        Button { share = pdfItem(stats) } label: {
+                            Label("PDF — протокол с логотипом", systemImage: "doc.richtext")
+                        }
+                        Button { share = exportItem(stats) } label: {
+                            Label("CSV — протокол (номера и попытки)", systemImage: "doc.plaintext")
+                        }
+                        Button { share = fisItem(stats) } label: {
+                            Label("FIS XML — для программ соревнований", systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
+                        Divider()
+                        Button { sendToDisk(stats) } label: {
+                            Label("Отправить на Яндекс Диск", systemImage: "icloud.and.arrow.up")
+                        }
+                        .disabled(disk.uploading)
+                        Button { publish(stats) } label: {
+                            Label("Опубликовать протокол (ссылка)", systemImage: "link")
+                        }
+                        .disabled(disk.uploading)
+                    } label: {
+                        if disk.uploading { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
+                    }
+                    .disabled(stats.attempts == 0)
+                    .accessibilityLabel("Выгрузить статистику")
+                }
+            }
+            .sheet(item: $share) { ShareSheet(items: $0.items) }
+            .sheet(isPresented: Binding(get: { compareRows != nil }, set: { if !$0 { compareRows = nil } })) {
+                AthleteCompareView(rows: compareRows ?? [])
+            }
+            .sheet(isPresented: $editConditions) {
+                if let d = conditionsDate { ConditionsEditor(date: d) }
+            }
+            .alert("Протокол опубликован", isPresented: $publishAlert) {
+                if let url = disk.publicURL {
+                    Button("Скопировать ссылку") { UIPasteboard.general.url = url }
+                    Button("Поделиться") { share = ShareItem(items: [url]) }
+                }
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(disk.lastMessage ?? "")
+            }
+            .alert("Яндекс Диск", isPresented: $diskAlert) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(disk.lastMessage ?? "")
+            }
+        }
+    }
+
+    /// Книга Excel со сводкой, таблицами и диаграммами.
+    private func excelItem(_ stats: TrainingStats) -> ShareItem? {
+        let period = periodText
+        let data = TrainingReport.workbook(stats, period: period, discipline: mode ?? "Все виды", conditions: conditionsText)
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        let name = "Тренировка_\(f.string(from: fileDate)).xlsx"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        return ShareItem(items: [url])
+    }
+
+    /// Отправка выбранной тренировки на Яндекс Диск — только по нажатию.
+    /// Папка «Тренировка ГГГГ-ММ-ДД», внутри Excel-отчёт, CSV и JSON (исходные результаты).
+    private func sendToDisk(_ stats: TrainingStats) {
+        guard disk.isSignedIn else {
+            disk.lastMessage = "Сначала войдите в Яндекс Диск: «?» → «Настройки» → «Результаты и данные»."
+            diskAlert = true
+            return
+        }
+        let folder = diskFolder
+        let kind = (mode ?? "Все виды").replacingOccurrences(of: "/", with: "-")
+        let period = periodText
+        let items = filtered
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        let cond = conditionsText
+        var files = [
+            YandexDisk.UploadFile(name: "\(kind).xlsx",
+                                  data: TrainingReport.workbook(stats, period: period, discipline: mode ?? "Все виды", conditions: cond)),
+            YandexDisk.UploadFile(name: "\(kind).csv",
+                                  data: Data(stats.protocolCSV(date: period, discipline: mode ?? "Все виды", conditions: cond).utf8)),
+            YandexDisk.UploadFile(name: "\(kind).pdf",
+                                  data: PDFReport.make(stats, period: period, discipline: mode ?? "Все виды",
+                                                       conditions: cond, bySum: bySum)),
+        ]
+        if let json = try? enc.encode(items) {
+            files.append(YandexDisk.UploadFile(name: "\(kind).json", data: json))
+        }
+        Task {
+            await disk.upload(files, folder: folder)
+            diskAlert = true
+        }
+    }
+
+    /// Папка на Яндекс Диске: «Тренировка ГГГГ-ММ-ДД» или «Все тренировки».
+    private var diskFolder: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return (current || day != nil) ? "Тренировка \(f.string(from: fileDate))" : "Все тренировки"
+    }
+
+    /// Протокол в формате FIS XML: коды FIS и старта пустые — их заполняет секретарь соревнований.
+    private func fisItem(_ stats: TrainingStats) -> ShareItem? {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        let xml = FISXMLExport.make(stats, header: .init(date: fileDate, eventName: mode ?? ""), bySum: bySum)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FIS_\(f.string(from: fileDate)).xml")
+        guard (try? xml.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
+        return ShareItem(items: [url])
+    }
+
+    /// PDF-протокол с логотипом: по группам, места, попытки, лучшее, сумма двух лучших.
+    private func pdfItem(_ stats: TrainingStats) -> ShareItem? {
+        let data = PDFReport.make(stats, period: periodText, discipline: mode ?? "Все виды",
+                                  conditions: conditionsText, bySum: bySum)
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол_\(f.string(from: fileDate)).pdf")
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        return ShareItem(items: [url])
+    }
+
+    /// Опубликовать PDF-протокол на Яндекс Диске и получить ссылку для тренера и родителей.
+    /// Повторная публикация заменяет файл — ссылка остаётся прежней.
+    private func publish(_ stats: TrainingStats) {
+        guard disk.isSignedIn else {
+            disk.lastMessage = "Сначала войдите в Яндекс Диск: «?» → «Настройки» → «Результаты и данные»."
+            diskAlert = true
+            return
+        }
+        let data = PDFReport.make(stats, period: periodText, discipline: mode ?? "Все виды",
+                                  conditions: conditionsText, bySum: bySum)
+        let folder = diskFolder
+        Task {
+            if await disk.publish(YandexDisk.UploadFile(name: "Протокол.pdf", data: data), folder: folder) != nil {
+                publishAlert = true
+            } else {
+                diskAlert = true
+            }
+        }
+    }
+
+    // MARK: Условия
+
+    private func conditionsCard(_ d: Date) -> some View {
+        let c = results.conditions(for: d)
+        return Card(padding: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    SectionLabel("Условия тренировки")
+                    if c.isEmpty {
+                        Text("Не записаны: трасса, погода, снег, мазь.").font(.caption).foregroundStyle(Theme.secondary)
+                    } else {
+                        Text(c.summary).font(.caption).foregroundStyle(Theme.text)
+                    }
+                }
+                Spacer()
+                if !watching {
+                    Button(c.isEmpty ? "Добавить" : "Изменить") { editConditions = true }
+                        .font(.caption.weight(.bold))
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+
+    private func exportItem(_ stats: TrainingStats) -> ShareItem? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол.csv")
+        let period = periodText
+        let csv = stats.protocolCSV(date: period, discipline: mode ?? "Все виды", conditions: conditionsText)
+        guard (try? csv.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
+        return ShareItem(items: [url])
+    }
+
+    // MARK: Фильтры
+
+    private var filters: some View {
+        Card(padding: 12) {
+            HStack(spacing: 10) {
+                Menu {
+                    Button {
+                        current = true; day = nil
+                    } label: {
+                        Label(results.trainingEnd == nil ? "Текущая тренировка" : "Последняя тренировка", systemImage: "stopwatch")
+                    }
+                    Divider()
+                    ForEach(TrainingStats.trainingDays(results.items), id: \.self) { d in
+                        Button(Self.dayFormat.string(from: d)) { current = false; day = d }
+                    }
+                } label: {
+                    filterLabel(icon: current ? "stopwatch" : "calendar", text: current ? (results.trainingEnd == nil ? "Текущая тренировка" : "Последняя тренировка") : periodText)
+                }
+                Menu {
+                    Button("Все виды") { mode = nil }
+                    ForEach(RaceVariant.allCases) { v in
+                        Button(v.title) { mode = v.title }
+                    }
+                } label: {
+                    filterLabel(icon: "flag.checkered", text: mode ?? "Все виды")
+                }
+            }
+        }
+        .onReceive(hub.$statsDay) { d in
+            guard let d else { return }
+            didSetDefault = true
+            current = false
+            mode = nil
+            day = Calendar.current.startOfDay(for: d)
+            hub.statsDay = nil
+        }
+        .onAppear {
+            // По умолчанию — текущая тренировка, если в ней уже есть попытки; иначе последний день.
+            guard !didSetDefault else { return }
+            didSetDefault = true
+            if initialCurrent || !results.currentItems.isEmpty {
+                current = true
+            } else if day == nil, let latest = TrainingStats.trainingDays(results.items).first {
+                day = latest
+            }
+        }
+    }
+
+    private func filterLabel(icon: String, text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(text).lineLimit(1)
+            Image(systemName: "chevron.down").font(.caption2)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.cardHighlight))
+    }
+
+    // MARK: Сводка
+
+    /// Попытки за период по порядку: время, номер и имя, результат — без лучшего, среднего и мест.
+    private func attemptsCard(_ s: TrainingStats) -> some View {
+        let list = filtered.sorted { $0.date < $1.date }
+        return Card {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionLabel("Попытки · \(list.count)")
+                ForEach(list) { r in
+                    HStack(spacing: 10) {
+                        Text(Self.clockFormat.string(from: r.date)).foregroundStyle(Theme.secondary)
+                            .frame(width: 52, alignment: .leading)
+                        Text(r.athleteLabel).foregroundStyle(Theme.text).lineLimit(1)
+                        Spacer()
+                        Text(r.seconds.map { TimeParser.format($0) } ?? r.text).foregroundStyle(Theme.text)
+                    }
+                    .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+                }
+            }
+        }
+    }
+
+    private func summary(_ s: TrainingStats) -> some View {
+        let best = s.bestResult
+        return VStack(spacing: 10) {
+            Card(padding: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    SectionLabel("Лучшее время тренировки", color: Theme.accent)
+                    Text(best?.seconds.map { TimeParser.format($0) } ?? "—")
+                        .font(Theme.digits(56))
+                        .foregroundStyle(Theme.best)
+                    Text(best.map { $0.athlete == nil ? "Без номера" : "Спортсмен " + $0.athleteLabel } ?? " ")
+                        .font(.headline).foregroundStyle(Theme.text)
+                }
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible())], spacing: 10) {
+                tile("Попыток", "\(s.attempts)")
+                tile("Спортсменов", "\(s.athleteCount)")
+                tile("DNF", "\(s.dnfCount)", color: s.dnfCount > 0 ? Theme.worst : Theme.text)
+                tile("Среднее", s.average.map { TimeParser.rounded($0) } ?? "—")
+                tile("Медиана", s.median.map { TimeParser.rounded($0) } ?? "—")
+                tile("Разброс", s.spread.map { String(format: "±%.2f", $0) } ?? "—")
+            }
+        }
+    }
+
+    private func tile(_ label: String, _ value: String, color: Color = Theme.text) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionLabel(label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(value)
+                .font(Theme.digits(22))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
+    }
+
+    // MARK: Спортсмены
+
+    private func athletesCard(_ s: TrainingStats) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    SectionLabel(bySum ? "Спортсмены · по сумме двух лучших" : "Спортсмены · по лучшему времени")
+                    Spacer()
+                    Button(picking ? "Отмена" : "Сравнить") { picking.toggle(); picked = [] }
+                        .font(.subheadline.weight(.semibold))
+                }
+                if picking {
+                    HStack {
+                        Text(picked.count < 2 ? "Отметьте двух и больше спортсменов" : "Выбрано: \(picked.count)")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                        Spacer()
+                        Button("Сравнить выбранных") { compareRows = AthleteCompare.rows(s.athletes, selected: picked) }
+                            .buttonStyle(.borderedProminent).tint(Theme.accent)
+                            .disabled(picked.count < 2)
+                    }
+                }
+                if s.hasTwoRuns {
+                    Picker("Рейтинг", selection: $bySum) {
+                        Text("По лучшей").tag(false)
+                        Text("Сумма 2 лучших").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                let sumMode = bySum && s.hasTwoRuns
+                let list = sumMode ? s.byTwoRunSum : s.athletes
+                HStack {
+                    Text("№").frame(width: 56, alignment: .leading)
+                    Text("Попыт.").frame(width: 50, alignment: .trailing)
+                    Spacer()
+                    Text("Лучшее").frame(width: 76, alignment: .trailing)
+                    Text(sumMode ? "Сумма" : "Среднее").frame(width: 76, alignment: .trailing)
+                    Spacer().frame(width: 20)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.secondary)
+                ForEach(Array(list.enumerated()), id: \.element.id) { i, a in
+                  HStack(spacing: 8) {
+                    if picking {
+                        Image(systemName: picked.contains(a.id) ? "checkmark.circle.fill" : "circle")
+                            .font(.title3).foregroundStyle(picked.contains(a.id) ? Theme.accent : Theme.secondary)
+                    }
+                    NavigationLink {
+                        AthleteStatsView(stats: a, results: s.results.filter { $0.athlete == a.athlete })
+                    } label: {
+                      VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(a.athlete.map { String(format: "%03d", $0) } ?? "—")
+                                .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(i == 0 && TrainingStats.isRanked(a, bySum: sumMode) ? Theme.best : Theme.text)
+                                .frame(width: 56, alignment: .leading)
+                            Text("\(a.attempts)")
+                                .frame(width: 50, alignment: .trailing)
+                                .foregroundStyle(Theme.secondary)
+                            Spacer()
+                            Text(a.best.map { TimeParser.format($0) } ?? "DNF")
+                                .frame(width: 76, alignment: .trailing)
+                                .foregroundStyle(Theme.text)
+                            Text((sumMode ? a.twoRunSum : a.average).map { TimeParser.format($0) } ?? "—")
+                                .frame(width: 76, alignment: .trailing)
+                                .foregroundStyle(sumMode ? Theme.text : Theme.secondary)
+                            TrendIcon(trend: a.trend).frame(width: 20)
+                        }
+                        .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                        if a.name != nil || a.group != nil {
+                            Text([a.name, a.group].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+                        }
+                      }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(picking)
+                  }
+                  .contentShape(Rectangle())
+                  .onTapGesture {
+                      guard picking else { return }
+                      if picked.contains(a.id) { picked.remove(a.id) } else { picked.insert(a.id) }
+                  }
+                    if i < list.count - 1 { Divider().overlay(Theme.text.opacity(0.08)) }
+                }
+                Text("Стрелка — прогресс: последняя попытка быстрее первой (зелёная вниз) или медленнее (красная вверх). Нажмите на спортсмена, чтобы увидеть все попытки.")
+                    .font(.caption2).foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+}
+
+/// Стрелка прогресса.
+struct TrendIcon: View {
+    let trend: Double?
+    var body: some View {
+        if let t = trend, abs(t) >= 0.0005 {
+            Image(systemName: t < 0 ? "arrow.down.right" : "arrow.up.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(t < 0 ? Theme.best : Theme.worst)
+                .accessibilityLabel(t < 0 ? "быстрее" : "медленнее")
+        } else {
+            Text("·").foregroundStyle(Theme.secondary)
+        }
+    }
+}
+
+/// График времени по попыткам: одна серия, пунктир — среднее, касание показывает значение.
+struct AttemptsChart: View {
+    let times: [Double]
+    let average: Double?
+    var height: CGFloat = 200
+    @State private var selected: Int?
+
+    var body: some View {
+        let lo = (times.min() ?? 0), hi = (times.max() ?? 1)
+        let pad = max(0.05, (hi - lo) * 0.15)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if let i = selected, times.indices.contains(i) {
+                    Text("Попытка \(i + 1): ").foregroundColor(Theme.secondary)
+                    + Text(TimeParser.format(times[i])).foregroundColor(Theme.text).bold()
+                } else {
+                    Text("Коснитесь графика, чтобы увидеть время").foregroundStyle(Theme.secondary)
+                }
+                Spacer()
+                if let average {
+                    Text("среднее \(TimeParser.format(average))").foregroundStyle(Theme.secondary)
+                }
+            }
+            .font(.caption.monospacedDigit())
+
+            Chart {
+                if let average {
+                    RuleMark(y: .value("Среднее", average))
+                        .foregroundStyle(Theme.text.opacity(0.35))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                }
+                ForEach(Array(times.enumerated()), id: \.offset) { i, t in
+                    LineMark(x: .value("Попытка", Double(i + 1)), y: .value("Время, с", t))
+                        .foregroundStyle(Theme.accent)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .interpolationMethod(.monotone)
+                    PointMark(x: .value("Попытка", Double(i + 1)), y: .value("Время, с", t))
+                        .foregroundStyle(selected == i ? Theme.text : Theme.accent)
+                        .symbolSize(selected == i ? 120 : 50)
+                }
+                if let i = selected, times.indices.contains(i) {
+                    RuleMark(x: .value("Попытка", Double(i + 1)))
+                        .foregroundStyle(Theme.text.opacity(0.25))
+                }
+            }
+            .chartYScale(domain: (lo - pad)...(hi + pad))
+            .chartXScale(domain: 0.5...(Double(times.count) + 0.5))
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: min(times.count, 8))) { _ in
+                    AxisGridLine()
+                    AxisValueLabel()
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text(TimeParser.format(v)).foregroundColor(Theme.secondary)
+                        }
+                    }
+                }
+            }
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0)
+                            .onChanged { g in
+                                let x = g.location.x - geo[proxy.plotAreaFrame].origin.x
+                                if let v: Double = proxy.value(atX: x) {
+                                    selected = min(times.count - 1, max(0, Int(v.rounded()) - 1))
+                                }
+                            }
+                            .onEnded { _ in })
+                }
+            }
+            .frame(height: height)
+            .accessibilityLabel("График времени по попыткам, попыток: \(times.count)")
+        }
+    }
+}
+
+/// Все попытки одного спортсмена.
+struct AthleteStatsView: View {
+    let stats: AthleteStats
+    let results: [RaceResult]
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
+                    tile("Лучшее", stats.best.map { TimeParser.format($0) } ?? "—", Theme.best)
+                    tile("Среднее", stats.average.map { TimeParser.rounded($0) } ?? "—", Theme.text)
+                    tile("Разброс", stats.spread.map { String(format: "±%.2f", $0) } ?? "—", Theme.text)
+                    tile("Прогресс", stats.trend.map { String(format: "%+.2f", $0) } ?? "—",
+                         (stats.trend ?? 0) < 0 ? Theme.best : (stats.trend ?? 0) > 0 ? Theme.worst : Theme.text)
+                }
+                if stats.times.count > 1 {
+                    Card {
+                        VStack(alignment: .leading, spacing: 10) {
+                            SectionLabel("Попытки")
+                            AttemptsChart(times: stats.times, average: stats.average)
+                        }
+                    }
+                }
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionLabel("Все попытки · \(stats.attempts)")
+                        ForEach(Array(results.enumerated()), id: \.element.id) { i, r in
+                            HStack {
+                                Text("\(i + 1)").foregroundStyle(Theme.secondary).frame(width: 28, alignment: .leading)
+                                Text(Self.timeFormat.string(from: r.date)).foregroundStyle(Theme.secondary)
+                                Spacer()
+                                Text(r.seconds.map { TimeParser.format($0) } ?? r.text)
+                                    .foregroundStyle(r.seconds != nil && r.seconds == stats.best ? Theme.best : Theme.text)
+                                if let s = r.seconds, let best = stats.best {
+                                    Text(TimeParser.formatGap(s - best))
+                                        .foregroundStyle(Theme.secondary)
+                                        .frame(width: 70, alignment: .trailing)
+                                }
+                            }
+                            .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+                        }
+                    }
+                }
+            }
+            .padding()
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle(stats.athlete == nil ? "Без номера" : stats.label)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func tile(_ label: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionLabel(label).lineLimit(1).minimumScaleFactor(0.6)
+            Text(value).font(Theme.digits(26)).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.5)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
+    }
+}

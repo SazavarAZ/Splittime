@@ -1,0 +1,2641 @@
+import XCTest
+import AVFoundation
+@testable import FotoFinish
+
+final class CommandTests: XCTestCase {
+    func testPaddedCommands() {
+        XCTAssertEqual(Cmd.group(5), "#!0005")
+        XCTAssertEqual(Cmd.group(12345), "#!12345")
+        XCTAssertEqual(Cmd.sensorId(1, of: 2), "#i1-2")
+        XCTAssertEqual(Cmd.board(true), "#b1")
+        XCTAssertEqual(Cmd.board(false), "#b0")
+        XCTAssertEqual(Cmd.width(40), "#w040")
+        XCTAssertEqual(Cmd.mode(.turn), "#f04")
+        XCTAssertEqual(Cmd.segments(2), "#h02")
+        XCTAssertEqual(Cmd.auto(true), "#aa")
+        XCTAssertEqual(Cmd.auto(false), "#ah")
+        XCTAssertEqual(Cmd.splits(true), "#y1")
+        XCTAssertEqual(Cmd.displayTime(6), "#p06")
+        XCTAssertEqual(Cmd.athlete(5), "#n005")
+        XCTAssertEqual(Cmd.athlete(-3), "#n000")
+        XCTAssertEqual(Cmd.sensor(11), "#o11")
+    }
+
+    func testDateAndTime() {
+        var c = DateComponents()
+        c.year = 2019; c.month = 9; c.day = 28; c.hour = 17; c.minute = 45; c.second = 0
+        let date = Calendar(identifier: .gregorian).date(from: c)!
+        XCTAssertEqual(Cmd.date(date), "#d19.09.28")
+        XCTAssertEqual(Cmd.time(date), "#t17.45.00")
+    }
+
+    func testSecretsAreMaskedInLog() {
+        XCTAssertEqual(BLEManager.maskSecrets("@auth 1234"), "@auth ••••")
+        XCTAssertEqual(BLEManager.maskSecrets("@setpass qwerty"), "@setpass ••••")
+        XCTAssertEqual(BLEManager.maskSecrets("#T"), "#T")
+    }
+}
+
+final class LineSplitterTests: XCTestCase {
+    func testCRLFAndPartialLines() {
+        var s = LineSplitter()
+        XCTAssertEqual(s.append(Data("OK\r\n00:12".utf8)), ["OK"])
+        XCTAssertTrue(s.hasPending)
+        XCTAssertEqual(s.append(Data(".345\n".utf8)), ["00:12.345"])
+        XCTAssertFalse(s.hasPending)
+    }
+
+    func testLoneCRAndLF() {
+        var s = LineSplitter()
+        XCTAssertEqual(s.append(Data("A\rB\nC\r\n".utf8)), ["A", "B", "C"])
+    }
+
+    func testFlushTail() {
+        var s = LineSplitter()
+        XCTAssertEqual(s.append(Data("Err2".utf8)), [])
+        XCTAssertEqual(s.flush(), ["Err2"])
+        XCTAssertEqual(s.flush(), [])
+    }
+
+    func testWindows1251() {
+        var s = LineSplitter()
+        let cp1251 = "Старт".data(using: .windowsCP1251)!
+        XCTAssertEqual(s.append(cp1251 + Data("\n".utf8)), ["Старт"])
+    }
+
+    func testGluedBridgeLineIsSplit() {
+        var s = LineSplitter()
+        XCTAssertEqual(s.append(Data("12.345@state connected HC-06\r\n".utf8)),
+                       ["12.345", "@state connected HC-06"])
+    }
+
+    func testBridgeLineAloneIsNotSplit() {
+        XCTAssertEqual(LineSplitter.splitGluedBridgeLine("@state connected HC-06"), ["@state connected HC-06"])
+        XCTAssertEqual(LineSplitter.splitGluedBridgeLine("a@ok target x@err y"), ["a", "@ok target x", "@err y"])
+    }
+}
+
+final class BridgeMessageTests: XCTestCase {
+    func testState() {
+        XCTAssertEqual(BridgeMessage.parse("@state connected 98:D3:31:F5:12:34"),
+                       .state(.connected("98:D3:31:F5:12:34")))
+        XCTAssertEqual(BridgeMessage.parse("@state paused HC-06"), .state(.paused("HC-06")))
+        XCTAssertEqual(BridgeMessage.parse("@state connecting HC-06"), .state(.connecting("HC-06")))
+        XCTAssertEqual(BridgeMessage.parse("@state disconnected HC-06"), .state(.disconnected("HC-06")))
+    }
+
+    func testDeviceWithSpacesInName() {
+        XCTAssertEqual(BridgeMessage.parse("@dev 98:D3:31:F5:12:34 -61 My Sensor 2"),
+                       .device(BridgeDevice(mac: "98:D3:31:F5:12:34", rssi: -61, name: "My Sensor 2")))
+    }
+
+    func testScanAndAuth() {
+        XCTAssertEqual(BridgeMessage.parse("@scan start"), .scanStarted)
+        XCTAssertEqual(BridgeMessage.parse("@scan done 3"), .scanFinished(3))
+        XCTAssertEqual(BridgeMessage.parse("@auth ok"), .authOK)
+        XCTAssertEqual(BridgeMessage.parse("@auth fail"), .authFailed)
+        XCTAssertEqual(BridgeMessage.parse("@auth required"), .authRequired)
+        XCTAssertEqual(BridgeMessage.parse("@err датчик не подключён"), .error("датчик не подключён"))
+        XCTAssertNil(BridgeMessage.parse("00:12.345"))
+    }
+
+    func testTargetOfState() {
+        XCTAssertEqual(BridgeSensorState.paused("98:D3:31:F5:12:34").target, "98:D3:31:F5:12:34")
+        XCTAssertNil(BridgeSensorState.unknown.target)
+        XCTAssertNil(BridgeSensorState.paused("").target)
+    }
+}
+
+final class ResultsTests: XCTestCase {
+    private var url: URL!
+
+    override func setUp() {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func testDetector() {
+        XCTAssertTrue(ResultDetector.looksLikeTime("00:12.345"))
+        XCTAssertTrue(ResultDetector.looksLikeTime("12.34"))
+        XCTAssertTrue(ResultDetector.looksLikeTime("[демо] Результат: 00:05.123"))
+        XCTAssertFalse(ResultDetector.looksLikeTime("OK"))
+        XCTAssertFalse(ResultDetector.looksLikeTime("Err1"))
+        XCTAssertFalse(ResultDetector.looksLikeTime("@state connected 98:D3:31"))
+        XCTAssertFalse(ResultDetector.looksLikeTime("DNF"))
+    }
+
+    func testServiceCommands() {
+        XCTAssertTrue(ResultDetector.isServiceCommand("#e"))
+        XCTAssertTrue(ResultDetector.isServiceCommand("#t17.45.00"))
+        XCTAssertTrue(ResultDetector.isServiceCommand("#d19.09.28"))
+        XCTAssertFalse(ResultDetector.isServiceCommand("#T"))
+        XCTAssertFalse(ResultDetector.isServiceCommand("#c"))
+    }
+
+    func testStoreRecordsAndSkipsServiceReplies() {
+        let store = ResultsStore(fileURL: url)
+        let now = Date()
+        XCTAssertNotNil(store.consider("00:12.345", athlete: 7, mode: "Classic", lastCommand: ("#T", now), now: now))
+        XCTAssertNil(store.consider("3.92", athlete: 7, mode: "Classic", lastCommand: ("#e", now), now: now))
+        // Через 5 с после #e число снова считается результатом.
+        XCTAssertNotNil(store.consider("11.20", athlete: 8, mode: "Classic",
+                                       lastCommand: ("#e", now), now: now.addingTimeInterval(5)))
+        XCTAssertNil(store.consider("OK", athlete: 8, mode: "Classic", lastCommand: nil))
+        XCTAssertEqual(store.items.count, 2)
+        XCTAssertEqual(store.items.first?.text, "11.20")
+
+        // Протокол сохраняется между запусками.
+        let reloaded = ResultsStore(fileURL: url)
+        XCTAssertEqual(reloaded.items, store.items)
+    }
+
+    func testCSV() {
+        let store = ResultsStore(fileURL: url)
+        store.consider("00:12.345", athlete: 7, mode: "Classic · hand", lastCommand: nil)
+        store.consider("1;23.45", athlete: nil, mode: "Turn", lastCommand: nil)
+        let csv = store.csv()
+        XCTAssertTrue(csv.hasPrefix("\u{FEFF}№;Спортсмен;Имя;Группа;Результат;Секунды;Получено;Режим;Дорожка;Отсечки;Причина DSQ;Строка датчика;Правки\r\n"))
+        let rows = csv.components(separatedBy: "\r\n")
+        XCTAssertTrue(rows[1].hasPrefix("1;007;;;12.34;12,34;"))             // время как на экране и число для Excel
+        XCTAssertTrue(rows[1].hasSuffix(";Classic · hand;;;;00:12.345;"))     // дорожка, отсечки, причина DSQ пустые; в конце — строка датчика
+        XCTAssertTrue(rows[2].hasPrefix("2;;;;23.45;23,45;"))
+        XCTAssertTrue(rows[2].hasSuffix(";\"1;23.45\";"))
+    }
+}
+
+final class TimeParserTests: XCTestCase {
+    func testParse() {
+        XCTAssertEqual(TimeParser.seconds(from: "00:12.345")!, 12.345, accuracy: 1e-9)
+        XCTAssertEqual(TimeParser.seconds(from: "1:02,50")!, 62.5, accuracy: 1e-9)
+        XCTAssertEqual(TimeParser.seconds(from: "11.23")!, 11.23, accuracy: 1e-9)
+        XCTAssertEqual(TimeParser.seconds(from: "1:00:03.4")!, 3603.4, accuracy: 1e-9)
+        XCTAssertEqual(TimeParser.seconds(from: "[демо] Результат: 00:05.123")!, 5.123, accuracy: 1e-9)
+        XCTAssertNil(TimeParser.seconds(from: "DNF"))
+    }
+
+    func testFormat() {
+        XCTAssertEqual(TimeParser.precise(12.345), "12.345")
+        XCTAssertEqual(TimeParser.precise(62.5), "1:02.500")
+        // На экране и в протоколах — сотые, тысячные отбрасываются без округления.
+        XCTAssertEqual(TimeParser.format(12.345), "12.34")
+        XCTAssertEqual(TimeParser.format(31.48), "31.48")
+        XCTAssertEqual(TimeParser.format(62.5), "1:02.50")
+        XCTAssertEqual(TimeParser.formatGap(0.231), "+0.23")           // отставание — тоже в сотых
+        XCTAssertEqual(TimeParser.formatGap(0), "—")
+        XCTAssertEqual(TimeParser.speed(distance: 30, seconds: 3.6)!, 30, accuracy: 1e-9)
+    }
+
+    func testStatsBestWorstGap() {
+        let a = RaceResult(date: Date(), athlete: 1, mode: "m", text: "12.500")
+        let b = RaceResult(date: Date(), athlete: 2, mode: "m", text: "11.900")
+        let c = RaceResult(date: Date(), athlete: 3, mode: "m", text: "DNF")
+        let stats = ResultStats([a, b, c])
+        XCTAssertTrue(stats.isBest(b))
+        XCTAssertTrue(stats.isWorst(a))
+        XCTAssertFalse(stats.isWorst(c))
+        XCTAssertEqual(stats.gap(a)!, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(ResultOrder.ranking.apply([a, c, b]).map(\.athlete), [2, 1, 3])
+    }
+}
+
+final class RaceSessionTests: XCTestCase {
+    func testFirstStartedFinishesFirst() {
+        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let s = RaceSession(defaults: defaults)
+        XCTAssertEqual(s.nextBib, 1)
+        s.started(17)
+        s.started(18)
+        XCTAssertEqual(s.nextBib, 19)
+        XCTAssertEqual(s.nextFinisher, 17)
+        s.finished()
+        XCTAssertEqual(s.nextFinisher, 18)
+        s.remove(18)
+        XCTAssertNil(s.nextFinisher)
+        s.finished() // пустая трасса — ничего не ломается
+        XCTAssertTrue(s.onCourse.isEmpty)
+    }
+
+    /// Прогон 26–27.11: «Start 17» не дошёл вживую, пришёл из журнала моста — финиш 17-го не уходит 18-му.
+    func testLateJournalStartTurn() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        s.variant = .turn
+        let t0 = Date()
+        s.started(17, at: t0)
+        s.started(18, at: t0.addingTimeInterval(55))
+        s.started(18, at: t0.addingTimeInterval(55), crossed: true)   // живой «Start 18»
+        s.lateSensorStart(number: 17, at: t0.addingTimeInterval(0.4))
+        XCTAssertEqual(s.onCourse.map(\.bib), [17, 18])
+        XCTAssertEqual(s.nextBib, 19)
+        let m = s.finisherMatch(runTime: 63.2, at: t0.addingTimeInterval(63.6))
+        XCTAssertEqual(m.bib, 17); XCTAssertTrue(m.byTime)
+        // Старт номера, которого нет на трассе, ничего не добавляет.
+        s.lateSensorStart(number: 40, at: t0)
+        XCTAssertEqual(s.onCourse.map(\.bib), [17, 18])
+    }
+
+    func testLateJournalStartMarksArmedBeforeIt() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        s.variant = .ski
+        let t0 = Date()
+        s.started(5, at: t0)
+        s.started(6, at: t0.addingTimeInterval(20))    // следующего взвели, пока строка старта 5-го шла через журнал
+        s.lateSensorStart(number: 3, at: t0.addingTimeInterval(1))
+        XCTAssertNotNil(s.onCourse.first { $0.bib == 5 }?.crossedAt)
+        XCTAssertNil(s.onCourse.first { $0.bib == 6 }?.crossedAt)
+        XCTAssertEqual(s.finisherMatch(runTime: 30, at: t0.addingTimeInterval(31)).bib, 5)
+    }
+
+    func testStartLineCountedOnce() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        let line = "Start 17: 26/11/26  23-57-57"
+        XCTAssertTrue(s.takeStartLine(line))
+        XCTAssertFalse(s.takeStartLine(line + " "))
+        XCTAssertTrue(s.takeStartLine("Start 18: 26/11/26  23-58-52"))
+        XCTAssertTrue(s.takeStartLine(line, now: Date().addingTimeInterval(1000)))   // через 15 мин — снова
+    }
+
+    func testCourseSurvivesRestart() {
+        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let s = RaceSession(defaults: defaults)
+        s.started(7)
+        s.started(8, crossed: true)
+        let again = RaceSession(defaults: defaults)
+        XCTAssertEqual(again.onCourse.map(\.bib), [7, 8])
+        XCTAssertNil(again.onCourse[0].crossedAt)
+        XCTAssertNotNil(again.onCourse[1].crossedAt)
+    }
+
+    func testBridgeBatteryParse() {
+        XCTAssertEqual(BridgeMessage.parse("@bat 3950mV charging"), .battery(BridgeBattery(millivolts: 3950, charging: true)))
+        XCTAssertEqual(BridgeMessage.parse("@bat 3600mV"), .battery(BridgeBattery(millivolts: 3600, charging: false)))
+        XCTAssertEqual(BridgeMessage.parse("@bat none"), .battery(nil))
+        XCTAssertEqual(BridgeBattery(millivolts: 4200, charging: false).percent, 100)
+        XCTAssertEqual(BridgeBattery(millivolts: 3200, charging: false).percent, 0)
+        XCTAssertTrue(BridgeBattery(millivolts: 3500, charging: false).isLow)
+        XCTAssertFalse(BridgeBattery(millivolts: 3500, charging: true).isLow)
+    }
+
+    func testParallelLanes() {
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let h = ParallelHeat(defaults: d)
+        XCTAssertEqual(h.lanes.map(\.id), [1, 2])
+        h.setBib(12, lane: 1); h.setBib(15, lane: 2)
+        XCTAssertNil(ParallelHeat.sensorNumber(in: "Fin:  00-00-31-48"))
+        XCTAssertEqual(ParallelHeat.sensorNumber(in: "Fin3: 00-00-31-48"), 3)
+        XCTAssertEqual(h.laneFor(line: "Fin3: 00-00-31-48"), 2)      // датчик № 3 → дорожка 2
+        XCTAssertEqual(h.laneFor(line: "Fin:  00-00-31-48"), 1)      // без номера — первая свободная
+        let r = RaceResult(date: Date(), athlete: 12, mode: "x", text: "Fin: 00-00-31-48")
+        h.record(r, lane: 1)
+        XCTAssertEqual(h.laneFor(line: "Fin: 00-00-32-10"), 2)
+        h.nextHeat()
+        XCTAssertEqual(h.lanes.map(\.bib), [14, 17])
+        XCTAssertNil(h.lanes[0].seconds)
+        XCTAssertEqual(h.name(2), "Дорожка 2")
+        h.laneCount = 6
+        h.style = .color                       // цветами — не больше 4 дорожек
+        XCTAssertEqual(h.laneCount, 4)
+        XCTAssertEqual(h.lanes.count, 4)
+        XCTAssertEqual(h.name(1), "Красная")
+        XCTAssertEqual(h.name(4), "Зелёная")
+        h.setColor(3, lane: 1)                 // дорожке 1 вручную — зелёный: дорожка 4 забирает красный
+        XCTAssertEqual(h.name(1), "Зелёная")
+        XCTAssertEqual(h.name(4), "Красная")
+        XCTAssertEqual(h.name(2), "Синяя")
+        // Убрали дорожку и вернули: цвета не повторяются.
+        h.laneCount = 3
+        h.laneCount = 4
+        let names = (1...4).map { h.name($0) }
+        XCTAssertEqual(Set(names).count, 4)
+        XCTAssertEqual(h.name(1), "Зелёная")
+        // Смена номера дорожки с результатом возвращает id результата для протокола.
+        let r2 = RaceResult(date: Date(), athlete: 17, mode: "x", text: "Fin: 00-00-30-00")
+        h.record(r2, lane: 2)
+        XCTAssertEqual(h.setBib(21, lane: 2), r2.id)
+        XCTAssertNil(h.setBib(22, lane: 3))
+    }
+
+    func testFinishWithSensorNumber() {
+        func secs(_ line: String) -> Double? {
+            if case .finish(let s) = SensorReply.parse(line) { return s }
+            return nil
+        }
+        XCTAssertEqual(secs("Fin: 00-00-31-48") ?? 0, 31.48, accuracy: 0.001)
+        XCTAssertEqual(secs("Fin2: 00-00-31-48") ?? 0, 31.48, accuracy: 0.001)
+        XCTAssertEqual(secs("Fin2:00-01-02-50") ?? 0, 62.5, accuracy: 0.001)
+        XCTAssertEqual(secs("Fin 00-00-31-48") ?? 0, 31.48, accuracy: 0.001)
+    }
+
+    func testPultFirmwareVersionEvent() {
+        XCTAssertEqual(PultEvent.parse("V 2.1 06.12.2026"), .version("2.1 06.12.2026"))
+        var st = PultState()
+        XCTAssertEqual(st.apply(.version("2.1 06.12.2026")), "прошивка пульта 2.1 06.12.2026")
+        XCTAssertEqual(st.firmware, "2.1 06.12.2026")
+        XCTAssertEqual(PultEvent.parse("V"), .other("V"))
+    }
+
+    func testPultCourseResetEvent() {
+        XCTAssertEqual(PultEvent.parse("C"), .courseReset)
+        var st = PultState()
+        _ = st.apply(.started(bib: 3, early: false))
+        _ = st.apply(.courseReset)
+        XCTAssertTrue(st.onCourse.isEmpty)
+    }
+}
+
+final class TrainingStatsTests: XCTestCase {
+    func testAthleteAggregates() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func r(_ a: Int?, _ text: String, _ dt: Double) -> RaceResult {
+            RaceResult(date: t0.addingTimeInterval(dt), athlete: a, mode: "Лыжи / сноуборд", text: text)
+        }
+        let items = [r(7, "12.000", 0), r(8, "11.500", 1), r(7, "11.000", 2), r(9, "DNF", 3), r(7, "11.600", 4)]
+        let s = TrainingStats(items.reversed())
+        XCTAssertEqual(s.attempts, 5)
+        XCTAssertEqual(s.dnfCount, 1)
+        XCTAssertEqual(s.athleteCount, 3)
+        XCTAssertEqual(s.bestResult?.athlete, 7)
+        XCTAssertEqual(s.athletes.map(\.athlete), [7, 8, 9])   // по лучшему, DNF в конце
+        let a7 = s.athletes[0]
+        XCTAssertEqual(a7.times, [12.0, 11.0, 11.6])           // в порядке попыток
+        XCTAssertEqual(a7.average!, 11.533333, accuracy: 1e-5)
+        XCTAssertEqual(a7.trend!, -0.4, accuracy: 1e-9)        // стал быстрее
+        XCTAssertEqual(s.median!, 11.55, accuracy: 1e-9)
+        XCTAssertEqual(s.athletes[2].dnf, 1)
+        XCTAssertTrue(s.csv(title: "t").contains("007;;3;0;11.00;11.53;12.00;"))   // в таблице — сотые
+    }
+}
+
+final class DemoTests: XCTestCase {
+    func testDemoTimeStringIsParsedBack() {
+        // Демо отвечает в формате настоящего датчика: «Fin: чч-мм-сс-hh» (сотые доли).
+        XCTAssertEqual(BLEManager.demoTimeString(31.482), "Fin: 00-00-31-48")
+        XCTAssertEqual(BLEManager.demoTimeString(75.2), "Fin: 00-01-15-20")
+        XCTAssertEqual(TimeParser.seconds(from: BLEManager.demoTimeString(31.482))!, 31.48, accuracy: 1e-9)
+    }
+}
+
+/// Ответы настоящего датчика ФОТО-ФИНИШ.РФ (прошивка 3.3), снятые 12.11 через мост.
+final class SensorReplyTests: XCTestCase {
+    func testConfigFromRealSensor() {
+        let line = "z: !=0001_i=2-2_ver=3.3_b=1_Vbat=3.77_n=0_p=7_o=10_h=2_f=0_a=a_w=10,200,10_y=0_j=1_g=10,5,0_S=7_B=6_s=0,0,0"
+        guard case .config(let c) = SensorReply.parse(line) else { return XCTFail("не распознано") }
+        XCTAssertEqual(c.group, "0001")
+        XCTAssertEqual(c.number, 2); XCTAssertEqual(c.total, 2)
+        XCTAssertEqual(c.roleTitle, "ФИНИШ")
+        XCTAssertFalse(c.isStart)
+        XCTAssertEqual(c.board, 1)
+        XCTAssertEqual(c.battery!, 3.77, accuracy: 1e-9)
+        XCTAssertEqual(c.version, "3.3")
+        XCTAssertEqual(c.mode, 0)
+        XCTAssertEqual(c.isAuto, true)
+        XCTAssertEqual(c.external, 10)
+        XCTAssertEqual(c.displayTime, 7)
+        XCTAssertEqual(c.contacts, 1)
+        XCTAssertEqual(Cmd.contacts(normallyOpen: true), "#j1")
+        XCTAssertEqual(Cmd.contacts(normallyOpen: false), "#j0")
+    }
+
+    func testShortReplies() {
+        XCTAssertEqual(SensorReply.parse("Vbat= 3.77"), .battery(3.77))
+        XCTAssertEqual(SensorReply.parse("ver=3.3"), .version("3.3"))
+        XCTAssertEqual(SensorReply.parse("i=2-2"), .id(number: 2, total: 2))
+        XCTAssertEqual(SensorReply.parse("i=2-B"), .id(number: 2, total: 11))
+        XCTAssertEqual(SensorReply.parse("Ok"), .ok)
+        XCTAssertEqual(SensorReply.parse("Invalid action"), .invalidAction)
+        XCTAssertEqual(SensorReply.parse("Err2"), .err2)
+        // Тест радиоканала — как прислал настоящий датчик
+        XCTAssertEqual(SensorReply.parse("Rssi:-88 Snr:9.00(2)"), .radio(device: 2, rssi: -88, snr: 9))
+        XCTAssertEqual(SensorReply.parse("(1)Rssi:-89 Snr:9.00"), .radio(device: 1, rssi: -89, snr: 9))
+        XCTAssertFalse(ResultDetector.looksLikeTime("Rssi:-88 Snr:9.00(2)"))
+        XCTAssertTrue(BLEManager.explain("", reply: .radio(device: 2, rssi: -88, snr: 9), command: "#r").contains("хороший"))
+    }
+
+    func testStartFinishAndSplit() {
+        XCTAssertEqual(SensorReply.parse("Start 3: 26/11/12  22-40-01"), .start(number: 3))
+        if case .finish(let s) = SensorReply.parse("Fin:  00-00-31-48") { XCTAssertEqual(s, 31.48, accuracy: 1e-9) } else { XCTFail() }
+        if case .finish(let s) = SensorReply.parse("Fin: 00-01-05-51") { XCTAssertEqual(s, 65.51, accuracy: 1e-9) } else { XCTFail() }
+        if case .split(let i, let s) = SensorReply.parse("t1:00:01:05:51") {
+            XCTAssertEqual(i, 1); XCTAssertEqual(s, 65.51, accuracy: 1e-9)
+        } else { XCTFail() }
+    }
+
+    /// Прошивка моста с ролью оператора: служебные строки разбираются как «@ok …».
+    func testBridgeOperatorLines() {
+        XCTAssertEqual(BridgeMessage.parse("@ok operator"), .ok("operator"))
+        XCTAssertEqual(BridgeMessage.parse("@ok observer"), .ok("observer"))
+        XCTAssertEqual(BridgeMessage.parse("@ok phones 2 authed 2"), .ok("phones 2 authed 2"))
+        if case .state(let st) = BridgeMessage.parse("@state searching 00:21:13:01:84:65") {
+            XCTAssertFalse(st.isConnected)
+        } else { XCTFail("@state searching — мост ищет датчик") }
+    }
+
+    /// Проверка радио: оценка по уровням и распознавание строк теста (журнал моста 19.11.2026).
+    func testRadioCheckVerdict() {
+        XCTAssertEqual(BLEManager.radioVerdict([], lines: 0).level, .none)
+        XCTAssertTrue(BLEManager.radioVerdict([], lines: 0).text.contains("не ответил"))
+        XCTAssertTrue(BLEManager.radioVerdict([], lines: 3).text.contains("Нет связи"))
+        // −123 дБм: пакеты доходят, но на пределе — это не «нет связи»
+        XCTAssertEqual(BLEManager.radioVerdict([-123, -124], lines: 2).level, .weak)
+        XCTAssertTrue(BLEManager.radioVerdict([-123], lines: 1).text.contains("на пределе"))
+        XCTAssertEqual(BLEManager.radioVerdict([-101, -99], lines: 2).level, .weak)
+        XCTAssertEqual(BLEManager.radioVerdict([-88, -120], lines: 2).level, .good)
+        XCTAssertTrue(BLEManager.radioVerdict([-60], lines: 1).text.contains("отличная"))
+        XCTAssertTrue(BLEManager.isRadioTestLine("Rssi:-124 Snr:0.75(2)"))
+        XCTAssertTrue(BLEManager.isRadioTestLine("(1)Rssi:NO"))
+        XCTAssertTrue(BLEManager.isRadioTestLine("(2)NO SIGNAL"))
+        XCTAssertFalse(BLEManager.isRadioTestLine("Res: 00:00:10:43"))
+        XCTAssertFalse(BLEManager.isRadioTestLine("No response from 2/2"))
+    }
+
+    /// Строки настоящего датчика (прошивка 3.3), снятые из журнала моста 18.11.2026.
+    func testRealSensorLines() {
+        if case .finish(let s) = SensorReply.parse("Res: 00:00:10:43") { XCTAssertEqual(s, 10.43, accuracy: 1e-9) } else { XCTFail("Res — итог") }
+        if case .finish(let s) = SensorReply.parse("Res: 00:01:05:51") { XCTAssertEqual(s, 65.51, accuracy: 1e-9) } else { XCTFail() }
+        if case .split(let i, let s) = SensorReply.parse("Int 1: 00:00:10:43") {
+            XCTAssertEqual(i, 1); XCTAssertEqual(s, 10.43, accuracy: 1e-9)
+        } else { XCTFail("Int — отсечка, а не результат") }
+        if case .start(let n) = SensorReply.parse("Start 23: 26/11/18  07-42-11") { XCTAssertEqual(n, 23) } else { XCTFail() }
+        // Отсечка и служебные строки в протокол не попадают, итог — попадает, и сотые не теряются.
+        XCTAssertFalse(ResultDetector.looksLikeTime("Int 1: 00:00:10:43"))
+        XCTAssertFalse(ResultDetector.looksLikeTime("Start 23: 26/11/18  07-42-11"))
+        XCTAssertFalse(ResultDetector.looksLikeTime("No response from 2/2"))
+        XCTAssertTrue(ResultDetector.looksLikeTime("Res: 00:00:10:43"))
+        XCTAssertEqual(TimeParser.seconds(from: "Res: 00:00:10:43")!, 10.43, accuracy: 1e-9)
+    }
+
+    /// Финиш одного не должен снимать с трассы второго: «Int 1» и «Res» — одно событие, а не два результата.
+    func testFinishTakesOneAthleteOffCourse() {
+        let session = RaceSession(defaults: UserDefaults(suiteName: "t-\(UUID().uuidString)")!)
+        let t0 = Date()
+        session.started(23, at: t0); session.sensorStarted(at: t0)
+        session.started(24, at: t0.addingTimeInterval(10)); session.sensorStarted(at: t0.addingTimeInterval(10))
+        var finished: [Int] = []
+        for line in ["Int 1: 00:00:20:43", "Res: 00:00:20:43"] where ResultDetector.looksLikeTime(line) {
+            if let bib = session.finisher(runTime: TimeParser.seconds(from: line), at: t0.addingTimeInterval(20.5)) {
+                session.finished(bib); finished.append(bib)
+            }
+        }
+        XCTAssertEqual(finished, [23])
+        XCTAssertEqual(session.onCourse.map(\.bib), [24])
+    }
+
+    func testOnlyFinishIsAResult() {
+        XCTAssertTrue(ResultDetector.looksLikeTime("Fin:  00-00-31-48"))
+        XCTAssertEqual(TimeParser.seconds(from: "Fin:  00-00-31-48")!, 31.48, accuracy: 1e-9)
+        for notResult in ["Start 1: 26/11/12  22-40-01", "Vbat= 3.77", "ver=3.3", "Ok", "Invalid action",
+                          "z: !=0001_i=2-2_ver=3.3_b=1_Vbat=3.77", "i=2-2"] {
+            XCTAssertFalse(ResultDetector.looksLikeTime(notResult), notResult)
+        }
+    }
+
+    func testExplainInvalidAction() {
+        let text = BLEManager.explain("Invalid action", reply: .invalidAction, command: "#f00")
+        XCTAssertTrue(text.contains("стартовый"), text)
+        XCTAssertTrue(BLEManager.explain("Vbat= 3.77", reply: .battery(3.77), command: "#e").contains("3.77"))
+    }
+
+    func testSensorStartMarksLastArmedStarter() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        // Обычный ход: взвели — стартовал, взвели — стартовал.
+        s.started(5); s.sensorStarted()
+        s.started(6); s.sensorStarted()
+        XCTAssertNotNil(s.onCourse[0].crossedAt)
+        XCTAssertNotNil(s.onCourse[1].crossedAt)
+        XCTAssertEqual(s.nextFinisher, 5)
+        XCTAssertTrue(s.notStarted.isEmpty)
+    }
+
+    func testFinishGoesToConfirmedStarterNotToOneWhoStayed() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        // № 5 взвели, но он не ушёл; судья нажал «СТАРТ» № 6, датчик сообщил старт.
+        s.started(5); s.started(6)
+        s.sensorStarted()
+        XCTAssertNil(s.onCourse[0].crossedAt)
+        XCTAssertNotNil(s.onCourse[1].crossedAt)
+        XCTAssertEqual(s.nextFinisher, 6)
+        XCTAssertEqual(s.notStarted, [5])
+        s.finished(6)
+        XCTAssertEqual(s.onCourse.map(\.bib), [5])
+        // Датчик старты не сообщает вовсе — финиш первому отправленному.
+        let t = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        t.started(1); t.started(2)
+        XCTAssertEqual(t.nextFinisher, 1)
+        XCTAssertTrue(t.notStarted.isEmpty)
+    }
+
+    /// Ночь 28.11: первый круг № 23 пришёл из журнала уже после второго — он находит № 23 по отметке старта,
+    /// а не уходит № 22, а последняя отметка № 23 не откатывается назад.
+    func testShortTrackLapFromJournalAfterNextLap() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        s.variant = .shortTrack
+        let t0 = Date()
+        s.started(22, at: t0, crossed: true); s.lapFinished(22, at: t0.addingTimeInterval(30.4))
+        s.started(23, at: t0.addingTimeInterval(54.9), crossed: true)        // старт 23-го
+        // второй круг 23-го (5,11) пришёл вживую первым
+        let live = s.finisherMatch(runTime: 5.11, at: t0.addingTimeInterval(66.0))
+        XCTAssertEqual(live.bib, 23)
+        s.lapFinished(23, at: t0.addingTimeInterval(66.0))
+        // первый круг (5,98, закончен в 60,8) — из журнала
+        let late = s.finisherMatch(runTime: 5.98, at: t0.addingTimeInterval(60.8))
+        XCTAssertEqual(late.bib, 23); XCTAssertTrue(late.byTime)
+        s.lapFinished(23, at: t0.addingTimeInterval(60.8))
+        XCTAssertEqual(s.onCourse.first { $0.bib == 23 }?.crossedAt, t0.addingTimeInterval(66.0))
+        // третий круг 23-го считается от 66,0
+        XCTAssertEqual(s.finisherMatch(runTime: 4.2, at: t0.addingTimeInterval(70.2)).bib, 23)
+    }
+
+    /// Прогон 28.11: второй круг № 24 не дошёл вживую, третий пришёл раньше него — круг не уходит № 21,
+    /// который закончил давно и всё ещё числится на трассе.
+    func testShortTrackLapWithMissingPreviousLap() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        s.variant = .shortTrack
+        let t0 = Date()
+        s.started(21, at: t0, crossed: true); s.lapFinished(21, at: t0.addingTimeInterval(20))
+        s.started(24, at: t0.addingTimeInterval(100), crossed: true)
+        s.lapFinished(24, at: t0.addingTimeInterval(110.16))          // первый круг
+        // второй круг (6,94) пропал; третий 10,76 пришёл в 127,86
+        let m = s.finisherMatch(runTime: 10.76, at: t0.addingTimeInterval(127.86))
+        XCTAssertEqual(m.bib, 24); XCTAssertTrue(m.guessed); XCTAssertFalse(m.byTime)
+        // Пропавший круг пришёл из журнала — по времени он находит № 24.
+        XCTAssertEqual(s.finisherMatch(runTime: 6.94, at: t0.addingTimeInterval(117.1)).bib, 24)
+    }
+
+    /// Прогон 27.11: № 23 взвели, датчик старт не принял, взвели № 24 — он и поехал. Когда № 24 сняли
+    /// с трассы, следующий финиш не должен молча уйти № 23.
+    func testPassedOverStarterGetsNoStrayFinish() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        s.variant = .shortTrack
+        s.started(23); s.started(24)
+        s.sensorStarted()
+        XCTAssertEqual(s.onCourse.first { $0.bib == 23 }?.passedOver, true)
+        XCTAssertEqual(s.notStarted, [23])
+        s.finished(24)
+        XCTAssertEqual(s.onCourse.map(\.bib), [23])     // в списке остаётся — судья видит «ждёт старта»
+        XCTAssertNil(s.nextFinisher)
+        XCTAssertNil(s.finisherMatch(runTime: 10, at: Date()).bib)
+        // Судья снова нажал «СТАРТ» № 23 — он снова в очереди.
+        s.started(23)
+        XCTAssertEqual(s.nextFinisher, 23)
+        // Поздний старт из журнала тоже отмечает пропущенных раньше.
+        let t = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        let t0 = Date()
+        t.started(7, at: t0); t.started(8, at: t0.addingTimeInterval(5))
+        t.lateSensorStart(number: nil, at: t0.addingTimeInterval(6))
+        XCTAssertEqual(t.onCourse.first { $0.bib == 7 }?.passedOver, true)
+        // Последовательный старт: несколько стартов сразу — раньше взведённых не отмечаем.
+        let u = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        u.variant = .turn
+        u.started(1); u.started(2); u.sensorStarted()
+        XCTAssertNil(u.onCourse.first { $0.bib == 1 }?.passedOver)
+    }
+
+    func testBridgeRecordMatchesLiveResult() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        let now = Date()
+        let live = store.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil, now: now)!
+        // Та же запись из журнала (без привязки номера) находится, другое время — нет.
+        XCTAssertEqual(store.liveMatch("Fin: 00-00-31-48", near: now.addingTimeInterval(1)), live.id)
+        XCTAssertNil(store.liveMatch("Fin: 00-00-31-49", near: now))
+        XCTAssertNil(store.liveMatch("Fin: 00-00-31-48", near: now.addingTimeInterval(600)))
+        store.tagBridgeSeq(12, for: live.id)
+        XCTAssertNil(store.liveMatch("Fin: 00-00-31-48", near: now))   // уже привязан
+        XCTAssertTrue(store.hasBridgeSeq(12, text: "Fin: 00-00-31-48"))
+    }
+
+    func testPultFinishOnlyWhenSensorLineMissing() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        store.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil)
+        XCTAssertNil(store.addFromPult("31.48", athlete: 7, mode: "Лыжи"))       // датчик уже прислал
+        let r = store.addFromPult("00:29.10", athlete: 8, mode: "Лыжи")          // строка датчика потерялась
+        XCTAssertEqual(r?.athlete, 8)
+        XCTAssertEqual(r?.fromPult, true)
+        XCTAssertEqual(r?.seconds ?? 0, 29.1, accuracy: 1e-9)
+        XCTAssertEqual(store.items.count, 2)
+    }
+
+    func testSplitsAttachedAndShown() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        XCTAssertEqual(SensorReply.parse("t1:00:00:12:34"), .split(index: 1, seconds: 12.34))
+        let r = store.consider("Fin: 00-00-31-48", athlete: 7, mode: "По времени", lastCommand: nil)!
+        store.setSplits([12.34, 25.1], for: r.id)
+        XCTAssertEqual(store.items.first?.splitsText, "t1 12.34 · t2 25.10")   // отсечки — в сотых, как на экране
+        XCTAssertTrue(store.csv().contains(";t1 12.34 · t2 25.10"))
+        XCTAssertEqual(ResultsStore(fileURL: url).items.first?.splits, [12.34, 25.1])
+    }
+
+    func testResultsWithoutBibAreNotRanked() {
+        let t0 = Date()
+        let items = [RaceResult(date: t0, athlete: nil, mode: "Лыжи", text: "20.00"),
+                     RaceResult(date: t0.addingTimeInterval(60), athlete: 3, mode: "Лыжи", text: "30.00"),
+                     RaceResult(date: t0.addingTimeInterval(120), athlete: 4, mode: "Лыжи", text: "31.00")]
+        let s = TrainingStats(items)
+        XCTAssertEqual(s.athletes.map(\.athlete), [3, 4, nil])
+        XCTAssertFalse(TrainingStats.isRanked(s.athletes[2]))
+        let table = ProtocolTable(s, bySum: false)
+        let rows = table.groups.flatMap(\.rows)
+        XCTAssertEqual(rows.first { $0.bib == 3 }?.place, 1)
+        XCTAssertNil(rows.first { $0.bib == nil }?.place)
+        XCTAssertNil(rows.first { $0.bib == nil }?.gap)
+    }
+
+    func testCompetitionReverseOrderAndRuns() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        let c = Competition(name: "Кубок", attempts: 2, reverseTop: 2, startList: [1, 2, 3, 4])
+        store.competitionTag = { c.id }
+        let t0 = Date()
+        // Попытка 1: 4 — лучший, 2 — второй, 1 — третий, 3 сошёл.
+        for (i, (bib, text)) in [(1, "30.00"), (2, "29.00"), (3, "DNF"), (4, "28.00")].enumerated() {
+            if text == "DNF" { store.addManual(text, athlete: bib, mode: "m", now: t0.addingTimeInterval(Double(i))) }
+            else { store.consider(text, athlete: bib, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(Double(i))) }
+        }
+        let mine = store.items.filter { $0.competition == c.id }
+        XCTAssertEqual(mine.count, 4)
+        XCTAssertTrue(mine.allSatisfy { $0.run == 1 })
+        XCTAssertEqual(CompetitionRules.order(c, results: mine, run: 1), [1, 2, 3, 4])
+        // Попытка 2: первые двое (4, 2) — в обратном порядке, затем 1; сошедший № 3 не стартует.
+        XCTAssertEqual(CompetitionRules.order(c, results: mine, run: 2), [2, 4, 1])
+        // Если в настройках выбрано «сошедшие стартуют» — № 3 последним.
+        var c2 = c
+        c2.dnfContinue = true
+        XCTAssertEqual(CompetitionRules.order(c2, results: mine, run: 2), [2, 4, 1, 3])
+        // Вторая запись того же спортсмена — попытка 2; DNS попыткой не считается.
+        store.consider("31.00", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(10))
+        XCTAssertEqual(store.items.first { $0.athlete == 2 && $0.text == "31.00" }?.run, 2)
+        store.addManual("DNS", athlete: 1, mode: "m", now: t0.addingTimeInterval(11))
+        let all = store.items.filter { $0.competition == c.id }
+        XCTAssertEqual(CompetitionRules.usedAttempts(all, bib: 1), 1)
+        XCTAssertEqual(CompetitionRules.usedAttempts(all, bib: 2), 2)
+        // Сумма двух попыток — места в протоколе.
+        let stats = TrainingStats(all)
+        XCTAssertEqual(stats.athletes.first { $0.athlete == 2 }?.twoRunSum ?? 0, 60, accuracy: 1e-9)
+        XCTAssertEqual(stats.attempts, 5)   // DNS не попытка
+    }
+
+    func testDSQCountsAsAttemptWithoutTime() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        let r = store.consider("30.00", athlete: 5, mode: "m", lastCommand: nil)!
+        store.toggleDSQ(r.id)
+        XCTAssertEqual(store.items.first?.text, "DSQ")
+        let s = TrainingStats(store.items)
+        XCTAssertEqual(s.athletes.first?.attempts, 1)
+        XCTAssertNil(s.athletes.first?.best)
+        store.toggleDSQ(r.id)
+        XCTAssertEqual(store.items.first?.text, "30.00")
+    }
+
+    func testBracketOrderFollowsFIS() {
+        XCTAssertEqual(Bracket.order(8), [1, 8, 4, 5, 2, 7, 3, 6])
+        XCTAssertEqual(Bracket.order(16), [1, 16, 8, 9, 4, 13, 5, 12, 2, 15, 7, 10, 3, 14, 6, 11])
+    }
+
+    func testSnowboardCrossHeatsOfFour() {
+        let b32 = Bracket(format: .snowboardCross, size: 32, seeds: Array(1...32)).firstRoundSeeds()
+        XCTAssertEqual(b32.count, 8)
+        XCTAssertEqual(b32[0], [1, 16, 17, 32])
+        XCTAssertEqual(b32[1], [8, 9, 24, 25])
+        XCTAssertTrue(b32.contains([5, 12, 21, 28]))
+        XCTAssertEqual(Set(b32.flatMap { $0 }), Set(1...32))
+        XCTAssertEqual(Bracket(format: .snowboardCross, size: 16, seeds: []).firstRoundSeeds()[0], [1, 8, 9, 16])
+        XCTAssertEqual(Bracket(format: .snowboardCross, size: 8, seeds: []).firstRoundSeeds(), [[1, 4, 5, 8], [2, 3, 6, 7]])
+    }
+
+    func testParallelSecondRunCarriesHalfSecondAtMost() {
+        var o = HeatOutcome()
+        o[1] = HeatEntry(run1: 20.0, run2: 20.6)
+        o[2] = HeatEntry(run1: 20.8, run2: 20.0)
+        let p = Bracket.parallel(1, 2, o, seed: { $0 })
+        XCTAssertEqual(p.penalties[2] ?? 0, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(p.ranking, [2, 1])          // 20.0 + 0.5 < 20.6
+        o[1] = HeatEntry(run1: 20.0, run2: 20.5)
+        XCTAssertEqual(Bracket.parallel(1, 2, o, seed: { $0 }).ranking, [2, 1])   // равенство — победитель второго заезда
+        o[2] = HeatEntry(run1: 20.8, run2: 20.2)
+        XCTAssertEqual(Bracket.parallel(1, 2, o, seed: { $0 }).ranking, [1, 2])
+        o[1] = HeatEntry(run1Status: "DNF", run2: 19.0)
+        o[2] = HeatEntry(run1: 21.0, run2: 19.4)
+        XCTAssertEqual(Bracket.parallel(1, 2, o, seed: { $0 }).ranking, [2, 1])   // 19.0 + 0.5 > 19.4
+    }
+
+    func testParallelBracketWithByesAndSmallFinal() {
+        var b = Bracket(format: .parallel, size: 8, seeds: [11, 12, 13, 14, 15, 16])
+        var r0 = b.rounds()[0].heats
+        XCTAssertEqual(r0[0].ranking, [11])
+        XCTAssertTrue(r0[0].walkover)
+        XCTAssertEqual(r0[1].bibs, [14, 15])
+        b.outcomes["R0-H1"] = { var o = HeatOutcome(); o[14] = HeatEntry(run1: 20, run2: 20); o[15] = HeatEntry(run1: 21, run2: 20.2); return o }()
+        b.outcomes["R0-H3"] = { var o = HeatOutcome(); o[13] = HeatEntry(run1Status: "DNF", run2: 19); o[16] = HeatEntry(run1: 21, run2: 19.4); return o }()
+        r0 = b.rounds()[0].heats
+        XCTAssertEqual(r0[3].ranking, [16, 13])
+        let semis = b.rounds()[1].heats
+        XCTAssertEqual(semis.map(\.bibs), [[11, 14], [12, 16]])
+        b.outcomes["R1-H0"] = { var o = HeatOutcome(); o[11] = HeatEntry(run1: 20, run2: 20); o[14] = HeatEntry(run1: 20.3, run2: 20); return o }()
+        b.outcomes["R1-H1"] = { var o = HeatOutcome(); o[12] = HeatEntry(run1Status: "DNS"); o[16] = HeatEntry(run1: 21); return o }()
+        let finals = b.rounds().last!.heats
+        XCTAssertEqual(finals.first { $0.isBigFinal }?.bibs, [11, 16])
+        XCTAssertEqual(finals.first { $0.isSmallFinal }?.bibs, [14, 12])
+        b.outcomes["F-big"] = { var o = HeatOutcome(); o[11] = HeatEntry(run1: 20, run2Status: "DSQ"); o[16] = HeatEntry(run1: 20.1, run2: 20.4); return o }()
+        b.outcomes["F-small"] = { var o = HeatOutcome(); o[14] = HeatEntry(run1: 20); o[12] = HeatEntry(run1Status: "DNS"); return o }()
+        let st = b.standings()
+        XCTAssertEqual(st.map(\.bib), [16, 11, 14, 12, 15, 13])
+        XCTAssertEqual(st.map(\.place), [1, 2, 3, 4, 5, 6])
+    }
+
+    func testSnowboardCrossFinalsAndRanking() {
+        var b = Bracket(format: .snowboardCross, size: 8, seeds: Array(101...108))
+        func heat(_ places: [Int: Int], dsq: [Int] = [], dnf: [Int] = []) -> HeatOutcome {
+            var o = HeatOutcome()
+            for (bib, p) in places { o[bib] = HeatEntry(place: p) }
+            for bib in dsq { o[bib] = HeatEntry(status: "DSQ") }
+            for bib in dnf { o[bib] = HeatEntry(status: "DNF") }
+            return o
+        }
+        XCTAssertEqual(b.rounds()[0].heats.map(\.bibs), [[101, 104, 105, 108], [102, 103, 106, 107]])
+        b.outcomes["R0-H0"] = heat([105: 1, 101: 2, 108: 3], dnf: [104])
+        XCTAssertNil(b.rounds().last!.heats.first { $0.isBigFinal }?.ranking)
+        b.outcomes["R0-H1"] = heat([102: 1, 107: 2, 103: 3, 106: 4])
+        let finals = b.rounds().last!.heats
+        XCTAssertEqual(finals.first { $0.isBigFinal }?.bibs, [105, 101, 102, 107])
+        XCTAssertEqual(finals.first { $0.isSmallFinal }?.bibs, [108, 104, 103, 106])
+        b.outcomes["F-big"] = heat([102: 1, 105: 2, 101: 3], dsq: [107])
+        b.outcomes["F-small"] = heat([103: 1, 104: 2, 108: 3, 106: 4])
+        XCTAssertEqual(b.standings().map(\.bib), [102, 105, 101, 107, 103, 104, 108, 106])
+    }
+
+    func testSnowboardCrossQuarterfinalLosersRankedByHeatPlaceThenSeed() {
+        var b = Bracket(format: .snowboardCross, size: 16, seeds: Array(1...16))
+        for (i, h) in b.rounds()[0].heats.enumerated() {
+            var o = HeatOutcome()
+            for (k, bib) in h.bibs.enumerated() { o[bib] = HeatEntry(place: k + 1) }
+            b.outcomes["R0-H\(i)"] = o
+        }
+        let st = b.standings().filter { $0.stage == "1/4 финала" }
+        // Третьи места — посев 9..12 (по посеву), затем четвёртые — 13..16.
+        XCTAssertEqual(st.map(\.bib), [9, 10, 11, 12, 13, 14, 15, 16])
+        XCTAssertEqual(st.first?.place, 9)
+    }
+
+    func testPultCourseCommand() {
+        XCTAssertEqual(BLEManager.pultCourseCommand([(bib: 7, seconds: 12), (bib: 12, seconds: -1)]), "@pult O 7:12 12:0")
+        XCTAssertEqual(BLEManager.pultCourseCommand([]), "@pult O")
+    }
+
+    func testAppearanceOptions() {
+        XCTAssertEqual(Appearance.allCases.map(\.title), ["Тёмная", "Светлая", "Снег", "Как в системе"])   // «Снег» — с 07.12.2026
+        XCTAssertEqual(Appearance.dark.colorScheme, .dark)
+        XCTAssertEqual(Appearance.light.colorScheme, .light)
+        XCTAssertNil(Appearance.system.colorScheme)
+        XCTAssertEqual(Appearance(rawValue: "x") ?? .dark, .dark)   // по умолчанию — как раньше, тёмная
+    }
+
+    func testBridgePasswordMovesToKeychain() {
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        Keychain.delete(BLEManager.bridgePasswordAccount)
+        defer { Keychain.delete(BLEManager.bridgePasswordAccount) }
+        d.set("secret1", forKey: "bridgePassword")
+        XCTAssertEqual(BLEManager.loadBridgePassword(defaults: d), "secret1")
+        XCTAssertNil(d.string(forKey: "bridgePassword"))                 // из настроек стёрт
+        XCTAssertEqual(Keychain.read(BLEManager.bridgePasswordAccount), "secret1")
+        XCTAssertEqual(BLEManager.loadBridgePassword(defaults: d), "secret1")
+    }
+
+    func testSampleTrainingIsDemoAndRemovable() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        store.consider("00:12.000", athlete: 1, mode: "Классика", lastCommand: nil)
+        store.addSampleTraining()
+        XCTAssertEqual(store.items.count, 19)
+        XCTAssertTrue(store.hasDemo)
+        let stats = TrainingStats(store.items.filter { $0.mode == RaceVariant.ski.title })
+        XCTAssertEqual(stats.athleteCount, 6)
+        XCTAssertEqual(stats.dnfCount, 1)
+        store.removeDemo()
+        XCTAssertEqual(store.items.map(\.text), ["00:12.000"])
+    }
+}
+
+final class XLSXTests: XCTestCase {
+    /// Распаковать ZIP без сжатия (как его пишет ZipWriter) и проверить CRC.
+    private func unzip(_ d: Data) throws -> [String: Data] {
+        var out: [String: Data] = [:]
+        var i = d.startIndex
+        func u16(_ o: Int) -> Int { Int(d[i + o]) | Int(d[i + o + 1]) << 8 }
+        func u32(_ o: Int) -> UInt32 { UInt32(u16(o)) | UInt32(u16(o + 2)) << 16 }
+        while i + 30 <= d.endIndex, u32(0) == 0x04034b50 {
+            let crc = u32(14), size = Int(u32(18)), nameLen = u16(26), extra = u16(28)
+            let name = String(decoding: d[(i + 30)..<(i + 30 + nameLen)], as: UTF8.self)
+            let start = i + 30 + nameLen + extra
+            let body = Data(d[start..<(start + size)])
+            XCTAssertEqual(ZipWriter.crc32(body), crc, name)
+            out[name] = body
+            i = start + size
+        }
+        return out
+    }
+
+    func testWorkbookIsWellFormed() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        store.addSampleTraining()
+        store.consider("00:31.000", athlete: nil, mode: "Лыжи / сноуборд", lastCommand: nil)
+        let data = TrainingReport.workbook(TrainingStats(store.items), period: "Сегодня", discipline: "Лыжи <&> сноуборд")
+        XCTAssertEqual(Array(data.prefix(2)), [0x50, 0x4B]) // «PK»
+        let files = try unzip(data)
+        for part in ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/styles.xml",
+                     "xl/worksheets/sheet1.xml", "xl/worksheets/sheet4.xml",
+                     "xl/charts/chart1.xml", "xl/charts/chart4.xml", "xl/drawings/drawing4.xml",
+                     "xl/worksheets/sheet6.xml"] {
+            XCTAssertNotNil(files[part], part)
+        }
+        for (name, body) in files where name.hasSuffix(".xml") || name.hasSuffix(".rels") {
+            let parser = XMLParser(data: body)
+            XCTAssertTrue(parser.parse(), "\(name): \(parser.parserError?.localizedDescription ?? "")")
+        }
+        let progress = String(decoding: files["xl/charts/chart4.xml"]!, as: UTF8.self)
+        XCTAssertTrue(progress.contains("<c:legend>"))          // несколько спортсменов — есть легенда
+        XCTAssertTrue(progress.contains("2A78D6"))              // первый цвет палитры
+        XCTAssertTrue(progress.contains("<c:min val="))
+        let athletes = String(decoding: files["xl/worksheets/sheet3.xml"]!, as: UTF8.self)
+        XCTAssertTrue(athletes.contains("Лыжи &lt;&amp;&gt; сноуборд"))
+        let proto = String(decoding: files["xl/worksheets/sheet1.xml"]!, as: UTF8.self)
+        XCTAssertTrue(proto.contains("Протокол тренировки"))
+    }
+
+    func testColumnsAndDates() {
+        XCTAssertEqual(XLSX.column(0), "A")
+        XCTAssertEqual(XLSX.column(25), "Z")
+        XCTAssertEqual(XLSX.column(26), "AA")
+        let utcMidnight = Date(timeIntervalSince1970: 0).addingTimeInterval(-Double(TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: 0))))
+        XCTAssertEqual(XLSX.excelDate(utcMidnight), 25569, accuracy: 1e-6)
+    }
+}
+
+final class BridgeJournalTests: XCTestCase {
+    func testParseJournalMessages() {
+        XCTAssertEqual(BridgeMessage.parse("@rec 12 1794170000000 7 00:31.482"),
+                       .record(BridgeRecord(seq: 12, date: Date(timeIntervalSince1970: 1_794_170_000), athlete: 7, text: "00:31.482")))
+        XCTAssertEqual(BridgeMessage.parse("@rec 13 0 - Результат 00:05.100"),
+                       .record(BridgeRecord(seq: 13, date: nil, athlete: nil, text: "Результат 00:05.100")))
+        XCTAssertEqual(BridgeMessage.parse("@logged 42"), .logged(42))
+        XCTAssertEqual(BridgeMessage.parse("@logged 43 Fin: 00-00-31-48"), .logged(43, text: "Fin: 00-00-31-48"))
+        XCTAssertEqual(BridgeMessage.parse("@log done 3 42"), .logDone(count: 3, last: 42))
+        XCTAssertEqual(BridgeMessage.parse("@loginfo 42 8192 983040"), .logInfo(last: 42, used: 8192, total: 983040, id: nil))
+        XCTAssertEqual(BridgeMessage.parse("@loginfo 42 8192 983040 24:0a:c4:12:34:56"), .logInfo(last: 42, used: 8192, total: 983040, id: "24:0A:C4:12:34:56"))
+        XCTAssertEqual(BridgeMessage.parse("@ok time"), .ok("time"))
+    }
+
+    func testGluedJournalLineIsSplit() {
+        XCTAssertEqual(LineSplitter.splitGluedBridgeLine("00:31.482@logged 5"), ["00:31.482", "@logged 5"])
+    }
+
+    func testJournalImportHasNoDuplicatesAndKeepsOrder() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        let now = Date()
+        // Получен в реальном времени, затем мост сообщил номер записи 5.
+        let live = store.consider("00:30.000", athlete: 1, mode: "m", lastCommand: nil, now: now)!
+        store.tagBridgeSeq(5, for: live.id)
+        // Полная загрузка истории: запись 5 уже есть, запись 4 — старее и добавляется ниже.
+        XCTAssertNil(store.consider("00:30.000", athlete: 1, mode: "m", lastCommand: nil, now: now, bridgeSeq: 5))
+        let old = store.consider("00:33.000", athlete: 2, mode: "m", lastCommand: nil,
+                                 now: now.addingTimeInterval(-600), bridgeSeq: 4, fromBridgeLog: true)
+        XCTAssertNotNil(old)
+        XCTAssertEqual(store.items.map(\.bridgeSeq), [5, 4])
+        XCTAssertTrue(store.items[1].isFromBridgeLog)
+        XCTAssertNil(store.consider("00:33.000", athlete: 2, mode: "m", lastCommand: nil, bridgeSeq: 4))
+        XCTAssertEqual(store.items.count, 2)
+    }
+
+    func testJournalOfNewBoardIsNotMistakenForDuplicates() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        // Старая плата: запись 3.
+        XCTAssertNotNil(store.consider("00:30.000", athlete: 1, mode: "m", lastCommand: nil, bridgeSeq: 3, fromBridgeLog: true))
+        // Новая плата начала нумерацию заново: у её записи 3 другой результат — это не дубль.
+        XCTAssertNotNil(store.consider("00:41.250", athlete: 2, mode: "m", lastCommand: nil, bridgeSeq: 3, fromBridgeLog: true))
+        // А та же запись повторно — дубль.
+        XCTAssertNil(store.consider("00:41.250", athlete: 2, mode: "m", lastCommand: nil, bridgeSeq: 3, fromBridgeLog: true))
+        XCTAssertEqual(store.items.count, 2)
+        // Живой результат новой платы получает номер 3, хотя он уже был у другого результата.
+        let live = store.consider("00:29.900", athlete: 4, mode: "m", lastCommand: nil)!
+        store.tagBridgeSeq(3, for: live.id)
+        XCTAssertEqual(store.items.first { $0.id == live.id }?.bridgeSeq, 3)
+    }
+
+    func testBridgeLogRestartDetection() {
+        XCTAssertTrue(BLEManager.bridgeLogRestarted(bridgeLast: 2, synced: 40))   // новая плата
+        XCTAssertFalse(BLEManager.bridgeLogRestarted(bridgeLast: 40, synced: 40))
+        XCTAssertFalse(BLEManager.bridgeLogRestarted(bridgeLast: 45, synced: 40))
+        XCTAssertFalse(BLEManager.bridgeLogRestarted(bridgeLast: 0, synced: 0))   // журнал пуст и ничего не загружали
+    }
+}
+
+final class WiFiLinkTests: XCTestCase {
+    func testParseAddress() {
+        XCTAssertEqual(WiFiLink.parse("192.168.4.1").host, "192.168.4.1")
+        XCTAssertEqual(WiFiLink.parse("192.168.4.1").port, 8888)
+        XCTAssertEqual(WiFiLink.parse("10.0.0.7:9000").host, "10.0.0.7")
+        XCTAssertEqual(WiFiLink.parse("10.0.0.7:9000").port, 9000)
+        XCTAssertEqual(WiFiLink.parse(" fotofinish.local ").host, "fotofinish.local")
+        XCTAssertEqual(WiFiLink.parse("").host, WiFiLink.defaultHost)
+    }
+
+    func testBridgeWiFiMessages() {
+        XCTAssertEqual(BridgeMessage.parse("@pong"), .pong)
+        XCTAssertEqual(BridgeMessage.parse("@wifi ap SplitTimeSBL 192.168.4.1 fotofinish.local:8888"),
+                       .wifiInfo("ap SplitTimeSBL 192.168.4.1 fotofinish.local:8888"))
+        XCTAssertEqual(LineSplitter.splitGluedBridgeLine("00:31.482@pong"), ["00:31.482", "@pong"])
+    }
+
+    func testBridgeNameOverWiFiCountsAsBridge() {
+        XCTAssertTrue(BLEManager.wifiName.hasPrefix(BLEManager.bridgeName))
+    }
+}
+
+final class NewTrainingTests: XCTestCase {
+    func testNewTrainingHidesPreviousButKeepsHistory() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url, defaults: defaults)
+        let t0 = Date()
+        store.consider("00:30.000", athlete: 1, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(-60))
+        XCTAssertEqual(store.items(for: "m").count, 1)
+
+        store.startNewTraining(deletePrevious: false, now: t0)
+        XCTAssertTrue(store.items(for: "m").isEmpty)        // табло чистое
+        XCTAssertEqual(store.items.count, 1)                // история на месте
+        XCTAssertEqual(store.previousCount, 1)
+        store.consider("00:29.000", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(5))
+        XCTAssertEqual(store.items(for: "m").map(\.athlete), [2])
+
+        // Начало тренировки сохраняется между запусками.
+        let reopened = ResultsStore(fileURL: url, defaults: defaults)
+        XCTAssertEqual(reopened.items(for: "m").map(\.athlete), [2])
+    }
+
+    func testEndTraining() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url, defaults: defaults)
+        let t0 = Date()
+        XCTAssertFalse(store.isTrainingActive)              // не начата — кнопка «Новая тренировка»
+        store.startNewTraining(deletePrevious: false, now: t0)
+        XCTAssertTrue(store.isTrainingActive)               // идёт — кнопка «Закончить тренировку»
+        store.consider("00:30.000", athlete: 1, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(10))
+        store.endTraining(now: t0.addingTimeInterval(20))
+        XCTAssertFalse(store.isTrainingActive)
+        // Результат после окончания сохраняется и виден на табло, но в тренировку не входит.
+        store.consider("00:31.000", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(30))
+        XCTAssertEqual(store.currentItems.map(\.athlete), [1])
+        XCTAssertEqual(store.items(for: "m").map(\.athlete), [2, 1])
+        XCTAssertEqual(store.items.count, 2)
+        XCTAssertEqual(store.afterEndCount, 1)
+        // Окончание сохраняется между запусками.
+        let reopened = ResultsStore(fileURL: url, defaults: defaults)
+        XCTAssertFalse(reopened.isTrainingActive)
+        XCTAssertEqual(reopened.currentItems.map(\.athlete), [1])
+        // Корзина в карточке «Результаты» удаляет с табло насовсем.
+        reopened.removeBoardItems(mode: "m")
+        XCTAssertTrue(reopened.items.isEmpty)
+        // Новая тренировка снова активна.
+        reopened.startNewTraining(deletePrevious: false, now: t0.addingTimeInterval(40))
+        XCTAssertTrue(reopened.isTrainingActive)
+        XCTAssertEqual(reopened.afterEndCount, 0)
+    }
+
+    func testNewTrainingWithDeletion() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url, defaults: defaults)
+        store.consider("00:30.000", athlete: 1, mode: "m", lastCommand: nil)
+        store.startNewTraining(deletePrevious: true)
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertTrue(ResultsStore(fileURL: url, defaults: defaults).items.isEmpty)
+    }
+}
+
+final class GuidesTests: XCTestCase {
+    func testGuidesAreCompleteAndUnique() {
+        let all = Guides.all
+        XCTAssertGreaterThanOrEqual(all.count, 20)
+        for id in ["pult", "competition", "startlist", "knockout", "judging", "parents", "board", "readiness", "phones", "flash"] {
+            XCTAssertTrue(all.contains { $0.id == id }, id)
+        }
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count)
+        for g in all {
+            XCTAssertFalse(g.title.isEmpty)
+            XCTAssertGreaterThanOrEqual(g.steps.count, 3, g.id)
+            XCTAssertTrue(g.steps.allSatisfy { !$0.title.isEmpty && !$0.text.isEmpty }, g.id)
+        }
+        // Каждая группа не пустая.
+        XCTAssertTrue(GuideGroup.allCases.allSatisfy { !Guides.guides(in: $0).isEmpty })
+    }
+}
+
+final class RosterTests: XCTestCase {
+    private func tmpStore() -> RosterStore {
+        let d = UserDefaults(suiteName: "roster-\(UUID().uuidString)")!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("rosters-\(UUID().uuidString).json")
+        return RosterStore(defaults: d, fileURL: url)
+    }
+
+    func testParseRequiresAllMandatoryFields() {
+        let text = """
+        Номер;Фамилия;Имя;Год;Пол
+        7; Иванов; Пётр; 2014; М; II; СШОР
+        12\tПетрова\tАнна\t2013\tж
+        15 Сидоров Олег 2012 m КМС
+        21; Без; Года; ; М
+        """
+        let r = Roster.parse(text)
+        XCTAssertEqual(r.athletes.map(\.bib), [7, 12, 15])
+        XCTAssertEqual(r.skipped, 1)                         // строка без года
+        let a = r.athletes[0]
+        XCTAssertEqual(a.name, "Иванов Пётр")
+        XCTAssertEqual(a.rank, "II"); XCTAssertEqual(a.club, "СШОР")
+        XCTAssertEqual(r.athletes[1].gender, .female)
+        XCTAssertEqual(r.athletes[2].rank, "КМС")
+        XCTAssertEqual(a.group, "М, 2014 г.р.")
+        XCTAssertFalse(Athlete(bib: 1, lastName: "", firstName: "А", birthYear: 2014, gender: .male).isComplete)
+    }
+
+    /// Эталон «Все спортсмены» и список на сегодня, набранный галочками.
+    func testMasterListAndTodayChecks() {
+        let st = tmpStore()
+        let a = Athlete(bib: 5, lastName: "Орлов", firstName: "Иван", birthYear: 2015, gender: .male)
+        let b = Athlete(bib: 8, lastName: "Зайцева", firstName: "Мария", birthYear: 2014, gender: .female)
+        st.update(st.master.id) { $0.upsert(a); $0.upsert(b) }
+        XCTAssertEqual(st.master.athletes.count, 2)
+        XCTAssertTrue(st.temporary.athletes.isEmpty)           // в эталоне есть, на сегодня никто не отмечен
+        st.setToday(a, true)
+        XCTAssertTrue(st.isToday(5)); XCTAssertFalse(st.isToday(8))
+        XCTAssertEqual(st.name(5), "Орлов Иван"); XCTAssertNil(st.name(8))
+        // Новичок из списка с галочками — и в эталон, и на сегодня.
+        st.addNewForToday(Athlete(bib: 11, lastName: "Новиков", firstName: "Олег", birthYear: 2016, gender: .male))
+        XCTAssertEqual(st.master.athletes.map(\.bib), [5, 8, 11])
+        XCTAssertEqual(st.temporary.athletes.map(\.bib), [5, 11])
+        // Новичок, вписанный в стартовом блоке, тоже попадает в эталон.
+        st.upsertActive(Athlete(bib: 20, lastName: "Белов", firstName: "Яков", birthYear: 2015, gender: .male))
+        XCTAssertNotNil(st.master.athlete(20))
+        // Правка карточки в эталоне видна и в списке на сегодня.
+        st.update(st.master.id) { $0.upsert(Athlete(bib: 5, lastName: "Орлов", firstName: "Илья", birthYear: 2015, gender: .male)) }
+        XCTAssertEqual(st.name(5), "Орлов Илья")
+        // Снятая галочка убирает из «сегодня», но не из эталона.
+        st.setToday(a, false)
+        XCTAssertFalse(st.isToday(5)); XCTAssertNotNil(st.master.athlete(5))
+        st.markAllToday(true)
+        XCTAssertEqual(st.temporary.athletes.count, 4)
+    }
+
+    func testTemporaryAndSavedLists() {
+        let st = tmpStore()
+        XCTAssertEqual(st.source, .temporary)
+        st.upsertActive(Athlete(bib: 3, lastName: "Орлов", firstName: "Иван", birthYear: 2015, gender: .male))
+        XCTAssertEqual(st.name(3), "Орлов Иван")
+        let g = st.addSaved(title: "Группа 2014",
+                            athletes: [Athlete(bib: 3, lastName: "Зайцева", firstName: "Мария", birthYear: 2014, gender: .female)])
+        st.source = .saved
+        XCTAssertNil(st.name(3))                              // список ещё не выбран
+        st.selectedID = g.id
+        XCTAssertEqual(st.name(3), "Зайцева Мария")
+        XCTAssertEqual(st.activeTitle, "Группа 2014 · 1")
+        st.source = .temporary
+        XCTAssertEqual(st.name(3), "Орлов Иван")
+        let copy = st.saveTemporaryAs("Вторник")
+        XCTAssertEqual(st.saved.count, 2)
+        XCTAssertEqual(copy.athletes.count, 1)
+        st.deleteSaved(g.id)
+        XCTAssertEqual(st.saved.map(\.title), ["Вторник"])
+    }
+
+    func testResultKeepsAthleteCard() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("res-\(UUID().uuidString).json")
+        let store = ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "r-\(UUID().uuidString)")!)
+        let ivanov = Athlete(bib: 7, lastName: "Иванов", firstName: "Пётр", birthYear: 2014, gender: .male, rank: "II")
+        store.lookup = { $0 == 7 ? ivanov : nil }
+        let r = store.consider("Fin: 00-00-31-48", athlete: 7, mode: "m", lastCommand: nil)!
+        XCTAssertEqual(r.athleteLabel, "№ 007 · Иванов Пётр")
+        XCTAssertEqual(r.info?.rank, "II")
+        store.setAthlete(8, for: r.id)
+        XCTAssertNil(store.items[0].info)                     // у № 8 карточки нет
+        // Финиш сразу после служебной команды всё равно записывается.
+        XCTAssertNotNil(store.consider("Fin: 00-00-30-00", athlete: 7, mode: "m", lastCommand: ("#e", Date())))
+    }
+
+    func testTwoRunSumAndProtocolGroups() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = Athlete(bib: 1, lastName: "А", firstName: "А", birthYear: 2014, gender: .male)
+        let b = Athlete(bib: 2, lastName: "Б", firstName: "Б", birthYear: 2014, gender: .male)
+        let c = Athlete(bib: 3, lastName: "В", firstName: "В", birthYear: 2013, gender: .female)
+        func r(_ x: Athlete, _ text: String, _ dt: Double) -> RaceResult {
+            RaceResult(date: t0.addingTimeInterval(dt), athlete: x.bib, mode: "m", text: text, info: x)
+        }
+        // № 1: 30 + 32 = 62 (лучшее 30); № 2: 31 + 30.5 = 61.5 (лучшее 30.5); № 3: 29 и DNF.
+        let items = [r(a, "30.000", 0), r(b, "31.000", 1), r(c, "29.000", 2),
+                     r(a, "32.000", 3), r(b, "30.500", 4), r(c, "DNF", 5)]
+        let s = TrainingStats(items)
+        XCTAssertEqual(s.athletes.first { $0.athlete == 2 }?.twoRunSum ?? 0, 61.5, accuracy: 1e-9)
+        XCTAssertNil(s.athletes.first { $0.athlete == 3 }?.twoRunSum)
+        XCTAssertEqual(s.byTwoRunSum.map(\.athlete), [2, 1, 3])
+        XCTAssertEqual(s.groups, ["Ж, 2013 г.р.", "М, 2014 г.р."])
+        let bySum = ProtocolTable(s, bySum: true)
+        let boys = bySum.groups.first { $0.title == "М, 2014 г.р." }!
+        XCTAssertEqual(boys.rows.map(\.bib), [2, 1])
+        XCTAssertEqual(boys.rows[1].gap ?? 0, 0.5, accuracy: 1e-9)
+        let byBest = ProtocolTable(s, bySum: false)
+        XCTAssertEqual(byBest.groups.first { $0.title == "М, 2014 г.р." }!.rows.map(\.bib), [1, 2])
+        let pdf = PDFReport.make(s, period: "Тест", discipline: "Лыжи", conditions: "Трасса: склон 2", bySum: true)
+        XCTAssertEqual(String(decoding: pdf.prefix(4), as: UTF8.self), "%PDF")
+        XCTAssertTrue(s.protocolCSV(date: "d", discipline: "x", conditions: "Погода: солнце").contains("Условия;Погода: солнце"))
+    }
+
+    /// Пример PDF-протокола: сохраняется в папку проекта на Mac (если тесты идут на симуляторе этого Mac).
+    func testSamplePDFProtocol() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let people = [
+            Athlete(bib: 3, lastName: "Иванов", firstName: "Пётр", birthYear: 2014, gender: .male, rank: "II", club: "СШОР"),
+            Athlete(bib: 7, lastName: "Смирнов", firstName: "Артём", birthYear: 2014, gender: .male, rank: "III"),
+            Athlete(bib: 12, lastName: "Кузнецов", firstName: "Лев", birthYear: 2014, gender: .male),
+            Athlete(bib: 15, lastName: "Петрова", firstName: "Анна", birthYear: 2013, gender: .female, rank: "I", club: "Ski&Board Liberty"),
+            Athlete(bib: 21, lastName: "Соколова", firstName: "Мария", birthYear: 2013, gender: .female),
+        ]
+        let base: [Int: Double] = [3: 31.2, 7: 29.8, 12: 33.5, 15: 30.6, 21: 34.9]
+        var items: [RaceResult] = []
+        var t = t0
+        for k in 0..<3 {
+            for p in people {
+                t = t.addingTimeInterval(60)
+                let text = (p.bib == 21 && k == 1) ? "DNF" : BLEManager.demoTimeString(base[p.bib]! - Double(k) * 0.4 + Double(p.bib % 3) * 0.1)
+                items.append(RaceResult(date: t, athlete: p.bib, mode: "Лыжи / сноуборд", text: text, info: p))
+            }
+        }
+        let s = TrainingStats(items)
+        let pdf = PDFReport.make(s, period: "Текущая тренировка", discipline: "Лыжи / сноуборд",
+                                 conditions: "Трасса: склон 2, гигант; Погода и снег: солнце, жёсткий; Температура: −8 °C",
+                                 bySum: true)
+        XCTAssertGreaterThan(pdf.count, 5000)
+        let dir = URL(fileURLWithPath: "/Users/alexeyzyuzin/Desktop/FotoFinish-iOS-fixed")
+        if FileManager.default.fileExists(atPath: dir.path) {
+            try pdf.write(to: dir.appendingPathComponent("Пример_протокола.pdf"))
+        }
+    }
+
+    func testSumOfTwoBestWhenMoreAttempts() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func r(_ text: String, _ dt: Double) -> RaceResult {
+            RaceResult(date: t0.addingTimeInterval(dt), athlete: 5, mode: "m", text: text)
+        }
+        // 33, DNF, 30, 31 → две лучшие: 30 + 31 = 61.
+        let s = TrainingStats([r("33.000", 0), r("DNF", 1), r("30.000", 2), r("31.000", 3)])
+        XCTAssertEqual(s.athletes[0].twoRunSum ?? 0, 61, accuracy: 1e-9)
+        // Один финиш — суммы нет.
+        XCTAssertNil(TrainingStats([r("33.000", 0), r("DNF", 1)]).athletes[0].twoRunSum)
+    }
+
+    func testConditionsSummary() {
+        var c = TrainingConditions()
+        XCTAssertTrue(c.isEmpty)
+        c.track = "Гигант"; c.temperature = "−8"
+        XCTAssertEqual(c.summary, "Трасса: Гигант; Температура: −8")
+    }
+
+    // MARK: - Перенесено из «Тайминга»
+
+    private func tempStore() -> ResultsStore {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        return ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "t-\(UUID().uuidString)")!)
+    }
+
+    func testPultFinishFirstSensorLineDropped() {
+        let store = tempStore()
+        let now = Date()
+        let p = store.addFromPult("31.48", athlete: 7, mode: "Лыжи", now: now)
+        XCTAssertEqual(p?.fromPult, true)
+        XCTAssertEqual(p?.text, "31.480")
+        // Строка датчика с тем же временем — тот же финиш, второй записи нет.
+        XCTAssertNil(store.consider("Fin: 00-00-31-48", athlete: 8, mode: "Лыжи", lastCommand: nil, now: now.addingTimeInterval(1)))
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertEqual(store.items.first?.athlete, 7)          // номер не перезаписан
+        // Журнал моста помечает тот же финиш (по времени), а не создаёт новый.
+        XCTAssertNil(store.consider("Fin: 00-00-31-48", athlete: nil, mode: "Лыжи", lastCommand: nil,
+                                    now: now.addingTimeInterval(2), bridgeSeq: 5, fromBridgeLog: true))
+        XCTAssertEqual(store.items.first?.bridgeSeq, 5)
+        // Одинаковое время у двух спортсменов без пульта — два результата.
+        store.consider("Fin: 00-00-29-00", athlete: 1, mode: "Лыжи", lastCommand: nil, now: now)
+        store.consider("Fin: 00-00-29-00", athlete: 2, mode: "Лыжи", lastCommand: nil, now: now)
+        XCTAssertEqual(store.items.count, 3)
+    }
+
+    func testLoggedTextAttachesToLiveLine() {
+        let store = tempStore()
+        let now = Date()
+        let a = store.consider("Fin: 00-00-30-00", athlete: 1, mode: "m", lastCommand: nil, now: now)!
+        let b = store.consider("Fin: 00-00-30-00", athlete: 2, mode: "m", lastCommand: nil, now: now.addingTimeInterval(0.5))!
+        // Равное время: каждая запись журнала находит свою строку.
+        XCTAssertTrue(store.attachBridgeSeq(10, text: "Fin: 00-00-30-00", near: now))
+        XCTAssertTrue(store.attachBridgeSeq(11, text: "Fin: 00-00-30-00", near: now))
+        XCTAssertFalse(store.attachBridgeSeq(12, text: "Fin: 00-00-30-00", near: now))   // живой строки нет — восстановить
+        XCTAssertEqual(Set(store.items.filter { [a.id, b.id].contains($0.id) }.compactMap(\.bridgeSeq)), [10, 11])
+    }
+
+    func testFinisherMatchedByRunTime() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "rs-\(UUID().uuidString)")!)
+        let t0 = Date()
+        s.started(1, at: t0, crossed: true)          // упал, не доехал
+        s.started(2, at: t0.addingTimeInterval(20), crossed: true)
+        // Финиш через 50 с после старта № 1 со временем 30 с — это № 2.
+        XCTAssertEqual(s.finisher(runTime: 30, at: t0.addingTimeInterval(50)), 2)
+        // Время не совпадает ни с кем — первый на трассе.
+        XCTAssertEqual(s.finisher(runTime: 10, at: t0.addingTimeInterval(50)), 1)
+        XCTAssertEqual(s.finisher(runTime: nil), 1)
+        XCTAssertNotNil(s.lastStartAt)
+    }
+
+    func testFISHundredthsAndTiedPlaces() {
+        XCTAssertEqual(FIS.hundredths(31.479), 31.47, accuracy: 1e-9)
+        XCTAssertEqual(FIS.format(31.479), "31.47")
+        XCTAssertEqual(FIS.format(62.5), "1:02.50")
+        XCTAssertEqual(FIS.format(31.47 + 30.12), "1:01.59")      // сумма сотых без потерь
+        let store = tempStore()
+        let t0 = Date()
+        store.consider("30.001", athlete: 1, mode: "m", lastCommand: nil, now: t0)
+        store.consider("30.009", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(1))
+        store.consider("30.50", athlete: 3, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(2))
+        let table = ProtocolTable(TrainingStats(store.items, fis: true), bySum: false, fis: true)
+        let rows = table.groups.flatMap(\.rows)
+        // До сотых у 1 и 2 одно время — одно место, следующий — третий.
+        XCTAssertEqual(rows.map(\.place), [1, 1, 3])
+        XCTAssertEqual(rows.first?.attempts.first, "30.00")
+        // Без FIS — тысячные различаются.
+        XCTAssertEqual(ProtocolTable(TrainingStats(store.items), bySum: false).groups.flatMap(\.rows).map(\.place), [1, 2, 3])
+    }
+
+    func testReverseGroupIncludesTiesAtLastPlace() {
+        let store = tempStore()
+        let c = Competition(name: "К", attempts: 2, reverseTop: 2, startList: [1, 2, 3, 4])
+        store.competitionTag = { c.id }
+        let t0 = Date()
+        for (i, (bib, text)) in [(1, "30.00"), (2, "31.004"), (3, "31.009"), (4, "32.00")].enumerated() {
+            store.consider(text, athlete: bib, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(Double(i)))
+        }
+        // Второй и третий — 31.00 до сотых: оба в обратной группе (старший номер — раньше).
+        XCTAssertEqual(CompetitionRules.order(c, results: store.items, run: 2), [3, 2, 1, 4])
+    }
+
+    func testSwapAthletesAndDSQReason() {
+        let store = tempStore()
+        let t0 = Date()
+        let a = store.consider("30.00", athlete: 1, mode: "m", lastCommand: nil, now: t0)!
+        let b = store.consider("31.00", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(1))!
+        store.swapAthletes(a.id, b.id)
+        XCTAssertEqual(store.items.first { $0.id == a.id }?.athlete, 2)
+        XCTAssertEqual(store.items.first { $0.id == b.id }?.athlete, 1)
+        store.setDSQ(true, reason: "Пропуск ворот 12", for: a.id)
+        var r = store.items.first { $0.id == a.id }!
+        XCTAssertEqual(r.text, "DSQ"); XCTAssertEqual(r.dsqReason, "Пропуск ворот 12"); XCTAssertEqual(r.dsqFrom, "30.00")
+        XCTAssertTrue(store.csv().contains("Пропуск ворот 12"))
+        store.setDSQ(false, for: a.id)
+        r = store.items.first { $0.id == a.id }!
+        XCTAssertEqual(r.text, "30.00"); XCTAssertNil(r.dsqReason)
+    }
+
+    func testStartIntervalAndVoiceText() {
+        let t0 = Date()
+        XCTAssertNil(StartInterval.secondsLeft(interval: nil, lastStart: t0))
+        XCTAssertNil(StartInterval.secondsLeft(interval: 30, lastStart: nil))
+        XCTAssertEqual(StartInterval.secondsLeft(interval: 30, lastStart: t0, now: t0.addingTimeInterval(12)) ?? 0, 18, accuracy: 1e-6)
+        XCTAssertEqual(Announcer.timeWords(31.259), "31 и 25")
+        XCTAssertEqual(Announcer.timeWords(62.05), "1 мин 2 и 05")
+        let r = RaceResult(date: t0, athlete: 12, mode: "m", text: "31.25")
+        XCTAssertEqual(Announcer.resultText(r, place: 2), "Номер 12. 31 и 25. второе место")
+        XCTAssertEqual(Announcer.resultText(RaceResult(date: t0, athlete: 3, mode: "m", text: "DNF"), place: nil), "Номер 3. сошёл")
+    }
+
+    func testPlaceForLiveActivity() {
+        let t0 = Date()
+        let pool = [RaceResult(date: t0, athlete: 1, mode: "m", text: "30.00"),
+                    RaceResult(date: t0, athlete: 1, mode: "m", text: "29.00"),
+                    RaceResult(date: t0, athlete: 2, mode: "m", text: "31.00")]
+        let last = RaceResult(date: t0.addingTimeInterval(5), athlete: 3, mode: "m", text: "30.50")
+        let p = LiveActivityController.place(of: last, in: pool + [last])
+        XCTAssertEqual(p?.place, 2)
+        XCTAssertEqual(p?.gap ?? 0, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(ExternalBoardView.ranking(pool + [last]).compactMap(\.athlete), [1, 3, 2])
+    }
+
+    // MARK: - Публикация в интернет
+
+    func testS3SigningKeyMatchesAWSExample() {
+        // Пример из документации AWS Signature V4.
+        let k = S3Signer.signingKey(secret: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", date: "20150830",
+                                    region: "us-east-1", service: "iam")
+        XCTAssertEqual(k.map { String(format: "%02x", $0) }.joined(),
+                       "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9")
+        let r = S3Signer.putRequest(host: "storage.yandexcloud.net", region: "ru-central1", bucket: "b", key: "live/data.json",
+                                    body: Data("{}".utf8), contentType: "application/json", accessKey: "AK", secret: "S",
+                                    now: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(r.url?.absoluteString, "https://storage.yandexcloud.net/b/live/data.json")
+        XCTAssertEqual(r.httpMethod, "PUT")
+        XCTAssertEqual(r.value(forHTTPHeaderField: "x-amz-date"), "19700101T000000Z")
+        XCTAssertTrue(r.value(forHTTPHeaderField: "Authorization")?
+            .hasPrefix("AWS4-HMAC-SHA256 Credential=AK/19700101/ru-central1/s3/aws4_request, SignedHeaders=host;x-amz-acl;x-amz-content-sha256;x-amz-date, Signature=") == true)
+        XCTAssertEqual(CloudLive.cleanFolder("Кубок 2026!"), "2026")
+        XCTAssertEqual(CloudLive.cleanFolder(""), "live")
+    }
+
+    func testTelegramMessageAndCloudPage() {
+        let table = LiveSnapshot.Table(title: "Лучшее время", columns: ["Место", "№", "Спортсмен", "Время"],
+                                       rows: (1...40).map { ["\($0)", String(format: "%03d", $0), "Иванов <Пётр>", "31.25"] })
+        let s = LiveSnapshot(title: "Тренировка", subtitle: "Результатов: 40", updated: "12:00:00", tables: [table])
+        let m = TelegramText.message(s, link: "https://example.org/live/index.html")
+        XCTAssertTrue(m.hasPrefix("<b>Тренировка</b>"))
+        XCTAssertTrue(m.contains("&lt;Пётр&gt;"))
+        XCTAssertTrue(m.contains("… ещё 15"))
+        XCTAssertTrue(m.contains("Подробно: https://example.org/live/index.html"))
+        XCTAssertLessThanOrEqual(m.count, 4096)
+        let big = LiveSnapshot(title: "T", subtitle: "", updated: "", tables: Array(repeating: table, count: 10))
+        XCTAssertLessThanOrEqual(TelegramText.message(big, link: nil).count, 4096)
+        let page = LivePage.page(refreshSeconds: 5, offline: "нет связи")
+        XCTAssertTrue(page.contains("setInterval(tick,5000)"))
+        XCTAssertFalse(page.contains("__"))
+        XCTAssertTrue(LivePage.html.contains("setInterval(tick,2000)"))
+    }
+
+    func testOneQualificationRunSeedsByTime() {
+        let store = tempStore()
+        var c = Competition(name: "SBX", attempts: 1, reverseTop: 0, startList: [1, 2, 3])
+        c.knockout = .snowboardCross
+        store.competitionTag = { c.id }
+        let t0 = Date()
+        store.consider("31.00", athlete: 1, mode: "m", lastCommand: nil, now: t0)
+        store.consider("30.00", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(1))
+        store.consider("32.00", athlete: 3, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(2))
+        XCTAssertEqual(CompetitionRules.waiting(c, results: store.items, onCourse: []), [])
+        // Одна попытка: места по лучшему (единственному) времени — посев 2, 1, 3.
+        let rows = ProtocolTable(TrainingStats(store.items, fis: true), bySum: true, fis: true).groups.flatMap(\.rows)
+        XCTAssertEqual(rows.compactMap(\.bib), [2, 1, 3])
+        XCTAssertEqual(rows.map(\.place), [1, 2, 3])
+    }
+
+    func testStartListEditedDuringCompetition() {
+        let store = tempStore()
+        let comps = CompetitionStore(defaults: UserDefaults(suiteName: "cs-\(UUID().uuidString)")!)
+        comps.start(Competition(name: "К", attempts: 2, reverseTop: 0, startList: [1, 2]))
+        // Первая попытка: добавили номер 5 перед стартом — он в порядке старта.
+        comps.setStartList([5, 1, 2])
+        var c = comps.active!
+        XCTAssertEqual(CompetitionRules.waiting(c, results: [], onCourse: []), [5, 1, 2])
+        store.competitionTag = { c.id }
+        let t0 = Date()
+        store.consider("31.00", athlete: 5, mode: "m", lastCommand: nil, now: t0)
+        store.consider("30.00", athlete: 1, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(1))
+        store.consider("32.00", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(2))
+        comps.nextRun()
+        // Во второй попытке опоздавший № 9 стартует в конце.
+        comps.setStartList([5, 1, 2, 9])
+        c = comps.active!
+        XCTAssertEqual(c.joined?[9], 2)
+        XCTAssertEqual(CompetitionRules.order(c, results: store.items, run: 2), [1, 5, 2, 9])
+    }
+
+    func testManualTimeParsing() {
+        XCTAssertEqual(ManualTime.parse("29.85")!, 29.85, accuracy: 1e-9)
+        XCTAssertEqual(ManualTime.parse("29,85")!, 29.85, accuracy: 1e-9)
+        XCTAssertEqual(ManualTime.parse("1:02.31")!, 62.31, accuracy: 1e-9)
+        XCTAssertEqual(ManualTime.parse("30")!, 30, accuracy: 1e-9)
+        XCTAssertNil(ManualTime.parse(""))
+        XCTAssertNil(ManualTime.parse("abc"))
+        XCTAssertNil(ManualTime.parse("1:75"))
+        XCTAssertNil(ManualTime.parse("0"))
+    }
+
+    func testEditResultMarksManualAndKeepsOriginal() {
+        let store = tempStore()
+        store.consider("31.479", athlete: 12, mode: "m", lastCommand: nil, now: Date())
+        let id = store.items[0].id
+        store.editResult(id, bib: 21, text: "30.50")
+        XCTAssertEqual(store.items[0].athlete, 21)
+        XCTAssertEqual(store.items[0].seconds!, 30.5, accuracy: 1e-9)
+        XCTAssertTrue(store.items[0].isManual)
+        XCTAssertEqual(store.items[0].manualFrom, "№ 012 · 31.479")
+        // Вторая правка не стирает исходное.
+        store.editResult(id, bib: 21, text: "DNF")
+        XCTAssertEqual(store.items[0].text, "DNF")
+        XCTAssertEqual(store.items[0].manualFrom, "№ 012 · 31.479")
+        // В PDF-таблице — звёздочка.
+        let row = ProtocolTable(TrainingStats(store.items), bySum: false).groups.flatMap(\.rows).first
+        XCTAssertEqual(row?.attempts, ["DNF*"])
+    }
+
+    func testCompetitionStandingsBestOrSumAndManualAttempt() {
+        let store = tempStore()
+        var c = Competition(name: "SBX", attempts: 2, reverseTop: 0, startList: [1, 2, 3])
+        c.knockout = .snowboardCross
+        store.competitionTag = { c.id }
+        let t0 = Date()
+        store.consider("31.00", athlete: 1, mode: "m", lastCommand: nil, now: t0)
+        store.consider("33.00", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(1))
+        store.consider("32.00", athlete: 3, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(2))
+        store.consider("34.00", athlete: 1, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(3))
+        store.consider("30.00", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(4))
+        // У № 3 вторая попытка не записалась — вписали вручную.
+        store.addCompetitionManual("31.50", athlete: 3, competition: c.id, run: 2, mode: "m")
+        let none: (Int) -> String? = { _ in "М" }
+        // Сумма: 1 → 65.00, 2 → 63.00, 3 → 63.50.
+        c.qualBest = false
+        XCTAssertEqual(CompetitionRules.qualification(c, results: store.items, group: none), [2, 3, 1])
+        // Лучшая: 1 → 31.00, 2 → 30.00, 3 → 31.50.
+        c.qualBest = true
+        XCTAssertEqual(CompetitionRules.qualification(c, results: store.items, group: none), [2, 1, 3])
+        let rows = CompetitionRules.standings(c, results: store.items, group: none)
+        XCTAssertEqual(rows.map(\.place), [1, 2, 3])
+        XCTAssertEqual(rows.last?.runs.last??.isManual, true)
+        XCTAssertEqual(c.rankingTitle, "по лучшей из двух попыток")
+    }
+
+    func testCompetitionForOneGroupAndTies() {
+        let store = tempStore()
+        var c = Competition(name: "Слалом", attempts: 2, reverseTop: 0, startList: [1, 2, 3])
+        c.group = "Ж, 2014 г.р."
+        store.competitionTag = { c.id }
+        let t0 = Date()
+        for (i, (b, t)) in [(1, "30.00"), (2, "30.00"), (3, "31.00"), (1, "30.00"), (2, "30.00"), (3, "29.00")].enumerated() {
+            store.consider(t, athlete: b, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(Double(i)))
+        }
+        // Группа у всех — выбранная, даже если в карточках другая; равная сумма — одно место.
+        let rows = CompetitionRules.standings(c, results: store.items, group: { $0 == 3 ? "М, 2013 г.р." : nil })
+        XCTAssertEqual(Set(rows.map(\.group)), ["Ж, 2014 г.р."])
+        XCTAssertEqual(rows.map(\.place), [1, 1, 1])
+        XCTAssertEqual(rows.map(\.bib), [1, 2, 3])
+    }
+}
+
+final class StartListImportTests: XCTestCase {
+    func testCSVWithHeadersSemicolonAndQuotes() {
+        let csv = "№;Фамилия;Имя;Год рождения;Пол;Разряд;Команда\n12;Иванов;Пётр;2014;М;II;\"СШОР \"\"Юность\"\"\"\n7;Петрова;Анна;12.03.2013;ж;;Ski&Board\n"
+        let o = StartListImport.athletes(from: StartListImport.csvRows(csv))
+        XCTAssertEqual(o.athletes.map(\.bib), [12, 7])          // порядок как в файле
+        XCTAssertEqual(o.athletes[0].club, "СШОР \"Юность\"")
+        XCTAssertEqual(o.athletes[1].birthYear, 2013)
+        XCTAssertEqual(o.athletes[1].gender, .female)
+        XCTAssertTrue(o.skipped.isEmpty)
+        XCTAssertTrue(o.guessedGender.isEmpty)
+    }
+
+    func testFIOWithoutBibAndGenderCommaSeparated() {
+        let csv = "ФИО,Г.р.,Клуб\nСоколова Мария Ивановна,2013,ДЮСШ\nВолков Даниил,13,\n"
+        let o = StartListImport.athletes(from: StartListImport.csvRows(csv), taken: [1])
+        XCTAssertEqual(o.athletes.map(\.lastName), ["Соколова", "Волков"])
+        XCTAssertEqual(o.athletes.map(\.firstName), ["Мария", "Даниил"])
+        XCTAssertEqual(o.athletes.map(\.bib), [2, 3])            // 1 занят
+        XCTAssertEqual(o.assignedBibs, [2, 3])
+        XCTAssertEqual(o.athletes.map(\.gender), [.female, .male])
+        XCTAssertEqual(Set(o.guessedGender), [2, 3])
+    }
+
+    func testNoHeaderUsesPasteOrderAndSkipsWithReason() {
+        let rows = [["3", "Кузнецов", "Лев", "2014", "М"], ["4", "Без", "Года", "", "М"]]
+        let o = StartListImport.athletes(from: rows)
+        XCTAssertEqual(o.athletes.map(\.bib), [3])
+        XCTAssertEqual(o.skipped.count, 1)
+        XCTAssertTrue(o.skipped[0].contains("Строка 2"))
+    }
+
+    func testYearFormats() {
+        XCTAssertEqual(StartListImport.year("2014"), 2014)
+        XCTAssertEqual(StartListImport.year("05.06.2012"), 2012)
+        XCTAssertEqual(StartListImport.year("2012-06-05"), 2012)
+        XCTAssertEqual(StartListImport.year("41700"), 2014)       // число-дата Excel
+        XCTAssertEqual(StartListImport.year("14"), 2014)
+        XCTAssertNil(StartListImport.year("abc"))
+    }
+
+    func testGenderWords() {
+        XCTAssertEqual(StartListImport.gender("Девушки"), .female)
+        XCTAssertEqual(StartListImport.gender("юноши"), .male)
+        XCTAssertEqual(StartListImport.gender("Ж12"), .female)
+        XCTAssertEqual(StartListImport.gender("F"), .female)
+        XCTAssertEqual(StartListImport.genderByLastName("Смирнова"), .female)
+        XCTAssertEqual(StartListImport.genderByLastName("Смирнов"), .male)
+    }
+
+    func testCP1251AndBOM() {
+        let text = "Фамилия;Имя;Год;Пол\nИванов;Пётр;2014;М\n"
+        let cp = text.data(using: .windowsCP1251)!
+        XCTAssertEqual(StartListImport.decodeText(cp), text)
+        let bom = Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
+        XCTAssertEqual(StartListImport.decodeText(bom), text)
+    }
+
+    func testXLSXRoundTripWithOurWriter() throws {
+        var s = XSheet(name: "Старт")
+        s.row((.text("Ст. №"), .header), (.text("Фамилия"), .header), (.text("Имя"), .header), (.text("Дата рождения"), .header), (.text("Пол"), .header))
+        s.row((.number(21), .normal), (.text("Соколова"), .normal), (.text("Мария"), .normal), (.number(41700), .normal), (.text("Ж"), .normal))
+        s.row((.number(5), .normal), (.text("Волков"), .normal), (.text("Даниил"), .normal), (.number(2013), .normal), (.text("М"), .normal))
+        let data = XLSX.build([s])
+        let rows = try StartListImport.rows(from: data)
+        let o = StartListImport.athletes(from: rows)
+        XCTAssertEqual(o.athletes.map(\.bib), [21, 5])
+        XCTAssertEqual(o.athletes.map(\.birthYear), [2014, 2013])
+        XCTAssertEqual(o.athletes.first?.gender, .female)
+    }
+
+    func testXLSXSharedStringsAndDeflate() throws {
+        // Книга как из Excel: общие строки и сжатие DEFLATE.
+        let shared = "<sst><si><t>Фамилия</t></si><si><t>Имя</t></si><si><t>Год</t></si><si><r><t>Ива</t></r><r><t>нов</t></r></si><si><t>Пётр</t></si></sst>"
+        let sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"D1\" t=\"s\"><v>2</v></c></row>"
+            + "<row r=\"3\"><c r=\"A3\" t=\"s\"><v>3</v></c><c r=\"B3\" t=\"s\"><v>4</v></c><c r=\"D3\"><v>2014</v></c></row></sheetData></worksheet>"
+        let rows = SheetParser.parse(Data(sheet.utf8), shared: SharedStringsParser.parse(Data(shared.utf8)))
+        XCTAssertEqual(rows[0], ["Фамилия", "Имя", "", "Год"])
+        XCTAssertEqual(rows[1], [])
+        XCTAssertEqual(rows[2], ["Иванов", "Пётр", "", "2014"])
+        XCTAssertEqual(XLSXReader.columnIndex("AB12"), 27)
+        // DEFLATE: «сырой» поток из одного несжатого блока.
+        let payload = Data("привет".utf8)
+        var raw = Data([0x01, UInt8(payload.count & 0xFF), UInt8(payload.count >> 8)])
+        raw.append(UInt8(~payload.count & 0xFF)); raw.append(UInt8((~payload.count >> 8) & 0xFF))
+        raw.append(payload)
+        XCTAssertEqual(try XLSXReader.inflate(raw, size: payload.count), payload)
+    }
+
+    func testHeaderFields() {
+        XCTAssertEqual(StartListImport.field(forHeader: "№ п/п"), .rowNo)
+        XCTAssertEqual(StartListImport.field(forHeader: "Нагрудный номер"), .bib)
+        XCTAssertEqual(StartListImport.field(forHeader: "Фамилия, имя"), .fio)
+        XCTAssertEqual(StartListImport.field(forHeader: "Год рожд."), .year)
+        XCTAssertEqual(StartListImport.field(forHeader: "Команда"), .club)
+        XCTAssertEqual(StartListImport.field(forHeader: "Возрастная группа"), .group)
+    }
+}
+
+final class WeatherTests: XCTestCase {
+    func testParseOpenMeteo() {
+        let json = """
+        {"elevation":1450,"current":{"time":"2026-11-17T10:00","temperature_2m":-8.2,"apparent_temperature":-13.4,
+        "relative_humidity_2m":85,"weather_code":73,"cloud_cover":100,"wind_speed_10m":4.2,"wind_gusts_10m":9.1,
+        "wind_direction_10m":315,"snowfall":0.42}}
+        """
+        let w = WeatherNow.parse(Data(json.utf8))!
+        XCTAssertEqual(w.temperatureText, "−8 °C, ощущается −13 °C")
+        XCTAssertEqual(w.weatherText, "снег, снег 0.4 см/ч, ветер СЗ 4 м/с (порывы 9), влажность 85 %")
+        XCTAssertEqual(w.elevation, 1450)
+        XCTAssertNil(WeatherNow.parse(Data("{}".utf8)))
+    }
+
+    func testCompassAndCodes() {
+        XCTAssertEqual(WeatherNow.compass(0), "С")
+        XCTAssertEqual(WeatherNow.compass(359), "С")
+        XCTAssertEqual(WeatherNow.compass(90), "В")
+        XCTAssertEqual(WeatherNow.describe(0), "ясно")
+        XCTAssertEqual(WeatherNow.describe(45), "туман")
+        let u = WeatherNow.url(latitude: 43.68, longitude: 40.26).absoluteString
+        XCTAssertTrue(u.contains("latitude=43.6800") && u.contains("wind_speed_unit=ms"))
+    }
+}
+
+final class CourseVideoTests: XCTestCase {
+    func testClipMatchesResultByBibAndTime() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let r1 = RaceResult(date: t0.addingTimeInterval(30), athlete: 7, mode: "m", text: "30.000")   // заезд t0…t0+30
+        let r2 = RaceResult(date: t0.addingTimeInterval(130), athlete: 7, mode: "m", text: "29.000")  // t0+101…t0+130
+        let r3 = RaceResult(date: t0.addingTimeInterval(32), athlete: 9, mode: "m", text: "31.000")
+        let clip = CourseClip(file: "x.mov", start: t0.addingTimeInterval(10), duration: 15, bib: 7)
+        XCTAssertEqual(CourseClipMatch.result(for: clip, in: [r2, r3, r1])?.id, r1.id)
+        let later = CourseClip(file: "y.mov", start: t0.addingTimeInterval(110), duration: 25, bib: 7)
+        XCTAssertEqual(CourseClipMatch.result(for: later, in: [r2, r3, r1])?.id, r2.id)
+        let other = CourseClip(file: "z.mov", start: t0.addingTimeInterval(500), duration: 10, bib: 7)
+        XCTAssertNil(CourseClipMatch.result(for: other, in: [r1, r2]))
+    }
+
+    func testOverlayClockSplitsAndFinish() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var r = RaceResult(date: t0.addingTimeInterval(30), athlete: 7, mode: "m", text: "30.000")
+        r.splits = [12.34, 25.11]
+        let clip = CourseClip(file: "x.mov", start: t0.addingTimeInterval(-2), duration: 40, bib: 7)
+        let start = CourseClipMatch.runStart(clip, result: r)!
+        XCTAssertEqual(start.timeIntervalSince(t0), 0, accuracy: 0.001)
+        let before = CourseOverlay.make(clip: clip, result: r, runStart: start, wall: t0.addingTimeInterval(-1.5))
+        XCTAssertEqual(before.clock, "старт через 1.5")
+        let mid = CourseOverlay.make(clip: clip, result: r, runStart: start, wall: t0.addingTimeInterval(13))
+        XCTAssertEqual(mid.clock, "13.00")
+        XCTAssertEqual(mid.detail, "t1 12.34")
+        let end = CourseOverlay.make(clip: clip, result: r, runStart: start, wall: t0.addingTimeInterval(33), place: 2)
+        XCTAssertTrue(end.finished)
+        XCTAssertEqual(end.clock, "30.00")
+        XCTAssertEqual(end.result, "30.00 · 2-е место")
+        XCTAssertEqual(end.detail, "t1 12.34 · t2 25.11")
+    }
+}
+
+/// Встроенный основной список: ставится один раз, прежние списки не теряются.
+final class SensorClockTests: XCTestCase {
+    /// Датчик отвергает время раньше чем через 3 с после даты; отправляем ровно на границе секунды.
+    func testTimeGoesAfterPauseOnSecondBoundary() {
+        for f in stride(from: 0.0, to: 1.0, by: 0.05) {
+            let now = 1_795_639_518 + f
+            let d = BLEManager.clockTimeDelay(now: now)
+            XCTAssertGreaterThanOrEqual(d, 3.99)
+            XCTAssertLessThan(d, 5.01)
+            XCTAssertEqual((now + d).truncatingRemainder(dividingBy: 1), 0, accuracy: 0.001)
+        }
+    }
+
+    /// «Переподключить» до прихода состояния моста не заменяет выбранный датчик именем HC-06 (05.12.2026).
+    func testReconnectKeepsRememberedSensor() {
+        XCTAssertEqual(BLEManager.reconnectTarget(current: nil, remembered: "00:21:13:01:84:65"), "00:21:13:01:84:65")
+        XCTAssertEqual(BLEManager.reconnectTarget(current: "98:D3:31:F5:12:34", remembered: "00:21:13:01:84:65"), "98:D3:31:F5:12:34")
+        XCTAssertEqual(BLEManager.reconnectTarget(current: nil, remembered: nil), BLEManager.defaultSensorName)
+    }
+
+    /// После установки времени — сверка (#T), чтобы время получил и финишный датчик; с одним датчиком она не нужна.
+    func testClockSyncOnlyWithSecondSensor() {
+        XCTAssertTrue(BLEManager.clockSyncNeeded(sensors: 2))
+        XCTAssertTrue(BLEManager.clockSyncNeeded(sensors: 3))
+        XCTAssertTrue(BLEManager.clockSyncNeeded(sensors: nil))   // состав системы ещё не прочитан
+        XCTAssertFalse(BLEManager.clockSyncNeeded(sensors: 1))
+        // Финишу нужно время ответить по радио до сброса; сверку отправляем, когда датчик освободился после времени.
+        XCTAssertGreaterThanOrEqual(BLEManager.clockSyncWait, 3)
+        XCTAssertGreaterThanOrEqual(BLEManager.clockSettle, 3)
+    }
+}
+
+final class BuiltinRosterTests: XCTestCase {
+    private func store(_ dir: URL, _ d: UserDefaults) -> RosterStore {
+        RosterStore(defaults: d, fileURL: dir.appendingPathComponent("rosters.json"))
+    }
+
+    func testBundledListIsReadable() {
+        let list = RosterStore.builtinAthletes()
+        XCTAssertEqual(list.count, 46)
+        XCTAssertEqual(list.map(\.bib), Array(1...46))
+        XCTAssertTrue(list.allSatisfy(\.isComplete))
+        for (a, b) in zip(list, list.dropFirst()) {
+            XCTAssertTrue(a.birthYear > b.birthYear || (a.birthYear == b.birthYear && !(a.gender == .male && b.gender == .female)))
+        }
+    }
+
+    func testInstallOnceKeepsOldLists() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let d = UserDefaults(suiteName: "b-\(UUID().uuidString)")!
+        let s = store(dir, d)
+        let old = Athlete(bib: 5, lastName: "Старый", firstName: "Пётр", birthYear: 2012, gender: .male)
+        s.master.upsert(old)
+        s.setToday(old, true)
+        let list = RosterStore.builtinAthletes()
+        XCTAssertTrue(s.installBuiltinIfNeeded(list))
+        XCTAssertEqual(s.master.athletes, list)
+        XCTAssertTrue(s.temporary.athletes.isEmpty)
+        XCTAssertEqual(s.saved.map(\.athletes), [[old], [old]])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("rosters-before-builtin.json").path))
+        // Правка тренера после установки не затирается при следующем запуске.
+        s.master.remove(1)
+        XCTAssertFalse(s.installBuiltinIfNeeded(list))
+        let again = store(dir, d)
+        XCTAssertFalse(again.installBuiltinIfNeeded(list))
+        XCTAssertEqual(again.master.athletes.count, 45)
+    }
+}
+
+/// Видео финиша: время внизу кадра и синхронизация со временем на трассе.
+final class FinishVideoTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testClipClockEndsExactlyAtResult() {
+        let before = FinishVideoClock.overlay(total: 31.47, finish: t0, wall: t0.addingTimeInterval(-3))
+        XCTAssertEqual(before.clock, "28.47")
+        XCTAssertFalse(before.finished)
+        let at = FinishVideoClock.overlay(total: 31.47, finish: t0, wall: t0)
+        XCTAssertEqual(at.clock, TimeParser.format(31.47))
+        XCTAssertTrue(at.finished)
+        XCTAssertEqual(FinishVideoClock.overlay(total: 31.47, finish: t0, wall: t0.addingTimeInterval(2)).clock, at.clock)
+        XCTAssertEqual(FinishVideoClock.overlay(total: 1, finish: t0, wall: t0.addingTimeInterval(-3)).clock, "0.00")
+    }
+
+    func testLiveClockFollowsCourse() {
+        let a = Starter(bib: 7, startedAt: t0, crossedAt: t0.addingTimeInterval(1))
+        let b = Starter(bib: 9, startedAt: t0.addingTimeInterval(10))
+        let now = t0.addingTimeInterval(21)
+        XCTAssertEqual(FinishVideoClock.live(now: now, onCourse: [a, b], nextFinisher: 7, last: nil)?.clock, "20.00")
+        XCTAssertEqual(FinishVideoClock.live(now: now, onCourse: [a, b], nextFinisher: 9, last: nil)?.clock, "11.00")
+        let r = RaceResult(date: now.addingTimeInterval(-1), athlete: 7, mode: "m", text: "30.000")
+        XCTAssertEqual(FinishVideoClock.live(now: now, onCourse: [b], nextFinisher: 9, last: r)?.finished, true)
+        XCTAssertEqual(FinishVideoClock.live(now: now.addingTimeInterval(5), onCourse: [b], nextFinisher: 9, last: r)?.clock, "16.00")
+        XCTAssertNil(FinishVideoClock.live(now: now, onCourse: [], nextFinisher: nil, last: nil))
+    }
+
+    /// Камера не включается сама: ни при запуске, ни при переходе на финиш.
+    func testCameraIsOffByDefault() {
+        XCTAssertEqual(FinishVideoRecorder.shared.state, .off)
+    }
+
+    /// Два серых куска с разрывом → ролик, в котором внизу впечатана плашка, а верх кадра не тронут.
+    func testTimeIsBurnedIntoBottomOfClip() async throws {
+        let s1 = try await grayClip(seconds: 2), s2 = try await grayClip(seconds: 2)
+        let f = await FinishVideoRecorder.compose([(s1, t0.addingTimeInterval(-2.1)), (s2, t0)],
+                                                  from: t0.addingTimeInterval(-2), to: t0.addingTimeInterval(1), name: "test-\(UUID().uuidString)") {
+            FinishVideoClock.overlay(total: 31.47, finish: self.t0, wall: $0)
+        }
+        let file = try XCTUnwrap(f)
+        let url = FinishVideoRecorder.url(for: file)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration).seconds
+        XCTAssertEqual(duration, 2.9, accuracy: 0.15)
+        let gen = AVAssetImageGenerator(asset: asset)
+        for t in [0.2, 1.0, 2.6] {
+            let cg = try await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)).image
+            XCTAssertEqual(brightness(cg, y: 0.1), 128, accuracy: 15, "верх, \(t) с")
+            XCTAssertLessThan(brightness(cg, y: 0.975), 100, "низ, \(t) с")
+            let shot = XCTAttachment(image: UIImage(cgImage: cg))
+            shot.name = "finish-\(t)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    /// Средняя яркость полоски у середины ширины (y — доля высоты сверху).
+    private func brightness(_ cg: CGImage, y: Double) -> Double {
+        let r = CGRect(x: Double(cg.width) / 2 - 20, y: Double(cg.height) * y, width: 40, height: 4)
+        guard let part = cg.cropping(to: r) else { return -1 }
+        var px = [UInt8](repeating: 0, count: 4)
+        let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.interpolationQuality = .high
+        ctx.draw(part, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Double(px[0])
+    }
+
+    private func grayClip(seconds: Int) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let inp = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
+                                                                         AVVideoWidthKey: 720, AVVideoHeightKey: 1280])
+        let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: inp, sourcePixelBufferAttributes: nil)
+        w.add(inp)
+        w.startWriting()
+        w.startSession(atSourceTime: .zero)
+        for i in 0..<(seconds * 30) {
+            while !inp.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 720, 1280, kCVPixelFormatType_32BGRA, nil, &pb)
+            CVPixelBufferLockBaseAddress(pb!, [])
+            memset(CVPixelBufferGetBaseAddress(pb!)!, 128, CVPixelBufferGetDataSize(pb!))
+            CVPixelBufferUnlockBaseAddress(pb!, [])
+            ad.append(pb!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30))
+        }
+        inp.markAsFinished()
+        await w.finishWriting()
+        return url
+    }
+}
+
+final class CoachSessionTests: XCTestCase {
+    func testCodesToURLs() {
+        XCTAssertEqual(CoachSessionCode.urls(from: "myclub/abcd2345").map(\.absoluteString),
+                       ["https://storage.yandexcloud.net/myclub/coach/abcd2345.json"])
+        XCTAssertEqual(CoachSessionCode.urls(from: " 192.168.4.2 ").map(\.absoluteString), ["http://192.168.4.2:8080/session.json"])
+        XCTAssertEqual(CoachSessionCode.urls(from: "http://172.20.10.1:8080/").map(\.absoluteString), ["http://172.20.10.1:8080/session.json"])
+        let link = CoachSessionCode.link(local: ["http://192.168.4.2:8080/session.json"],
+                                         cloud: "https://storage.yandexcloud.net/myclub/coach/abcd2345.json")
+        XCTAssertTrue(link.hasPrefix("fotofinish://coach?"))
+        XCTAssertEqual(CoachSessionCode.urls(from: link).map(\.absoluteString),
+                       ["http://192.168.4.2:8080/session.json", "https://storage.yandexcloud.net/myclub/coach/abcd2345.json"])
+        XCTAssertTrue(CoachSessionCode.urls(from: "что-то").isEmpty)
+        XCTAssertEqual(CoachSessionCode.newToken().count, 8)
+        // Ключ доступа к телефону судьи (аудит: живая страница и сессия были открыты всей сети).
+        XCTAssertEqual(CoachSessionCode.urls(from: "192.168.4.2:8080/session.json?k=abcd2345").map(\.absoluteString),
+                       ["http://192.168.4.2:8080/session.json?k=abcd2345"])
+        XCTAssertEqual(CoachSessionCode.urls(from: "192.168.4.2 abcd2345").map(\.absoluteString),
+                       ["http://192.168.4.2:8080/session.json?k=abcd2345"])
+        XCTAssertEqual(CoachSessionCode.urls(from: "http://172.20.10.1:8080/?k=abcd2345").map(\.absoluteString),
+                       ["http://172.20.10.1:8080/session.json?k=abcd2345"])
+        let keyed = CoachSessionCode.link(local: ["http://192.168.4.2:8080/session.json?k=abcd2345"], cloud: nil)
+        XCTAssertEqual(CoachSessionCode.urls(from: keyed).map(\.absoluteString), ["http://192.168.4.2:8080/session.json?k=abcd2345"])
+        XCTAssertEqual(LiveServer.key(of: "GET /data.json?k=abcd2345 HTTP/1.1\r\nHost: x\r\n"), "abcd2345")
+        XCTAssertNil(LiveServer.key(of: "GET /data.json HTTP/1.1\r\n"))
+        XCTAssertEqual(LiveServer.path(of: "GET /session.json?k=abcd2345 HTTP/1.1\r\n"), "/session.json")
+    }
+
+    func testPayloadRoundTripAndImportWithoutDuplicates() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000.123)
+        let r = RaceResult(date: t, athlete: 3, mode: "m", text: "31.479")
+        let p = CoachSessionPayload(title: "Тренировка", coach: "Петров", updated: t, results: [r],
+                                    onCourse: [Starter(bib: 5, startedAt: t)], conditions: TrainingConditions(), competition: nil)
+        let back = CoachSessionPayload.decode(CoachSessionPayload.encode(p))
+        XCTAssertEqual(back?.results.first?.id, r.id)
+        XCTAssertEqual(back?.results.first?.date.timeIntervalSince1970 ?? 0, t.timeIntervalSince1970, accuracy: 0.002)
+        XCTAssertEqual(back?.onCourse.first?.bib, 5)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let store = ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "t-\(UUID().uuidString)")!)
+        XCTAssertEqual(store.importShared([r]), 1)
+        XCTAssertEqual(store.importShared([r]), 0)
+        XCTAssertEqual(store.items.count, 1)
+    }
+}
+
+/// Исправления после углублённой проверки 21.11: журнал моста, соревнование, файл результатов, адрес сессии.
+final class AuditFixTests: XCTestCase {
+    private func tempStore() -> ResultsStore {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        return ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "a-\(UUID().uuidString)")!)
+    }
+
+    func testBridgeRecordKnownAfterDSQAndManualEdit() {
+        let store = tempStore()
+        let line = "Res: 00:00:31:48"
+        let saved = store.consider(line, athlete: 7, mode: "m", lastCommand: nil, bridgeSeq: 5)!
+        XCTAssertTrue(store.hasBridgeSeq(5, text: line))
+        // Дисквалификация: текст стал «DSQ», но запись журнала по-прежнему узнаётся — дубля не будет.
+        store.setDSQ(true, reason: "Пропуск ворот", for: saved.id)
+        XCTAssertTrue(store.hasBridgeSeq(5, text: line))
+        XCTAssertNil(store.consider(line, athlete: 7, mode: "m", lastCommand: nil, bridgeSeq: 5, fromBridgeLog: true))
+        store.setDSQ(false, for: saved.id)
+        // Ручная правка: текст переписан в «31.480», исходная строка датчика осталась в manualFrom.
+        store.editResult(saved.id, bib: 9, text: "31.480")
+        XCTAssertTrue(store.hasBridgeSeq(5, text: line))
+        XCTAssertFalse(store.hasBridgeSeq(5, text: "Res: 00:00:40:00"))   // другая плата: тот же номер записи, другой текст
+        XCTAssertEqual(store.items.count, 1)
+    }
+
+    func testFinishWithoutBibJoinsCompetitionWhenBibIsEntered() {
+        let store = tempStore()
+        let cid = UUID()
+        store.startNewTraining(deletePrevious: false, now: Date().addingTimeInterval(-60))
+        store.competitionTag = { cid }
+        let r = store.consider("31.48", athlete: nil, mode: "m", lastCommand: nil)!
+        XCTAssertNil(r.competition)                        // без номера результат в соревнование не попал
+        store.editResult(r.id, bib: 12, text: "31.480")    // судья вписал номер
+        XCTAssertEqual(store.items[0].competition, cid)
+        XCTAssertEqual(store.items[0].run, 1)
+    }
+
+    func testCoachAddressWithUnfinishedPortDoesNotCrash() {
+        XCTAssertEqual(CoachSessionCode.urls(from: "192.168.4.2:").map(\.absoluteString), ["http://192.168.4.2:8080/session.json"])
+        XCTAssertEqual(CoachSessionCode.urls(from: "192.168.4.2:9000").map(\.absoluteString), ["http://192.168.4.2:9000/session.json"])
+    }
+
+    func testUnreadableResultsFileIsKeptNotOverwritten() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let garbage = Data("это не JSON".utf8)
+        try? garbage.write(to: url)
+        let store = ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "a-\(UUID().uuidString)")!)
+        XCTAssertTrue(store.loadFailed)
+        XCTAssertTrue(store.items.isEmpty)
+        let copy = store.damagedCopy
+        XCTAssertNotNil(copy)
+        store.consider("31.48", athlete: 1, mode: "m", lastCommand: nil)   // новое сохранение поверх исходного файла
+        XCTAssertEqual(copy.flatMap { try? Data(contentsOf: $0) }, garbage)
+    }
+
+    func testPultLineGluedToSensorLineIsSplit() {
+        XCTAssertEqual(LineSplitter.splitGluedBridgeLine("Res: 00:00:31:48@pult F 12 31.48"),
+                       ["Res: 00:00:31:48", "@pult F 12 31.48"])
+    }
+
+    func testRerunFreesTheAttempt() {
+        let store = tempStore()
+        let cid = UUID()
+        store.startNewTraining(deletePrevious: false, now: Date().addingTimeInterval(-60))
+        store.competitionTag = { cid }
+        let first = store.consider("31.48", athlete: 5, mode: "m", lastCommand: nil)!
+        store.consider("30.10", athlete: 5, mode: "m", lastCommand: nil, now: Date().addingTimeInterval(1))
+        XCTAssertEqual(first.run, 1)
+        store.markRerun(first.id)                                   // первая попытка не засчитана
+        let again = store.consider("29.90", athlete: 5, mode: "m", lastCommand: nil, now: Date().addingTimeInterval(2))!
+        XCTAssertEqual(again.run, 1)                                // новый результат занял именно её
+        XCTAssertEqual(store.items.filter { $0.competition == cid }.compactMap(\.run).sorted(), [1, 2])
+        XCTAssertNil(store.items.first { $0.id == first.id }?.competition)
+    }
+
+    func testBackupBundleReadsBothFormats() {
+        let r = RaceResult(date: Date(), athlete: 3, mode: "m", text: "31.48")
+        let full = try? JSONEncoder().encode(BackupBundle(results: [r], rosters: nil, conditions: nil))
+        XCTAssertEqual(full.flatMap { BackupBundle.read($0) }?.results.first?.id, r.id)
+        let plain = try? JSONEncoder().encode([r])                  // страховочная копия за день — просто список
+        XCTAssertEqual(plain.flatMap { BackupBundle.read($0) }?.results.count, 1)
+        XCTAssertNil(BackupBundle.read(Data("не копия".utf8)))
+    }
+}
+
+final class SettingsTopicTests: XCTestCase {
+    /// Каждая тема настроек стоит в списке ровно один раз и подписана.
+    func testEveryTopicIsListedOnce() {
+        let listed = SettingsTopic.app + SettingsTopic.hardware
+        XCTAssertEqual(listed.count, SettingsTopic.allCases.count)
+        XCTAssertEqual(Set(listed), Set(SettingsTopic.allCases))
+        XCTAssertEqual(Set(SettingsTopic.allCases.map(\.title)).count, SettingsTopic.allCases.count)
+        for t in SettingsTopic.allCases {
+            XCTAssertFalse(t.title.isEmpty, t.rawValue)
+            XCTAssertFalse(t.subtitle.isEmpty, t.rawValue)
+            XCTAssertFalse(t.icon.isEmpty, t.rawValue)
+        }
+    }
+
+    /// Роль «Я смотрю» читается из настроек: по ней закрыты «Закончить» и правка записей.
+    func testWatchRoleIsReadFromSettings() {
+        let d = UserDefaults.standard
+        let saved = d.string(forKey: SessionRole.storageKey)
+        defer { d.set(saved, forKey: SessionRole.storageKey) }
+        d.set(SessionRole.watch.rawValue, forKey: SessionRole.storageKey)
+        XCTAssertTrue(SessionRole.isWatching)
+        d.set(SessionRole.start.rawValue, forKey: SessionRole.storageKey)
+        XCTAssertFalse(SessionRole.isWatching)
+        d.removeObject(forKey: SessionRole.storageKey)
+        XCTAssertFalse(SessionRole.isWatching)
+    }
+}
+
+final class AuditBibTests: XCTestCase {
+    private func tempStore() -> ResultsStore {
+        ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"))
+    }
+
+    // Аудит: два спортсмена с одинаковым до сотой временем, первым пришёл пульт — оба результата на месте.
+    func testSameTimeTwoAthletesWithPultKeepsBoth() {
+        let store = tempStore()
+        let now = Date()
+        store.addFromPult("31.48", athlete: 7, mode: "Лыжи", now: now)
+        XCTAssertNil(store.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil, now: now))   // пара пульта
+        XCTAssertNotNil(store.consider("Fin: 00-00-31-48", athlete: 9, mode: "Лыжи", lastCommand: nil, now: now)) // второй финиш
+        XCTAssertEqual(store.items.count, 2)
+        XCTAssertNil(store.addFromPult("31.48", athlete: 9, mode: "Лыжи", now: now))   // пульт второго — его пара
+        XCTAssertEqual(store.items.count, 2)
+    }
+
+    // Аудит: пульт и телефон разошлись в номере — номер не перезаписывается, запись помечена.
+    func testPultBibMismatchIsFlagged() {
+        let store = tempStore()
+        let now = Date()
+        store.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil, now: now)
+        XCTAssertNil(store.addFromPult("31.48", athlete: 12, mode: "Лыжи", now: now))
+        XCTAssertEqual(store.items.first?.athlete, 7)
+        XCTAssertEqual(store.items.first?.bibCheck, "пульт дал № 012")
+    }
+
+    // Аудит: старты отмечены, но ни один не подошёл по времени — номер «наугад» помечается.
+    func testFinisherGuessIsReported() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let t0 = Date()
+        s.started(5, at: t0, crossed: true)
+        s.started(6, at: t0.addingTimeInterval(20), crossed: true)
+        let ok = s.finisherMatch(runTime: 30, at: t0.addingTimeInterval(50))
+        XCTAssertEqual(ok.bib, 6); XCTAssertTrue(ok.byTime); XCTAssertFalse(ok.guessed)
+        let miss = s.finisherMatch(runTime: 30, at: t0.addingTimeInterval(40))
+        XCTAssertEqual(miss.bib, 5); XCTAssertFalse(miss.byTime); XCTAssertTrue(miss.guessed)
+    }
+}
+
+final class CSVSafetyTests: XCTestCase {
+    func testFormulaLikeNamesAreNeutralised() {
+        XCTAssertEqual(CSVText.safe("=HYPERLINK(\"x\")"), "'=HYPERLINK(\"x\")")
+        XCTAssertEqual(CSVText.safe("+7 999"), "'+7 999")
+        XCTAssertEqual(CSVText.safe("@x"), "'@x")
+        XCTAssertEqual(CSVText.safe("Иванов Пётр"), "Иванов Пётр")
+        XCTAssertEqual(CSVText.safe(""), "")
+    }
+}
+
+final class OperatorRequestTests: XCTestCase {
+    func testOperatorRequestParsing() {
+        XCTAssertEqual(BridgeMessage.parse("@operator request 192.168.4.5"), .operatorRequest("192.168.4.5"))
+        XCTAssertEqual(BridgeMessage.parse("@operator request cancel"), .operatorRequest(nil))
+    }
+}
+
+final class SensorClockAndHistoryTests: XCTestCase {
+    func testStartStampParsed() {
+        let d = SensorStartClock.stamp(of: "Start 5: 26/11/26  10-42-18")!
+        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: d)
+        XCTAssertEqual([c.year, c.month, c.day, c.hour, c.minute, c.second], [2026, 11, 26, 10, 42, 18])
+        XCTAssertNil(SensorStartClock.stamp(of: "Start 5"))
+    }
+
+    // Строка старта пришла с опозданием — момент старта берётся по часам датчика.
+    func testLateStartLineUsesSensorClock() {
+        let clock = SensorStartClock()
+        let base = SensorStartClock.stamp(of: "Start 1: 26/11/26  10-00-00")!
+        // Часы датчика на 13 с впереди телефона, обычная доставка — 0,3 с.
+        let r1 = base.addingTimeInterval(-13 + 0.3)
+        XCTAssertEqual(clock.crossing(line: "Start 1: 26/11/26  10-00-00", receivedAt: r1), r1)
+        // Второй старт ровно через 30 с по датчику, но строка дошла на 5 с позже.
+        let late = base.addingTimeInterval(30 - 13 + 0.3 + 5)
+        let fixed = clock.crossing(line: "Start 2: 26/11/26  10-00-30", receivedAt: late)
+        XCTAssertEqual(fixed.timeIntervalSince(r1), 30.0, accuracy: 0.01)   // как пришла бы при обычной доставке
+        // Без отметки времени — как пришло.
+        XCTAssertEqual(clock.crossing(line: "Start 3", receivedAt: late), late)
+    }
+
+    func testEditHistoryIsKept() {
+        let store = ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"))
+        let r = store.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil)!
+        store.editResult(r.id, bib: 8, text: "Fin: 00-00-31-48")
+        store.setDSQ(true, reason: "Пропуск ворот 3", for: r.id)
+        store.setDSQ(false, for: r.id)
+        let h = store.items.first!.history ?? []
+        XCTAssertEqual(h.count, 3)
+        XCTAssertTrue(h[0].what.contains("№ 007") && h[0].what.contains("№ 008"))
+        XCTAssertTrue(h[1].what.contains("DSQ: Пропуск ворот 3"))
+        XCTAssertTrue(h[2].what.hasPrefix("DSQ снята"))
+        XCTAssertFalse(h[0].by.isEmpty)
+        XCTAssertTrue(ResultsStore.csv(for: store.items).contains("Пропуск ворот 3"))
+    }
+}
+
+final class FinishEditTests: XCTestCase {
+    func testEditURLAndRequestParsing() {
+        let u = URL(string: "http://192.168.4.3:8080/session.json?k=abcd2345")!
+        XCTAssertEqual(FinishEdit.url(from: u)?.absoluteString, "http://192.168.4.3:8080/edit?k=abcd2345")
+        XCTAssertNil(FinishEdit.url(from: URL(string: "https://storage.yandexcloud.net/a/coach/x.json")!))
+        let body = "{\"action\":\"ok\",\"by\":\"x\"}"
+        let head = "POST /edit?k=abcd2345 HTTP/1.1\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
+        XCTAssertFalse(LiveServer.isComplete(Data(head.utf8)))
+        XCTAssertTrue(LiveServer.isComplete(Data((head + body).utf8)))
+        XCTAssertEqual(String(data: LiveServer.body(of: Data((head + body).utf8)), encoding: .utf8), body)
+    }
+
+    func testRemoteEditsAreMarkedWithWho() {
+        let store = ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"))
+        let r = store.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil)!
+        XCTAssertTrue(store.remoteSetBib(9, for: r.id, by: "Финиш · iPad"))
+        XCTAssertEqual(store.items.first?.athlete, 9)
+        XCTAssertEqual(store.items.first?.isManual, true)
+        XCTAssertEqual(store.items.first?.history?.last?.by, "Финиш · iPad")
+        XCTAssertTrue(store.remoteConfirmBib(for: r.id, by: "Финиш · iPad"))
+        store.remoteDNF(12, mode: "Лыжи", by: "Финиш · iPad")
+        XCTAssertEqual(store.items.first?.text, "DNF")
+        XCTAssertEqual(store.items.first?.athlete, 12)
+        XCTAssertEqual(store.items.first?.history?.first?.by, "Финиш · iPad")
+        XCTAssertFalse(store.remoteSetBib(1, for: UUID(), by: "x"))
+        // DSQ и DNF по финишу — с финиша, с причиной и меткой.
+        XCTAssertTrue(store.remoteDSQ(for: r.id, reason: "Пропуск ворот 3", by: "Финиш · iPad"))
+        let d = store.items.first { $0.id == r.id }!
+        XCTAssertEqual(d.text, "DSQ")
+        XCTAssertEqual(d.dsqReason, "Пропуск ворот 3")
+        XCTAssertEqual(d.history?.last?.by, "Финиш · iPad")
+        let r2 = store.consider("Fin: 00-00-40-00", athlete: 3, mode: "Лыжи", lastCommand: nil)!
+        XCTAssertTrue(store.remoteMarkDNF(for: r2.id, by: "Финиш · iPad"))
+        XCTAssertEqual(store.items.first { $0.id == r2.id }?.text, "DNF")
+    }
+}
+
+final class MultiDeviceFixTests: XCTestCase {
+    // Правка номера в соревновании: попытка переходит к новому спортсмену с его номером попытки.
+    func testBibChangeInCompetitionRenumbersRun() {
+        let store = ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"))
+        let cid = UUID()
+        store.competitionTag = { cid }
+        let a = store.consider("Fin: 00-00-31-48", athlete: 7, mode: "Лыжи", lastCommand: nil)!
+        _ = store.consider("Fin: 00-00-33-00", athlete: 9, mode: "Лыжи", lastCommand: nil, now: Date().addingTimeInterval(5))
+        XCTAssertEqual(store.items.first { $0.id == a.id }?.run, 1)
+        XCTAssertTrue(store.remoteSetBib(9, for: a.id, by: "Финиш · iPad"))
+        let moved = store.items.first { $0.id == a.id }!
+        XCTAssertEqual(moved.athlete, 9)
+        XCTAssertEqual(moved.competition, cid)
+        XCTAssertEqual(moved.run, 2)
+    }
+
+    // DNF с финиша в параллельном старте занимает дорожку спортсмена.
+    func testParallelDNFFillsLane() {
+        let d = UserDefaults(suiteName: UUID().uuidString)!
+        let lanes = ParallelHeat(defaults: d)
+        let bib = lanes.lanes.first!.bib
+        let r = RaceResult(date: Date(), athlete: bib, mode: "Параллельный старт", text: "DNF")
+        XCTAssertEqual(lanes.recordDNF(r, bib: bib), lanes.lanes.first!.id)
+        XCTAssertNil(lanes.recordDNF(r, bib: bib))       // второй раз — дорожка уже с результатом
+        XCTAssertNotEqual(lanes.laneFor(line: "Fin: 00-00-31-48"), lanes.lanes.first!.id)
+    }
+}
+
+/// Полоса «На трассе»: секунды идут только после настоящего старта.
+final class OnCourseStatusTests: XCTestCase {
+    func testWaitingAthleteShowsNoRunningTime() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        // «СТАРТ» нажат, датчик взведён, луч ещё не пересечён — «ждёт», сколько бы ни прошло.
+        XCTAssertEqual(OnCourseBar.status(crossedAt: nil, now: now), "ждёт")
+        // Датчик сообщил старт — секунды с этого момента.
+        XCTAssertEqual(OnCourseBar.status(crossedAt: now.addingTimeInterval(-12.6), now: now), "12 с")
+        XCTAssertEqual(OnCourseBar.status(crossedAt: now.addingTimeInterval(-75), now: now), "1:15")
+        // Часы датчика чуть впереди телефона — время не отрицательное.
+        XCTAssertEqual(OnCourseBar.status(crossedAt: now.addingTimeInterval(1), now: now), "0 с")
+    }
+}
+
+/// Мост досылает старт и финиш одной пачкой после пропадания Wi-Fi телефона (05.12.2026, номера 7 и 9).
+final class LateBurstTests: XCTestCase {
+    private let f: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yy/MM/dd  HH-mm-ss"; return f }()
+
+    func testBurstFinishGetsStartPlusRunTime() {
+        let clock = SensorStartClock()
+        let s = RaceSession(defaults: UserDefaults(suiteName: "late-\(UUID().uuidString)")!)
+        let t0 = Date(timeIntervalSince1970: 1_796_418_000)
+        // Обычный старт номера 8: строка дошла за 0,5 с, часы датчика на 0,5 с впереди.
+        s.started(8, at: t0)
+        let c8 = clock.crossing(line: "Start 8: " + f.string(from: t0.addingTimeInterval(6)), receivedAt: t0.addingTimeInterval(5.5))
+        s.sensorStarted(at: c8)
+        s.finished(8)
+        // Через 3 минуты: «СТАРТ» номеру 9, Wi-Fi пропал, через 19 с пришли старт и финиш одной пачкой.
+        let press = t0.addingTimeInterval(180)
+        s.started(9, at: press)
+        let truthStart = press.addingTimeInterval(3)
+        let burst = press.addingTimeInterval(19.5)
+        let c9 = clock.crossing(line: "Start 9: " + f.string(from: truthStart.addingTimeInterval(0.5)), receivedAt: burst)
+        XCTAssertEqual(c9.timeIntervalSince(truthStart), 0, accuracy: 1.2)
+        XCTAssertGreaterThan(burst.timeIntervalSince(c9), SensorStartClock.lateAfter)
+        s.sensorStarted(at: c9)
+        s.noteLateLine(at: burst)
+        // Финиш 7,38: по моменту прихода старт не находится.
+        let arrived = burst.addingTimeInterval(0.002)
+        XCTAssertFalse(s.finisherMatch(runTime: 7.38, at: arrived).byTime)
+        XCTAssertTrue(s.inLateBurst(arrived))
+        let late = s.lateFinisher(runTime: 7.38, at: arrived)
+        XCTAssertEqual(late?.bib, 9)
+        XCTAssertEqual(late?.ambiguous, false)
+        XCTAssertEqual(late?.exact, true)
+        XCTAssertEqual(late!.finishedAt.timeIntervalSince(c9), 7.38, accuracy: 0.001)
+        // Пачка кончилась — следующие строки обычные.
+        XCTAssertFalse(s.inLateBurst(burst.addingTimeInterval(5)))
+    }
+
+    func testOffsetRememberedAfterQuietMinutes() {
+        let clock = SensorStartClock()
+        let t0 = Date(timeIntervalSince1970: 1_796_418_000)
+        _ = clock.crossing(line: "Start 1: " + f.string(from: t0.addingTimeInterval(1)), receivedAt: t0.addingTimeInterval(0.5))
+        // 6 минут тишины, затем строка старта опоздала на 15 с — распознаётся по запомненному сдвигу.
+        let truth = t0.addingTimeInterval(360)
+        let got = clock.crossing(line: "Start 2: " + f.string(from: truth.addingTimeInterval(1)), receivedAt: truth.addingTimeInterval(15))
+        XCTAssertEqual(got.timeIntervalSince(truth), 0.5, accuracy: 1.2)
+        // Через час без стартов сдвиг уже не верен — строка принимается как пришла.
+        let much = truth.addingTimeInterval(3600)
+        XCTAssertEqual(clock.crossing(line: "Start 3: " + f.string(from: much), receivedAt: much.addingTimeInterval(15)),
+                       much.addingTimeInterval(15))
+    }
+
+    /// Приложение только что открыто: сдвиг часов датчика неизвестен, старт не распознан как опоздавший.
+    /// Но старт пришёл за 4 мс до финиша 7,40 — такой финиш живым быть не может (05.12.2026, номер 7).
+    func testFirstBurstAfterLaunch() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "late3-\(UUID().uuidString)")!)
+        let t0 = Date(timeIntervalSince1970: 1_796_419_826)
+        s.started(7, at: t0)
+        let burst = t0.addingTimeInterval(16.6)
+        s.sensorStarted(at: burst)          // как пришла: опоздание не распознано
+        s.noteStartLine(at: burst)
+        let arrived = burst.addingTimeInterval(0.004)
+        XCTAssertFalse(s.finisherMatch(runTime: 7.40, at: arrived).byTime)
+        let late = s.lateFinisher(runTime: 7.40, at: arrived)
+        XCTAssertEqual(late?.bib, 7)
+        XCTAssertEqual(late?.ambiguous, false)
+        XCTAssertEqual(late?.exact, false)
+        // Обычный живой финиш через время заезда после старта — не пачка.
+        XCTAssertNil(s.lateFinisher(runTime: 7.40, at: burst.addingTimeInterval(7.6)))
+    }
+
+    func testTwoOnCourseInBurstIsMarkedAmbiguous() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "late2-\(UUID().uuidString)")!)
+        let t0 = Date(timeIntervalSince1970: 1_796_418_000)
+        s.started(1, at: t0); s.sensorStarted(at: t0.addingTimeInterval(1))
+        s.started(2, at: t0.addingTimeInterval(4)); s.sensorStarted(at: t0.addingTimeInterval(5))
+        s.noteLateLine(at: t0.addingTimeInterval(30))
+        let late = s.lateFinisher(runTime: 10, at: t0.addingTimeInterval(30))
+        XCTAssertEqual(late?.bib, 1)
+        XCTAssertEqual(late?.ambiguous, true)
+        // Финиш, который ещё не мог наступить ни у кого, — не запоздавший.
+        XCTAssertNil(s.lateFinisher(runTime: 40, at: t0.addingTimeInterval(30)))
+    }
+}
+
+/// Наблюдатель берёт список спортсменов у ведущего телефона (05.12.2026).
+final class LeaderRosterTests: XCTestCase {
+    private func store() -> RosterStore {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return RosterStore(defaults: UserDefaults(suiteName: "leader-\(UUID().uuidString)")!,
+                           fileURL: dir.appendingPathComponent("rosters.json"))
+    }
+    private func a(_ bib: Int, _ last: String) -> Athlete {
+        Athlete(bib: bib, lastName: last, firstName: "И", birthYear: 2014, gender: .male)
+    }
+
+    func testObserverTakesLeaderList() {
+        let s = store()
+        s.master.athletes = [a(1, "Свой"), a(2, "Свой")]
+        let leader = [a(3, "Павловская"), a(1, "Прозорова"), a(2, "Зюзин")]
+        XCTAssertTrue(s.adoptLeader(leader, today: [1, 3]))
+        XCTAssertEqual(s.master.athletes.map(\.bib), [1, 2, 3])
+        XCTAssertEqual(s.name(1), "Прозорова И")
+        XCTAssertEqual(s.temporary.athletes.map(\.bib), [1, 3])
+        XCTAssertEqual(s.source, .temporary)
+        // Свой список сохранён один раз.
+        XCTAssertEqual(s.saved.filter { $0.title == RosterStore.ownListTitle }.first?.athletes.map(\.lastName), ["Свой", "Свой"])
+        // Тот же список ещё раз — ничего не меняется, копии не копятся.
+        XCTAssertFalse(s.adoptLeader(leader, today: [1, 3]))
+        XCTAssertTrue(s.adoptLeader(leader + [a(4, "Новый")], today: [1, 3, 4]))
+        XCTAssertEqual(s.saved.filter { $0.title == RosterStore.ownListTitle }.count, 1)
+        XCTAssertEqual(s.saved.first { $0.title == RosterStore.ownListTitle }?.athletes.map(\.lastName), ["Свой", "Свой"])
+        XCTAssertFalse(s.adoptLeader([], today: []))
+    }
+
+    func testLeaderListIncludesActiveExtras() {
+        let s = store()
+        s.master.athletes = [a(1, "А")]
+        s.temporary.athletes = [a(1, "А"), a(7, "Новенький")]
+        XCTAssertEqual(s.leaderList.map(\.bib), [1, 7])
+    }
+
+    /// Прежняя версия приложения шлёт сессию без списка — читается, список пустой.
+    func testPayloadWithoutRosterStillDecodes() {
+        let p = CoachSessionPayload(title: "Т", coach: "", updated: Date(), results: [], onCourse: [],
+                                    conditions: TrainingConditions(), competition: nil)
+        var obj = try! JSONSerialization.jsonObject(with: CoachSessionPayload.encode(p)) as! [String: Any]
+        obj["roster"] = nil; obj["today"] = nil
+        let back = CoachSessionPayload.decode(try! JSONSerialization.data(withJSONObject: obj))
+        XCTAssertNotNil(back)
+        XCTAssertNil(back?.roster)
+        var q = p
+        q.roster = [a(5, "Б")]; q.today = [5]
+        XCTAssertEqual(CoachSessionPayload.decode(CoachSessionPayload.encode(q))?.roster?.first?.bib, 5)
+    }
+}
+
+/// Табло системы: настройка, перенос прежней галочки, запоминание адресов датчиков (06.12.2026).
+final class ScoreboardTests: XCTestCase {
+    private func defaults() -> UserDefaults { UserDefaults(suiteName: "board-\(UUID().uuidString)")! }
+
+    func testStoredPlaceAndLegacyToggle() {
+        let d = defaults()
+        XCTAssertEqual(ScoreboardPlace.stored(d), ScoreboardPlace.none)
+        d.set(true, forKey: SettingKey.board)
+        XCTAssertEqual(ScoreboardPlace.stored(d), .finish)
+        d.set(ScoreboardPlace.start.rawValue, forKey: ScoreboardPlace.storageKey)
+        XCTAssertEqual(ScoreboardPlace.stored(d), .start)
+        XCTAssertEqual(ScoreboardPlace.finish.command, "#b1")
+        XCTAssertEqual(ScoreboardPlace.none.command, "#b0")
+    }
+
+    func testMatchesSensorBoard() {
+        XCTAssertEqual(ScoreboardPlace.matches(.finish, sensorBoard: 1), true)
+        XCTAssertEqual(ScoreboardPlace.matches(.none, sensorBoard: 1), false)
+        XCTAssertNil(ScoreboardPlace.matches(.finish, sensorBoard: nil))
+    }
+
+    func testLearnSensorAddresses() {
+        let start = SensorConfig.parse("z: !=0115_i=1-2_ver=3.3_b=1")!
+        let finish = SensorConfig.parse("z: !=0115_i=2-2_ver=3.3_b=1")!
+        XCTAssertEqual(SensorAddresses.learn(target: "00:21:13:01:84:65", config: start).start, "00:21:13:01:84:65")
+        XCTAssertEqual(SensorAddresses.learn(target: "00:21:13:01:6d:a4", config: finish).finish, "00:21:13:01:6D:A4")
+        // По имени HC-06 адрес не запоминается — их может быть несколько.
+        XCTAssertNil(SensorAddresses.learn(target: "HC-06", config: start).start)
+        let d = defaults()
+        SensorAddresses.remember(target: "00:21:13:01:84:65", config: start, in: d)
+        SensorAddresses.remember(target: "00:21:13:01:6D:A4", config: finish, in: d)
+        XCTAssertEqual(d.string(forKey: SensorAddresses.finishKey), "00:21:13:01:6D:A4")
+        // Датчики поменяли местами: бывший финиш стал стартом — запись о финише с этим адресом стирается.
+        SensorAddresses.remember(target: "00:21:13:01:6D:A4", config: start, in: d)
+        XCTAssertEqual(d.string(forKey: SensorAddresses.startKey), "00:21:13:01:6D:A4")
+        XCTAssertNil(d.string(forKey: SensorAddresses.finishKey))
+    }
+
+    // MARK: - 07.12.2026: пробный заезд, роли датчиков, заряд, цель, FIS XML, страница родителей, оформление
+
+    func testSnowAppearanceIsLight() {
+        XCTAssertEqual(Appearance.snow.colorScheme, .light)
+        XCTAssertEqual(Appearance.allCases.count, 4)
+    }
+
+    func testBatteryForecast() throws {
+        var f = BatteryForecast()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        // 10 % за 30 минут → 20 %/ч; с 70 % до 5 % — 3,25 ч.
+        for i in 0...6 { f.record("bridge", percent: 80 - Double(i) * 10.0 / 6.0, charging: false, at: t0.addingTimeInterval(Double(i) * 300)) }
+        let h = try XCTUnwrap(f.hoursLeft("bridge"))
+        XCTAssertEqual(h, 3.25, accuracy: 0.05)
+        XCTAssertNotNil(f.text("bridge", now: t0))
+        // Мало времени — прогноза нет; на зарядке — тоже.
+        var g = BatteryForecast()
+        g.record("phone", percent: 90, charging: false, at: t0)
+        g.record("phone", percent: 85, charging: false, at: t0.addingTimeInterval(120))
+        XCTAssertNil(g.hoursLeft("phone"))
+        f.record("bridge", percent: 60, charging: true, at: t0.addingTimeInterval(4000))
+        XCTAssertNil(f.hoursLeft("bridge"))
+    }
+
+    func testSensorNamesAndRoles() {
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        d.set("00:21:13:01:84:65", forKey: SensorAddresses.startKey)
+        d.set("00:21:13:01:6D:A4", forKey: SensorAddresses.finishKey)
+        XCTAssertEqual(SensorAddresses.name("00:21:13:01:84:65", in: d), "Старт · 84:65")
+        XCTAssertEqual(SensorAddresses.name("00:21:13:01:6d:a4", in: d), "Финиш · 6D:A4")
+        XCTAssertEqual(SensorAddresses.name("00:21:13:01:11:22", in: d), "11:22")
+        var c = SensorConfig(); c.number = 2; c.total = 2
+        XCTAssertNotNil(SensorAddresses.roleProblem(config: c))   // мост на «финишном» — старт не засечётся
+        c.number = 1
+        XCTAssertNil(SensorAddresses.roleProblem(config: c))
+        XCTAssertNil(SensorAddresses.roleProblem(config: nil))
+    }
+
+    func testTrialRunKeepsLinesOutOfProtocol() {
+        let t = TrialRun()
+        XCTAssertFalse(t.consume("Start 1: 26/12/07 10-00-00"))   // не активен — строки идут в протокол
+        t.armForTest()
+        XCTAssertTrue(t.consume("Start 1: 26/12/07 10-00-00"))
+        XCTAssertTrue(t.consume("Fin: 00-00-12-34"))
+        XCTAssertEqual(t.phase, .done(12.34))
+        XCTAssertTrue(t.covers(text: "Fin: 00-00-12-34", at: Date()))
+        XCTAssertFalse(t.covers(text: "Fin: 00-00-15-00", at: Date()))
+        // Пульт сообщил тот же финиш своим событием «F 0 …» — тоже пробный заезд, не результат (07.12.2026).
+        XCTAssertTrue(t.coversPult(bib: 0, result: "0:12.34"))
+        XCTAssertFalse(t.coversPult(bib: 0, result: "0:15.00"))
+        XCTAssertFalse(t.coversPult(bib: 7, result: "0:12.34"))   // у пульта был спортсмен — настоящий финиш
+        let early = TrialRun()
+        early.armForTest()
+        XCTAssertTrue(early.coversPult(bib: 0, result: "0:12.34"))   // событие пульта пришло раньше строки датчика
+        XCTAssertFalse(TrialRun().coversPult(bib: 0, result: "0:12.34"))   // пробного заезда не было
+        XCTAssertFalse(TrialRun.verdict(0.25).ok)   // финиш сработал сам (06.12.2026)
+        XCTAssertTrue(TrialRun.verdict(12.34).ok)
+    }
+
+    func testRunComparisonAndGoal() {
+        let t0 = Date(timeIntervalSince1970: 2_000_000)
+        let today1 = RaceResult(date: t0, athlete: 7, mode: "Лыжи", text: "1:00.98")
+        let demo = RaceResult(date: t0.addingTimeInterval(10), athlete: 7, mode: "Лыжи", text: "50.00", demo: true)
+        let now = RaceResult(date: t0.addingTimeInterval(100), athlete: 7, mode: "Лыжи", text: "1:01.28")
+        let notes = RunComparison.notes(for: now, all: [today1, demo, now], goal: 61.5)
+        XCTAssertEqual(notes.count, 2)
+        XCTAssertFalse(notes[0].good)                       // +0.30 к лучшей сегодня (демо не в счёт)
+        XCTAssertTrue(notes[0].text.contains("0.30"))
+        XCTAssertTrue(notes[1].good)                        // цель 1:01.50 выполнена
+        let better = RaceResult(date: t0.addingTimeInterval(200), athlete: 7, mode: "Лыжи", text: "1:00.50")
+        XCTAssertTrue(RunComparison.notes(for: better, all: [today1, now, better], goal: nil)[0].good)
+        // Вчерашнее время на другой трассе не сравнивается.
+        let yesterday = RaceResult(date: t0.addingTimeInterval(-86_400), athlete: 7, mode: "Лыжи", text: "55.00")
+        XCTAssertNil(RunComparison.bestToday(before: today1, in: [yesterday, today1]))
+        XCTAssertFalse(RunComparison.sameTraining(yesterday, today1))
+        // Цель — на день.
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        AthleteGoals.set(7, 61.5, on: t0, d)
+        XCTAssertEqual(AthleteGoals.goal(7, on: t0, d), 61.5)
+        XCTAssertNil(AthleteGoals.goal(7, on: t0.addingTimeInterval(86_400), d))
+        XCTAssertEqual(GoalEditor.parse("1:01.50") ?? 0, 61.5, accuracy: 0.001)
+        XCTAssertEqual(GoalEditor.parse("61,5") ?? 0, 61.5, accuracy: 0.001)
+        XCTAssertNil(GoalEditor.parse("abc"))
+    }
+
+    func testFISXMLExport() {
+        let t0 = Date(timeIntervalSince1970: 1_796_600_000)
+        let a = Athlete(bib: 5, lastName: "Орлов", firstName: "Иван", birthYear: 2015, gender: .male)
+        let items = [RaceResult(date: t0, athlete: 5, mode: "Лыжи", text: "55.87", info: a),
+                     RaceResult(date: t0.addingTimeInterval(60), athlete: 5, mode: "Лыжи", text: "54.11", info: a),
+                     RaceResult(date: t0.addingTimeInterval(120), athlete: 6, mode: "Лыжи", text: "DNF")]
+        let xml = FISXMLExport.make(TrainingStats(items), header: .init(date: t0), bySum: true)
+        XCTAssertTrue(xml.contains("<Fisresults>"))
+        XCTAssertTrue(xml.contains("<Lastname>ОРЛОВ</Lastname>"))
+        XCTAssertTrue(xml.contains("<Totaltime>1:49.98</Totaltime>"))
+        XCTAssertTrue(xml.contains("<AL_notranked Status=\"DNF\">"))
+        XCTAssertTrue(xml.contains("<Season>2027</Season>"))   // декабрь 2026 — сезон 2027
+        XCTAssertEqual(FISXMLExport.e("A&B<"), "A&amp;B&lt;")
+    }
+
+    func testLiveAthletesForParents() {
+        let cal = Calendar.current
+        let today = cal.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        let past = cal.date(byAdding: .day, value: -7, to: today)!
+        let p3 = Athlete(bib: 3, lastName: "Петров", firstName: "Пётр", birthYear: 2014, gender: .male)
+        let p4 = Athlete(bib: 4, lastName: "Орлов", firstName: "Иван", birthYear: 2014, gender: .male)
+        let p9 = Athlete(bib: 9, lastName: "Старший", firstName: "Олег", birthYear: 2011, gender: .male)
+        let items = [RaceResult(date: past, athlete: 3, mode: "Лыжи", text: "40.00", info: p3),
+                     RaceResult(date: past, athlete: 4, mode: "Лыжи", text: "38.00", info: p4),
+                     RaceResult(date: past, athlete: 9, mode: "Лыжи", text: "35.00", info: p9),
+                     RaceResult(date: today, athlete: 3, mode: "Лыжи", text: "38.50", info: p3),
+                     RaceResult(date: today.addingTimeInterval(60), athlete: 3, mode: "Лыжи", text: "38.00", info: p3),
+                     RaceResult(date: today.addingTimeInterval(120), athlete: 4, mode: "Лыжи", text: "38.00", info: p4),
+                     RaceResult(date: today.addingTimeInterval(180), athlete: 9, mode: "Лыжи", text: "34.00", info: p9)]
+        let current = Array(items.suffix(4))
+        // Тренер ориентир не выбирал — ровесник (2014), а не самый быстрый (2011).
+        let list = LiveAthlete.build(current: current, all: items, onCourse: [], name: { _ in nil }, benchmarks: [:])
+        let me = try! XCTUnwrap(list.first { $0.bib == "003" })
+        XCTAssertEqual(me.finishes, 2)
+        XCTAssertEqual(me.best, "38.00")
+        XCTAssertEqual(me.ref, "004")
+        XCTAssertEqual(me.year, 2014)
+        XCTAssertEqual(me.season, [5.3, 0.0])             // 40.00 к 38.00 — +5,3 %; сегодня наравне
+        XCTAssertEqual(me.dayTimes, [40.0, 38.0])
+        // Тренер выбрал ориентиром старшего — отставание считается от него.
+        let vsOlder = LiveAthlete.build(current: current, all: items, onCourse: [], name: { _ in nil }, benchmarks: [3: 9])
+        XCTAssertEqual(vsOlder.first { $0.bib == "003" }?.season, [14.3, 11.8])
+        XCTAssertTrue(LivePage.html.contains("sbl.mine"))
+        XCTAssertTrue(LivePage.html.contains("sbl.ref."))
+        XCTAssertFalse(LivePage.html.contains("__OK__"))
+    }
+
+    func testAthleteBenchmarkStorageAndGaps() {
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        AthleteBenchmark.set(5, 7, d)
+        AthleteBenchmark.set(6, 6, d)                      // сам с собой — не ориентир
+        XCTAssertEqual(AthleteBenchmark.ref(5, d), 7)
+        XCTAssertNil(AthleteBenchmark.ref(6, d))
+        let g = AthleteBenchmark.gaps(mine: ["2026-12-01": 50, "2026-12-03": 48], ref: ["2026-12-01": 49, "2026-12-02": 47])
+        XCTAssertEqual(g.count, 1)                          // общий только один день
+        XCTAssertEqual(g[0].gap, (50.0 / 49.0 - 1) * 100, accuracy: 0.001)
+    }
+
+    func testHelpHintsPointToRealSteps() {
+        for title in ["Стартовая калитка", "Штатное табло системы", "Главное", "Установите пароль",
+                      "Ведущий телефон", "Оператор и наблюдатели"] {
+            XCTAssertNotNil(Guides.step(title), title)
+        }
+    }
+
+    func testSettingsByMomentCoverEveryTopic() {
+        let all = SettingsTopic.before + SettingsTopic.during + SettingsTopic.after
+        XCTAssertEqual(Set(all), Set(SettingsTopic.allCases))
+        XCTAssertEqual(all.count, SettingsTopic.allCases.count)
+    }
+    // 07.12.2026: четыре вкладки — сезон по общим дням, переход на «Тренировку».
+    func testSeasonSeriesUsesOnlyCommonDays() {
+        let cal = Calendar.current
+        let d1 = cal.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        let d0 = cal.date(byAdding: .day, value: -3, to: d1)!
+        let items = [RaceResult(date: d0, athlete: 3, mode: "Лыжи", text: "40.00"),
+                     RaceResult(date: d0, athlete: 4, mode: "Лыжи", text: "38.00"),
+                     RaceResult(date: d1, athlete: 3, mode: "Лыжи", text: "39.00"),
+                     RaceResult(date: d1.addingTimeInterval(60), athlete: 3, mode: "Лыжи", text: "38.00"),
+                     RaceResult(date: d1, athlete: 4, mode: "Сноуборд", text: "30.00")]   // другой режим — не общий день
+        let s = SeasonSeries.compute(bib: 3, all: items, years: [3: 2014, 4: 2014], benchmark: nil)
+        XCTAssertEqual(s.ref, 4)
+        XCTAssertEqual(s.gaps.count, 1)
+        XCTAssertEqual(s.gaps[0].gap, (40.0 / 38.0 - 1) * 100, accuracy: 0.001)
+        XCTAssertEqual(SeasonSeries.dayLabel("2026-11-12|Лыжи"), "12.11")
+        XCTAssertEqual(SeasonSeries.perDay(items)[3]?.count, 2)
+    }
+
+    @MainActor func testGoTrainingClosesSheetAndOpensFirstTab() {
+        let hub = HubController()
+        hub.tab = 3; hub.todayOpen = true
+        hub.goTraining()
+        XCTAssertEqual(hub.tab, 0)
+        XCTAssertFalse(hub.todayOpen)
+        XCTAssertNotNil(Guides.step("Главный экран"))
+    }
+    // 07.12.2026, проверка аудита: пароль моста, журнал параллели, калитка пульта.
+    func testBridgePasswordRulesMatchFirmware() {
+        XCTAssertFalse(BLEManager.canSetBridgePassword(""))          // снять — только по USB
+        XCTAssertFalse(BLEManager.canSetBridgePassword("  12345 "))  // короче 6 — мост откажет
+        XCTAssertTrue(BLEManager.canSetBridgePassword("123456"))
+        XCTAssertEqual(BLEManager.bridgePasswordMinLength, 6)
+    }
+
+    func testJournalLaneInParallel() {
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let h = ParallelHeat(defaults: d)
+        _ = h.setBib(12, lane: 1); _ = h.setBib(15, lane: 2)
+        // Номер датчика есть и совпал с дорожкой — дорожка 2 (датчик № 3).
+        XCTAssertEqual(ParallelHeat.journalLane("Fin3: 00-00-31-48", fresh: true, variant: .parallel, heat: h), 2)
+        // Без номера датчика «первую свободную» по журналу не угадываем.
+        XCTAssertNil(ParallelHeat.journalLane("Fin:  00-00-31-48", fresh: true, variant: .parallel, heat: h))
+        // Старая запись и другой режим — без дорожки.
+        XCTAssertNil(ParallelHeat.journalLane("Fin3: 00-00-31-48", fresh: false, variant: .parallel, heat: h))
+        XCTAssertNil(ParallelHeat.journalLane("Fin3: 00-00-31-48", fresh: true, variant: .ski, heat: h))
+        // У дорожки уже есть результат в этом заезде — не перезаписываем.
+        h.record(RaceResult(date: Date(), athlete: 15, mode: "x", text: "Fin3: 00-00-30-00"), lane: 2)
+        XCTAssertNil(ParallelHeat.journalLane("Fin3: 00-00-31-48", fresh: true, variant: .parallel, heat: h))
+    }
+
+    func testPultGateCommandIsWithoutFixation() {
+        XCTAssertEqual(Cmd.sensor(3), "#o3")
+        XCTAssertEqual(ExternalSensor.options.first { $0.code == 3 }?.title, "Калитка без фиксации")
+        XCTAssertTrue(Guides.step("Калитка из меню пульта")?.step.text.contains("без фиксации (#o3)") ?? false)
+    }
+    func testRedChecksThatLoseTimeBlockStart() {
+        let checks = [ReadinessCheck(id: "sensor-roles", icon: "x", title: "Роли датчиков", detail: "", state: .bad),
+                      ReadinessCheck(id: "phone-bat", icon: "x", title: "Заряд телефона", detail: "", state: .bad),
+                      ReadinessCheck(id: "scoreboard", icon: "x", title: "Табло", detail: "", state: .warn),
+                      ReadinessCheck(id: "radio", icon: "x", title: "Радио", detail: "", state: .bad)]
+        // Заряд телефона — только предупреждение; жёлтое табло — не запрет.
+        XCTAssertEqual(Readiness.startBlockers(checks).map(\.id), ["sensor-roles", "radio"])
+        XCTAssertTrue(Readiness.startBlockers([]).isEmpty)
+    }
+
+    /// Проверка режима датчика сверяет его с режимом тренировки, а не всегда с Classic (07.12.2026).
+    func testSensorModeCheckFollowsVariant() {
+        var c = SensorConfig(); c.number = 1; c.total = 2; c.mode = TimerMode.classic.rawValue
+        // Последовательный старт, датчик в Classic: предупреждение и кнопка включить именно этот режим.
+        let turn = Readiness.sensorModeCheck(c, variant: .turn, courseEmpty: true) {}
+        XCTAssertEqual(turn.state, .warn)
+        XCTAssertEqual(turn.actionTitle, "Включить «Последовательный старт»")
+        XCTAssertNotNil(turn.action)
+        // На трассе есть люди — режим не переключаем (сброс отсчёта), кнопки нет.
+        let busy = Readiness.sensorModeCheck(c, variant: .turn, courseEmpty: false) {}
+        XCTAssertEqual(busy.state, .warn)
+        XCTAssertNil(busy.actionTitle)
+        XCTAssertNil(busy.action)
+        // Пульт ведёт старты (или «Я смотрю», наблюдатель) — отсюда не переключить, кнопки нет, причина в тексте.
+        let held = Readiness.sensorModeCheck(c, variant: .turn, courseEmpty: true, blockedBy: "пульт ведёт старты") {}
+        XCTAssertEqual(held.state, .warn)
+        XCTAssertNil(held.action)
+        XCTAssertTrue(held.detail.hasSuffix("пульт ведёт старты"))
+        // Лыжи и «По времени» — тот же Classic: всё в порядке.
+        XCTAssertEqual(Readiness.sensorModeCheck(c, variant: .ski, courseEmpty: true) {}.state, .ok)
+        XCTAssertEqual(Readiness.sensorModeCheck(c, variant: .timeTrial, courseEmpty: true) {}.state, .ok)
+        c.mode = TimerMode.turn.rawValue
+        let ski = Readiness.sensorModeCheck(c, variant: .ski, courseEmpty: true) {}
+        XCTAssertEqual(ski.actionTitle, "Включить «Лыжи / сноуборд»")
+        XCTAssertEqual(Readiness.sensorModeCheck(c, variant: .turn, courseEmpty: true) {}.state, .ok)
+        // Лыжи: Classic, но подрежим «Авто» — предупреждение и та же кнопка (она шлёт и #ah).
+        c.mode = TimerMode.classic.rawValue; c.isAuto = true
+        XCTAssertEqual(Readiness.sensorModeCheck(c, variant: .ski, courseEmpty: true) {}.state, .warn)
+        XCTAssertEqual(Readiness.sensorModeCheck(c, variant: .timeTrial, courseEmpty: true) {}.state, .ok)
+    }
+
+    /// Конец тренировки и смена режима шлют датчику сброс, только если на трассе кто-то был и стартом
+    /// управляет этот телефон (07.12.2026).
+    func testResetAfterClearingCourseRules() {
+        XCTAssertTrue(BLEManager.shouldResetAfterClearing(hadRiders: true, canSend: true, watching: false, pultBusy: false))
+        XCTAssertFalse(BLEManager.shouldResetAfterClearing(hadRiders: false, canSend: true, watching: false, pultBusy: false))
+        XCTAssertFalse(BLEManager.shouldResetAfterClearing(hadRiders: true, canSend: false, watching: false, pultBusy: false))
+        XCTAssertFalse(BLEManager.shouldResetAfterClearing(hadRiders: true, canSend: true, watching: true, pultBusy: false))
+        XCTAssertFalse(BLEManager.shouldResetAfterClearing(hadRiders: true, canSend: true, watching: false, pultBusy: true))
+    }
+
+    /// Пока пульт ведёт старты, телефон не взводит и не сбрасывает датчик; в демо пульта нет (07.12.2026).
+    func testPultHoldsSensor() {
+        XCTAssertTrue(BLEManager.pultHoldsSensor(pultBusy: true, demo: false))
+        XCTAssertFalse(BLEManager.pultHoldsSensor(pultBusy: false, demo: false))
+        XCTAssertFalse(BLEManager.pultHoldsSensor(pultBusy: true, demo: true))
+    }
+
+    /// Лыжам всегда уходит ручной подрежим, даже если в «По времени» выбран «Авто» (07.12.2026).
+    func testSkiSetupForcesHandSubmode() {
+        let d = UserDefaults.standard
+        let saved = d.object(forKey: SettingKey.auto)
+        defer { if let saved { d.set(saved, forKey: SettingKey.auto) } else { d.removeObject(forKey: SettingKey.auto) } }
+        d.set(true, forKey: SettingKey.auto)
+        XCTAssertEqual(ModeSetup.commands(for: .ski), [Cmd.mode(.classic), "#ah"])
+        XCTAssertTrue(ModeSetup.commands(for: .timeTrial).contains("#aa"))
+    }
+
+    /// «Num 5 St: … Fin: …»: время — после «Fin:»; сама строка не новый финиш (датчик может повторить ею
+    /// последний результат в ответ на ?z) — только сверка номера с уже записанным (аудит 07.12.2026).
+    func testNumLineUsesFinishTime() throws {
+        for line in ["Num 5 St: 12:30:15.20 Fin: 00:00:31.48", "Num 5 St: 12-30-15-20 Fin: 00-00-31-48"] {
+            guard case .finish(let secs) = SensorReply.parse(line) else { return XCTFail(line) }
+            XCTAssertEqual(secs, 31.48, accuracy: 0.001)
+            XCTAssertFalse(ResultDetector.looksLikeTime(line))
+        }
+        XCTAssertEqual(try XCTUnwrap(TimeParser.seconds(from: "Num 5 St: 12:30:15.20 Fin: 00:00:31.48")), 31.48, accuracy: 0.001)
+        XCTAssertFalse(ResultDetector.looksLikeTime("Num 5 St: 12:30:15.20"))
+        XCTAssertEqual(SensorReply.numLineBib("Num 5 St: 12:30:15.20 Fin: 00:00:31.48"), 5)
+        XCTAssertNil(SensorReply.numLineBib("Fin: 00-00-31-48"))
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("num-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url)
+        // Строка «Num» сразу после служебной команды (?z) — не второй финиш.
+        XCTAssertNil(store.consider("Num 6 St: 12-31-15-20 Fin: 00-00-40-12", athlete: 6, mode: "Classic",
+                                    lastCommand: ("?z", Date())))
+        XCTAssertTrue(store.items.isEmpty)
+        let fin = try XCTUnwrap(store.consider("Fin: 00-00-40-12", athlete: 6, mode: "Classic", lastCommand: nil))
+        // Номер совпал — пометки нет, новой записи нет.
+        XCTAssertTrue(store.checkNumLine("Num 6 St: 12-31-15-20 Fin: 00-00-40-12"))
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertNil(store.items.first { $0.id == fin.id }?.bibCheck)
+        // Не совпал — «Проверить номер», номер не меняется, новой записи нет.
+        XCTAssertTrue(store.checkNumLine("Num 7 St: 12-31-15-20 Fin: 00-00-40-12"))
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertEqual(store.items[0].athlete, 6)
+        XCTAssertEqual(store.items[0].bibCheck, "по строке датчика — № 007")
+        // Времени нет в протоколе — строка просто не учитывается.
+        XCTAssertTrue(store.checkNumLine("Num 8 St: 12-35-15-20 Fin: 00-00-55-00"))
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertFalse(store.checkNumLine("Fin: 00-00-55-00"))
+    }
+
+    /// Пульт заново нашёл мост: 5 с он считается занятым, пока не придёт его очередь (аудит 07.12.2026).
+    func testPultResyncHoldsStart() {
+        var st = PultState()
+        _ = st.apply(.queued(bib: 4, seconds: 10))
+        _ = st.apply(.resync)
+        XCTAssertTrue(st.queue.isEmpty)
+        let at = try? XCTUnwrap(st.resyncAt)
+        XCTAssertNotNil(at)
+        XCTAssertLessThan(Date().timeIntervalSince(at ?? .distantPast), BLEManager.pultResyncHold)
+    }
+}
