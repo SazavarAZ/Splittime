@@ -127,6 +127,8 @@ struct SettingsView: View {
     @AppStorage(SettingKey.finishSound) private var finishSound = true
     @AppStorage(SettingKey.finishVibration) private var finishVibration = true
     @State private var passwordDraft = ""
+    @State private var ownerDraft = ""
+    @State private var rememberOwner = false
     @AppStorage(SettingKey.raceVariant) private var variantRaw = RaceVariant.ski.rawValue
     @AppStorage(SettingKey.gloves) private var gloves = false
     @AppStorage(SettingKey.volumeKeys) private var volumeKeys = false
@@ -635,15 +637,31 @@ struct SettingsView: View {
             }
             .disabled(passwordDraft == ble.bridgePassword)
             if ble.isBridge, case .ready = ble.status, !passwordDraft.isEmpty {
+                SecureField("Системный пароль владельца", text: $ownerDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onAppear {
+                        let saved = BLEManager.savedOwnerPassword()
+                        if ownerDraft.isEmpty { ownerDraft = saved }
+                        rememberOwner = !saved.isEmpty
+                    }
+                Toggle("Запомнить системный пароль на этом телефоне", isOn: $rememberOwner)
                 Button("Установить этот пароль на мосту") {
-                    ble.setBridgePassword(passwordDraft)
+                    BLEManager.saveOwnerPassword(rememberOwner ? ownerDraft.trimmingCharacters(in: .whitespaces) : nil)
+                    ble.setBridgePassword(passwordDraft, ownerPassword: ownerDraft)
                 }
-                .disabled(ble.bridgeAuthFailed || !BLEManager.canSetBridgePassword(passwordDraft))
+                .disabled(ble.bridgeAuthFailed || !BLEManager.canSetBridgePassword(passwordDraft) || ble.passwordChange == .sending)
+                switch ble.passwordChange {
+                case .sending?: Text("Мост меняет пароль…").font(.footnote).foregroundStyle(.secondary)
+                case .done?: Text("Пароль на мосту изменён и запомнен в приложении.").font(.footnote).foregroundStyle(Theme.best)
+                case .refused(let why)?: Text("Мост отказал: \(why)").font(.footnote).foregroundStyle(Theme.wait)
+                case nil: EmptyView()
+                }
             }
         } header: {
             HStack { Text("Пароль моста ESP32"); Spacer(); HelpHint(step: "Установите пароль") }
         } footer: {
-            Text("Без пароля к мосту может подключиться любой телефон рядом и, например, сбросить результаты. Установите пароль на мосту (не короче \(BLEManager.bridgePasswordMinLength) символов), он сохранится и в приложении. Если пароль на мосту уже есть, введите его и нажмите «Запомнить». Снять пароль с моста можно только с компьютера по USB-кабелю.")
+            Text("Без пароля к мосту может подключиться любой телефон рядом и, например, сбросить результаты. Установите пароль на мосту (не короче \(BLEManager.bridgePasswordMinLength) символов), он сохранится и в приложении. Если пароль на мосту уже есть, введите его и нажмите «Запомнить». Снять пароль с моста можно только с компьютера по USB-кабелю. Мост 2.9: если владелец задал на мосту системный пароль (по USB-кабелю, @setadmin), сменить пароль моста можно только вместе с ним — без него мост откажет. Системный пароль приложение запоминает, только если включить переключатель, и хранит его в связке ключей телефона.")
         }
     }
 

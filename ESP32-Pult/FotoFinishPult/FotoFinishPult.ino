@@ -49,6 +49,7 @@ static const char* FW_DATE    = "08.12.2026";
 // их не принять, а спортсмен уходил без времени. Теперь 3 с после сброса отсчёт не начинается. Таймеры экрана,
 // зуммера и подтверждения очистки — без сбоя при переполнении millis() (через 49 суток работы).
 static const uint32_t RESET_SETTLE_MS = 3000;   // сколько датчик занят после сброса
+static const uint32_t MATCH_TOL_MS = 2500;      // допуск «старт ↔ финиш − время заезда», как в приложении
 static const uint16_t COUNT_SEC = 5;          // отсчёт зуммером перед стартом
 static const uint16_t DEFAULT_SEC = 10;       // минимальный интервал от предыдущего старта, если не задан
 static const float VBAT_WARN = 3.40f;         // предупреждение о разряде
@@ -514,6 +515,15 @@ void removeFromQueue(uint16_t bib) {
 // Начать 5-секундный отсчёт для первого в очереди
 bool sensorSettling() { return settleUntil && (int32_t)(settleUntil - millis()) > 0; }
 
+// Датчик занят настройкой (режим, калитка, время) — ms не взводить старт. Начатый отсчёт, у которого «Старт готов»
+// ещё не ушёл или ушёл до настройки, начнётся заново: настройка сбрасывает взвод (аудит 08.12.2026).
+void holdSensor(uint32_t ms) {
+  uint32_t until = millis() + ms;
+  if (!until) until = 1;
+  if (!sensorSettling() || (int32_t)(until - settleUntil) > 0) settleUntil = until;
+  if (cdState == CD_COUNT) { cdState = CD_IDLE; armAt = 0; armed = false; }
+}
+
 void beginCountdown() {
   if (sensorSettling()) return;   // датчик ещё занят после сброса — отсчёт начнёт autoStartLoop, когда освободится
   // Как в приложении: сначала номер стартующего (#n — его покажет датчик и запишет в «Start n»),
@@ -648,8 +658,21 @@ void onSensorFinish(const String& line) {
   String txt = fmtResult(line, &cs);
   uint16_t bib = 0;
   if (cn > 0) {
-    bib = course[0].bib;
-    for (int j = 0; j < cn - 1; j++) course[j] = course[j + 1];
+    // Как в приложении: финиш — тому, чей старт был «время заезда» назад (±2,5 с), иначе первому на трассе.
+    // Раньше всегда первому — при обгоне или сошедшем без отметки экран пульта расходился с протоколом (аудит 08.12.2026).
+    int idx = 0;
+    if (cs != 0xFFFFFFFF) {
+      uint32_t expected = millis() - cs * 10UL;
+      uint32_t bestD = 0xFFFFFFFF;
+      for (int i = 0; i < cn; i++) {
+        int32_t d = (int32_t)(course[i].t0 - expected);
+        uint32_t ad = d < 0 ? (uint32_t)(-d) : (uint32_t)d;
+        if (ad < bestD) { bestD = ad; idx = i; }
+      }
+      if (bestD > MATCH_TOL_MS) idx = 0;
+    }
+    bib = course[idx].bib;
+    for (int j = idx; j < cn - 1; j++) course[j] = course[j + 1];
     cn--;
     saveCourse();
   }
@@ -726,7 +749,8 @@ void handleSensorLine(String line) {
   else if (lc.startsWith("@err")) { flash(line.substring(5), 2500, true); beep(400); }
 }
 
-// Команды из приложения через мост: I <номер> <сек>, D <сек>, Z <сек> (всем одинаковый), Q <номер>, X <номер>, C (сброс), R
+// Команды из приложения через мост: I <номер> <сек>, D <сек>, Z <сек> (всем одинаковый), Q <номер>, X <номер>, C (сброс), R,
+// O <номер>:<сек> … (кто на трассе), H <сек> (датчик настраивается — не взводить), W <был> <стал> (поправка номера финиша)
 void handleAppCommand(String cmd) {
   cmd.trim();
   if (cmd.length() == 0) return;
@@ -754,6 +778,17 @@ void handleAppCommand(String cmd) {
   } else if (k == 'C') {      // в приложении нажат «Сброс» (#c) — очистить трассу
     clearCourseState();
     flash("СБРОС ИЗ ПРИЛОЖЕНИЯ", 1500);
+  } else if (k == 'W' && sp > 0) {   // «W <был> <стал>» — приложение поправило номер последнего финиша
+    uint16_t was = a.substring(0, sp).toInt(), now = a.substring(sp + 1).toInt();
+    for (int i = 0; i < rn; i++) if (results[i].bib == was) {
+      results[i].bib = now;
+      String t = String(results[i].txt);
+      if (bestTxt == String(was) + " " + t) bestTxt = String(now) + " " + t;
+      if (i == 0) flash("ПОПРАВКА: ФИНИШ " + String(now), 2000);
+      break;
+    }
+  } else if (k == 'H') {      // «H 3» — приложение настраивает датчик (режим, время): N секунд не взводить старт
+    holdSensor((uint32_t)constrain(a.toInt() > 0 ? a.toInt() : 3, 1, 10) * 1000UL);
   } else if (k == 'R') {
     for (int i = 0; i < qn; i++) sendEvent("Q " + String(queueArr[i].bib) + " " + String(queueArr[i].sec));
   } else if (k == 'O') {      // «O 7:12 12:5» — кто на трассе по данным приложения (после потери связи)
@@ -827,7 +862,9 @@ void onMenuKey(char k) {
   switch (k) {
     case '1': menuEdit = 1; entryLen = 0; entry[0] = 0; break;
     case '2': sendSensor("#l"); flash("ЛАЗЕР: НАСТРОЙКА", 1500); menuMode = false; break;
-    case '3': sendSensor("#T"); armed = true; flash("СТАРТ ГОТОВ", 1500); menuMode = false; break;
+    case '3':
+      if (sensorSettling()) { flash("ДАТЧИК ЗАНЯТ - 3 С", 1500); menuMode = false; break; }
+      sendSensor("#T"); armed = true; flash("СТАРТ ГОТОВ", 1500); menuMode = false; break;
     case '4': brightness = (brightness + 1) % 4; oled.setContrast(40 + brightness * 70); prefs.putUChar("bright", brightness); break;
     case '5':
       if (clearConfirmUntil && (int32_t)(clearConfirmUntil - millis()) > 0) {
@@ -836,8 +873,8 @@ void onMenuKey(char k) {
       } else { clearConfirmUntil = millis() + 3000; flash("НАЖМИТЕ 5 ЕЩЁ РАЗ", 3000); }
       break;
     case '6': forgetBridge(); flash("ИЩУ МОСТ...", 2000); menuMode = false; break;
-    case '7': sendSensor("#o3"); flash("КАЛИТКА БЕЗ ФИКСАЦИИ", 2000); menuMode = false; break;
-    case '8': sendSensor("#o2"); flash("КАЛИТКА С ФИКСАЦИЕЙ", 2000); menuMode = false; break;
+    case '7': sendSensor("#o3"); holdSensor(RESET_SETTLE_MS); flash("КАЛИТКА БЕЗ ФИКСАЦИИ", 2000); menuMode = false; break;
+    case '8': sendSensor("#o2"); holdSensor(RESET_SETTLE_MS); flash("КАЛИТКА С ФИКСАЦИЕЙ", 2000); menuMode = false; break;
     case '*': case 'D': case '#': menuMode = false; break;
   }
 }

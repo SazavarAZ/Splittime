@@ -493,6 +493,14 @@ struct FotoFinishApp: App {
                           results.items.prefix(20).contains(where: { $0.athlete == athlete && abs(($0.seconds ?? -1) - s) < 0.02 }) {
                     session.finished(athlete)
                 }
+                // В протоколе у этого финиша другой номер, чем записал пульт (его очередь разошлась с телефоном):
+                // поправить экран пульта и заново передать ему, кто на трассе (аудит 08.12.2026).
+                if session.variant != .shortTrack, session.variant != .parallel,
+                   let s = TimeParser.seconds(from: result),
+                   let right = results.items.prefix(20).first(where: { !$0.isFromBridgeLog && abs(($0.seconds ?? -1) - s) < 0.02 })?.athlete,
+                   right != bib {
+                    ble.pultCorrectFinish(was: bib, now: right)
+                }
             default:
                 break
             }

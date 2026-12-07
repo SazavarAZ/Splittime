@@ -24,8 +24,12 @@
     @forget            — забыть датчик (вернуться к подключению по имени HC-06)
     @auth <пароль>     — войти, если на мосту установлен пароль
     @setpass <пароль>  — сменить пароль моста (оператор, не короче 6; снять — только по USB). Заводской: skiliberty
+    @setadmin <пароль> — только по USB: системный пароль владельца (не короче 8); «@setadmin» без пароля — снять.
+                         Пока он задан, по сети @setpass, @factory и смена сети (@wifi sta|ap|appass|single)
+                         проходят только так: @admin <системный пароль> <команда>. 5 неверных — 5 мин блок.
+                         @factory системный пароль не стирает.
     @help              — список команд
-    @ver               — версия прошивки («@ok ver 2.8 08.12.2026 две платы»)
+    @ver               — версия прошивки («@ok ver 2.9 08.12.2026 две платы»)
     @diag              — сводка для разбора неполадок: версия, время работы, причина последней перезагрузки,
                          память, обрывы связи с датчиком, журнал (можно набрать в терминале приложения)
     @operator [force]  — стать оператором (при нескольких телефонах команды датчику шлёт только он)
@@ -127,8 +131,12 @@ static const int UART_RX_PIN = 16, UART_TX_PIN = 17;
 // на связи (operatorHoldTick); раньше роль оставалась пустой до перезапуска моста.
 // 2.8 — 08.12.2026: перед каждой строкой датчика — «@ts <мс>» (время прихода на мост): приложение учитывает,
 // на сколько строка опоздала по пути к телефону. Стресс-симуляция приложения: в последовательном старте при
-// стартах через 3–6 с и рывках Wi-Fi финиш чужому номеру — с 20 % до 0,5 %.
-static const char* FW_VERSION = "2.8";
+// стартах через 3–6 с и рывках Wi-Fi финиш чужому номеру — с 20 % до 0,6 % (без пометки «проверить» — 0,2 %,
+// вместе с пометкой опоздавшей строки в приложении от 08.12.2026).
+// 2.9 — 08.12.2026: системный пароль владельца (@setadmin, только по USB). Пока он задан, сменить пароль моста,
+// сбросить мост и сменить его сеть по Wi-Fi или Bluetooth можно только с ним (@admin <пароль> <команда>):
+// раньше любой оператор, знающий пароль моста, мог сбросить мост к заводскому паролю skiliberty.
+static const char* FW_VERSION = "2.9";
 static const char* FW_DATE    = "08.12.2026";
 
 // ---------- Настройки ----------
@@ -225,6 +233,14 @@ bool operatorOnly(const char* what);
 int authFails = 0;
 int authLockLevel = 0;
 unsigned long authLockUntil = 0;
+// Системный пароль владельца (2.9): задаётся только по USB, хранится в памяти платы, @factory его не стирает.
+String adminPass;
+bool adminSet = false;
+bool adminCommand = false;        // сейчас выполняется команда, пришедшая с верным системным паролем
+int adminFails = 0;
+unsigned long adminLockUntil = 0;
+static const int ADMIN_PASS_MIN = 8;
+bool ownerOnly(const char* what);
 
 #if LINK_WIFI
 WiFiServer tcpServer(TCP_PORT, AP_STATIONS);   // очередь входа: все телефоны возвращаются разом
@@ -914,6 +930,13 @@ bool mayTakeOperator(int phone) {
 }
 
 // Команда меняет мост для всех (пароль, сеть, сброс, пульт) — только оператор или USB.
+// Команда владельца: по USB, с системным паролем (@admin …) или пока системный пароль не задан.
+bool ownerOnly(const char* what) {
+  if (curPhone < 0 || !adminSet || adminCommand) return true;
+  reply(String("@err ") + what + " — нужен системный пароль владельца");
+  return false;
+}
+
 bool operatorOnly(const char* what) {
   if (curPhone < 0 || isOperator(curPhone)) return true;
   reply(String("@err ") + what + " — только у оператора (@operator force)");
@@ -1637,6 +1660,56 @@ void handleCommand(String cmd, bool trusted) {
     return;
   }
 
+  // «@admin <системный пароль> <команда моста>» — команда владельца по сети.
+  if (lc.startsWith("@admin ")) {
+    String rest = cmd.substring(7);
+    rest.trim();
+    int sp = rest.indexOf(' ');
+    String pw = sp > 0 ? rest.substring(0, sp) : rest;
+    String inner = sp > 0 ? rest.substring(sp + 1) : String("");
+    inner.trim();
+    if (!adminSet) { reply("@err системный пароль не задан — задайте его по USB: @setadmin <пароль>"); return; }
+    if (adminLockUntil != 0 && (long)(adminLockUntil - millis()) > 0) {
+      reply("@err системный пароль заблокирован — подождите " + String((int)((adminLockUntil - millis() + 999) / 1000)) + " с");
+      return;
+    }
+    if (pw != adminPass) {
+      if (++adminFails >= 5) {
+        adminFails = 0;
+        adminLockUntil = (millis() + 300000UL) | 1;
+        reply("@err системный пароль неверен — заблокирован на 5 мин");
+      } else {
+        reply("@err системный пароль неверен");
+      }
+      return;
+    }
+    adminFails = 0;
+    if (!inner.startsWith("@") || inner.length() < 2) { reply("@err после системного пароля — команда моста (@setpass …)"); return; }
+    String li = inner; li.toLowerCase();
+    if (li.startsWith("@admin") || li.startsWith("@setadmin")) { reply("@err системный пароль меняется только по USB"); return; }
+    adminCommand = true;
+    handleCommand(inner, trusted);
+    adminCommand = false;
+    return;
+  }
+  if (lc.startsWith("@setadmin")) {
+    if (!trusted) { reply("@err системный пароль задаётся только по USB-кабелю"); return; }
+    String arg = cmd.substring(9);
+    arg.trim();
+    if (arg.length() > 0 && (int)arg.length() < ADMIN_PASS_MIN) {
+      reply("@err системный пароль не короче " + String(ADMIN_PASS_MIN) + " символов");
+      return;
+    }
+    if (arg.indexOf(' ') >= 0) { reply("@err системный пароль — без пробелов"); return; }
+    adminPass = arg;
+    adminSet = adminPass.length() > 0;
+    if (adminSet) prefs.putString("admin", adminPass); else prefs.remove("admin");
+    adminFails = 0;
+    adminLockUntil = 0;
+    reply(adminSet ? "@ok системный пароль установлен" : "@ok системный пароль снят");
+    return;
+  }
+
   if (lc.startsWith("@auth")) {
     String arg = cmd.substring(5);
     arg.trim();
@@ -1701,6 +1774,7 @@ void handleCommand(String cmd, bool trusted) {
   } else if (lc.startsWith("@setpass")) {
     String arg = cmd.substring(8);
     if (!operatorOnly("смена пароля моста")) return;
+    if (!ownerOnly("смена пароля моста")) return;
     if (!allowSharedChange(arg)) return;
     // Пустой пароль снимает защиту — только с компьютера по USB. Короткий за ночь подбирается.
     if (arg.length() == 0 && !trusted) { reply("@err снять пароль можно только по USB-кабелю"); return; }
@@ -1907,6 +1981,9 @@ void handleCommand(String cmd, bool trusted) {
       reply("@wifi " + wifiInfo());
     } else if (!operatorOnly("смена настроек сети")) {
       return;
+    } else if ((la.startsWith("single") || la.startsWith("sta ") || la == "ap" || la.startsWith("appass ")) &&
+               !ownerOnly("смена настроек сети")) {
+      return;
     } else if (la.startsWith("single")) {
       // Одно устройство в сети моста: @wifi single on | off | forget (забыть устройство-хозяина)
       singleDevice = la.indexOf("off") < 0;
@@ -1993,11 +2070,12 @@ void handleCommand(String cmd, bool trusted) {
   } else if (lc == "@diag") {
     reply(diagLine());
   } else if (lc == "@help") {
-    reply("@help @scan | @connect | @disconnect | @linkreset | @status | @forget | @auth | @setpass | @operator [force] | @log | @loginfo | @logclear | @ping | @bat | @wifi | @pult [pair|forget] | @ver | @diag | @factory force  (2+ тел.: force; #-команды — оператор)");
+    reply("@help @scan | @connect | @disconnect | @linkreset | @status | @forget | @auth | @setpass | @admin <сист. пароль> <команда> | @setadmin (USB) | @operator [force] | @log | @loginfo | @logclear | @ping | @bat | @wifi | @pult [pair|forget] | @ver | @diag | @factory force  (2+ тел.: force; #-команды — оператор)");
   } else if (lc == "@factory" || lc.startsWith("@factory ")) {
     String arg = cmd.substring(8);
     arg.trim();
     if (!operatorOnly("сброс моста")) return;
+    if (!ownerOnly("сброс моста")) return;
     if (!arg.equalsIgnoreCase("force") && !arg.equalsIgnoreCase("force force")) {
       reply("@err для сброса: @factory force (пароль моста, SoftAP, STA, пульт; журнал не трогаем)");
       return;
@@ -2117,6 +2195,15 @@ void ledLoop() {
   digitalWrite(PIN_LED_ERR, !alive || (batLow ? now % 1000 < 500 : (!logReady && (p < 120 || (p > 300 && p < 420)))));
 }
 
+// Пароли в эхо монитора порта не показываем.
+String maskSecret(const String& cmd) {
+  String lc = cmd;
+  lc.toLowerCase();
+  const char* keys[] = {"@auth ", "@setpass ", "@setadmin ", "@admin "};
+  for (const char* k : keys) if (lc.startsWith(k)) return cmd.substring(0, strlen(k)) + "****";
+  return cmd;
+}
+
 // ---------- Команды из монитора порта (USB, 115200) ----------
 // «@…» — команды моста, «#…» — команды датчику. Удобно проверить мост без телефона.
 String usbLine;
@@ -2128,7 +2215,7 @@ void usbLoop() {
       usbLine = "";
       cmd.trim();
       if (cmd.length() == 0) continue;
-      Serial.println("> " + cmd + "   [" + String(millis()) + " мс]");
+      Serial.println("> " + maskSecret(cmd) + "   [" + String(millis()) + " мс]");
       curPhone = -1;     // команда с компьютера: отвечаем в монитор порта, а не телефону
       if (cmd[0] == '@') {
         handleCommand(cmd, true);
@@ -2178,6 +2265,8 @@ void setup() {
   if (BAT_PIN >= 0) analogSetPinAttenuation(BAT_PIN, ADC_11db);
   password = prefs.isKey("pass") ? prefs.getString("pass", "") : String(BRIDGE_PASS_DEFAULT);
   passwordSet = password.length() > 0;
+  adminPass = prefs.getString("admin", "");
+  adminSet = adminPass.length() > 0;
   logSeq = prefs.getUInt("seq", 0);
   bootId = prefs.getUInt("boot", 0) + 1;
   prefs.putUInt("boot", bootId);

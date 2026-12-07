@@ -33,6 +33,31 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(BLEManager.maskSecrets("@auth 1234"), "@auth ••••")
         XCTAssertEqual(BLEManager.maskSecrets("@setpass qwerty"), "@setpass ••••")
         XCTAssertEqual(BLEManager.maskSecrets("#T"), "#T")
+        // Системный пароль владельца (мост 2.9) — и в ответе старого моста, который повторяет команду.
+        XCTAssertEqual(BLEManager.maskSecrets("@setadmin owner123"), "@setadmin ••••")
+        XCTAssertEqual(BLEManager.maskSecrets("@admin owner123 @setpass newpass"), "@admin ••••")
+        XCTAssertEqual(BLEManager.maskSecrets("неизвестная команда моста: @admin owner123 @setpass x"),
+                       "неизвестная команда моста: @admin ••••")
+    }
+
+    /// Аудит 08.12.2026: смена пароля моста с системным паролем владельца.
+    func testOwnerPasswordCommand() {
+        XCTAssertEqual(BLEManager.setPasswordCommand("newpass", owner: ""), "@setpass newpass")
+        XCTAssertEqual(BLEManager.setPasswordCommand("newpass", owner: " owner123 "), "@admin owner123 @setpass newpass")
+    }
+
+    /// Аудит 08.12.2026: после команд настройки датчика пульт ждёт; «#T» (старт готов) — не настройка, «#t…» (время) — настройка.
+    func testSettingCommandsHoldPult() {
+        XCTAssertTrue(BLEManager.isSettingCommand("#f01"))
+        XCTAssertTrue(BLEManager.isSettingCommand("#ah"))
+        XCTAssertTrue(BLEManager.isSettingCommand("#o3"))
+        XCTAssertTrue(BLEManager.isSettingCommand("#t12.30.00"))
+        XCTAssertTrue(BLEManager.isSettingCommand("#d26.12.08"))
+        XCTAssertFalse(BLEManager.isSettingCommand("#T"))
+        XCTAssertFalse(BLEManager.isSettingCommand("#n012"))
+        XCTAssertFalse(BLEManager.isSettingCommand("#c"))
+        XCTAssertFalse(BLEManager.isSettingCommand("#u"))
+        XCTAssertFalse(BLEManager.isSettingCommand("@pult H 3"))
     }
 }
 

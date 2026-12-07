@@ -588,6 +588,17 @@ final class BLEManager: NSObject, ObservableObject {
         (["@pult O"] + list.prefix(30).map { "\($0.bib):\(max(0, $0.seconds))" }).joined(separator: " ")
     }
 
+    /// Номер финиша в протоколе не тот, что записал пульт: «W был стал» — поправить его последний финиш,
+    /// затем «O …» — кто на трассе по данным телефона (иначе ошибка тянулась бы по очереди пульта дальше).
+    func pultCorrectFinish(was: Int, now: Int) {
+        guard pult.online, !isBridgeObserver, now > 0 else { return }
+        send("@pult W \(was) \(now)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, let course = self.pultCourse?() else { return }
+            self.send(Self.pultCourseCommand(course))
+        }
+    }
+
     private func pultPushIntervals() {
         guard !isBridgeObserver else { return }   // интервалы и «на трассе» пульту задаёт только ведущий
         var cmds = ["@pult Z \(pultDefaultInterval)"]
@@ -1177,6 +1188,39 @@ final class BLEManager: NSObject, ObservableObject {
         if text.lowercased() == "#c", pult.online, !Self.pultHoldsChannel(lastPultCommand) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.send("@pult C") }
         }
+        if !toBridge, Self.isSettingCommand(text) { holdPultForSettings() }
+    }
+
+    /// Команда настройки датчика (режим, авто/ручной, отсечки, номер датчика, дата и время…): после неё датчик
+    /// ещё занят, и «Старт готов» (#T) пульта, пришедший следом, калитку не взводит (аудит 08.12.2026).
+    /// С учётом регистра: «#t12.30.00» — время, а «#T» — «Старт готов».
+    static func isSettingCommand(_ text: String) -> Bool {
+        guard text.count >= 2, text.first == "#", let k = text.dropFirst().first else { return false }
+        return "fahypoibw!jdt".contains(k)
+    }
+
+    /// Сколько секунд пульт не взводит старт после настройки датчика из приложения.
+    static let pultSettingsHold = 3
+    private var pultHoldSentAt: Date?
+    private var pultHoldTail: DispatchWorkItem?
+
+    /// Пульт ждёт: сразу с первой командой настройки и ещё раз после последней (пачку команд — одним «H»
+    /// в начале и одним в конце). Пульт до 2.2 команду «H» пропускает. Наблюдателю пультом управлять нельзя.
+    private func holdPultForSettings() {
+        guard pult.online, !isBridgeObserver else { return }
+        let cmd = "@pult H \(Self.pultSettingsHold)"
+        if pultHoldSentAt.map({ Date().timeIntervalSince($0) > 1 }) ?? true {
+            pultHoldSentAt = Date()
+            send(cmd)
+        }
+        pultHoldTail?.cancel()
+        let tail = DispatchWorkItem { [weak self] in
+            guard let self, self.pult.online else { return }
+            self.pultHoldSentAt = Date()
+            self.send(cmd)
+        }
+        pultHoldTail = tail
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: tail)
     }
 
     /// Отправить несколько команд подряд с паузой между ними.
@@ -1337,8 +1381,11 @@ final class BLEManager: NSObject, ObservableObject {
     /// принимает только с « force» — и только от оператора: наблюдатель чужую гонку не оборвёт.
     func bridgeCommand(_ command: String) {
         let lower = command.lowercased()
+        // «@admin <системный пароль> <команда>» — общая ли команда, решает сама команда.
+        let core = lower.hasPrefix("@admin ")
+            ? lower.split(separator: " ", maxSplits: 2).dropFirst(2).first.map(String.init) ?? "" : lower
         let shared = ["@connect", "@disconnect", "@forget", "@scan", "@logclear", "@setpass",
-                      "@wifi sta", "@wifi ap", "@wifi appass"].contains { lower.hasPrefix($0) }
+                      "@wifi sta", "@wifi ap", "@wifi appass"].contains { core.hasPrefix($0) }
         guard shared, bridgePhones > 1, !lower.hasSuffix(" force") else { send(command); return }
         if bridgeRole == .observer {
             addLog(.error, "На мосту несколько телефонов, оператор — другой. Сначала «Стать оператором».")
@@ -1418,13 +1465,54 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     /// Задать пароль на мосту и запомнить его в приложении.
-    func setBridgePassword(_ newPassword: String) {
+    /// Смена пароля на мосту. Новый пароль запоминается в приложении, только когда мост ответил «пароль
+    /// установлен»: раньше он запоминался сразу, и при отказе моста приложение потом не могло войти.
+    /// `ownerPassword` — системный пароль владельца (мост 2.9): с ним команда уходит как «@admin … @setpass …».
+    func setBridgePassword(_ newPassword: String, ownerPassword: String = "") {
         let pw = newPassword.trimmingCharacters(in: .whitespaces)
-        guard Self.canSetBridgePassword(pw) else { return }
-        if isBridge, case .ready = status {
-            bridgeCommand("@setpass \(pw)")
+        guard Self.canSetBridgePassword(pw), isBridge, case .ready = status else { return }
+        pendingBridgePassword = pw
+        passwordChange = .sending
+        bridgeCommand(Self.setPasswordCommand(pw, owner: ownerPassword))
+        let started = Date()
+        passwordChangeStarted = started
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, self.passwordChangeStarted == started, self.passwordChange == .sending else { return }
+            self.pendingBridgePassword = nil
+            self.passwordChange = .refused("мост не ответил — пароль не изменён")
         }
-        bridgePassword = pw
+    }
+
+    static func setPasswordCommand(_ pw: String, owner: String) -> String {
+        let o = owner.trimmingCharacters(in: .whitespaces)
+        return o.isEmpty ? "@setpass \(pw)" : "@admin \(o) @setpass \(pw)"
+    }
+
+    enum PasswordChange: Equatable { case sending, done, refused(String) }
+    @Published private(set) var passwordChange: PasswordChange?
+    private var pendingBridgePassword: String?
+    private var passwordChangeStarted: Date?
+
+    /// Ответ моста на смену пароля. Возвращает true, если строка относилась к ней.
+    @discardableResult
+    func passwordChangeReply(ok: Bool, text: String) -> Bool {
+        guard let pw = pendingBridgePassword else { return false }
+        if ok {
+            guard text.hasPrefix("пароль установлен") else { return false }
+            bridgePassword = pw
+            passwordChange = .done
+        } else {
+            passwordChange = .refused(text)
+        }
+        pendingBridgePassword = nil
+        return true
+    }
+
+    /// Системный пароль владельца — только если его решили запомнить на этом телефоне.
+    static let ownerPasswordAccount = "bridge.owner"
+    static func savedOwnerPassword() -> String { Keychain.read(ownerPasswordAccount) ?? "" }
+    static func saveOwnerPassword(_ pw: String?) {
+        if let pw, !pw.isEmpty { Keychain.save(pw, account: ownerPasswordAccount) } else { Keychain.delete(ownerPasswordAccount) }
     }
 
     func clearLog() {
@@ -1461,8 +1549,13 @@ final class BLEManager: NSObject, ObservableObject {
 
     static func maskSecrets(_ text: String) -> String {
         let lower = text.lowercased()
-        for prefix in ["@auth ", "@setpass "] where lower.hasPrefix(prefix) {
+        for prefix in ["@auth ", "@setpass ", "@setadmin "] where lower.hasPrefix(prefix) {
             return String(text.prefix(prefix.count)) + "••••"
+        }
+        // «@admin <системный пароль> …» — где бы ни встретилось (мост до 2.9 повторяет неизвестную команду в ответе).
+        if let r = lower.range(of: "@admin ") {
+            let start = text.index(text.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: r.lowerBound))
+            return String(text[..<start]) + "@admin ••••"
         }
         return text
     }
@@ -1551,7 +1644,11 @@ final class BLEManager: NSObject, ObservableObject {
                     addLog(.error, "мост: прошивка без журнала результатов. Прошейте новую версию FotoFinishBridge.ino")
                 }
             } else {
-                addLog(.error, "мост: " + text)
+                addLog(.error, "мост: " + Self.maskSecrets(text))
+                // Отказ на смену пароля: системный пароль, оператор, «force»; мост до 2.9 не знает «@admin».
+                if text.contains("парол") || text.contains("оператор") || text.contains("force") || text.contains("@admin") {
+                    passwordChangeReply(ok: false, text: Self.maskSecrets(text))
+                }
                 // Плата датчика 2.4: связь с датчиком оборвалась, и номер или СТАРТ до него не дошёл — для судьи
                 // это то же, что отказ датчика: спортсмена не выпускать.
                 let lostPrefix = "датчик не на связи — команда не передана: "
@@ -1612,6 +1709,7 @@ final class BLEManager: NSObject, ObservableObject {
                 bridgePhones = n
                 return
             }
+            passwordChangeReply(ok: true, text: text)
             if text != "time" { addLog(.info, "мост: OK " + text) }
         case .record(var rec):
             rec.isNew = rec.seq > syncedSeq
@@ -1716,7 +1814,7 @@ final class BLEManager: NSObject, ObservableObject {
         case .stamp(let ms):
             lineDelay.stamp(ms: ms, at: Date())
         case .other:
-            addLog(.info, "мост: " + raw)
+            addLog(.info, "мост: " + Self.maskSecrets(raw))
         }
     }
 
