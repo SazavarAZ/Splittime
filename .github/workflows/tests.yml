@@ -41,6 +41,7 @@ jobs:
             -project FotoFinish.xcodeproj \
             -scheme FotoFinish \
             -destination "id=$SIM" \
+            -parallel-testing-enabled NO \
             -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             > xcodebuild.log 2>&1
