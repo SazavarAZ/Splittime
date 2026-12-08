@@ -2498,6 +2498,13 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(PultEvent.parse("K"), .course([]))
         XCTAssertEqual(PultEvent.parse("K x:1 7:-1 0:3 5"), .course([]))
         XCTAssertEqual(BLEManager.pultCourseCommand([(bib: 7, seconds: 12)]), "@pult O 7:12")
+        // Сообщение по радио — до 240 байт: длинный список укорачивается с ранних, записи не режутся посередине.
+        let long = (1...30).map { (bib: 900 + $0, seconds: 10_000 + $0) }
+        let cmd = BLEManager.pultCourseCommand(long)
+        XCTAssertLessThanOrEqual(cmd.count, 210)
+        XCTAssertTrue(cmd.hasSuffix("930:10030"))
+        XCTAssertTrue(cmd.dropFirst("@pult O ".count).split(separator: " ").allSatisfy { $0.split(separator: ":").count == 2 })
+        XCTAssertEqual(PultEvent.parse("O 12"), .other("трасса пульта полна — № 012 убран из его списка"))
     }
 
     /// № 999 — номер пробного заезда: «следующий номер» его не предлагает (08.12.2026).

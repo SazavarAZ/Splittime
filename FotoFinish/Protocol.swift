@@ -656,6 +656,7 @@ enum PultEvent: Equatable {
         case "C": return .courseReset
         case "cmd": return .command(p.dropFirst().joined(separator: " "))
         case "V": if p.count > 1 { return .version(p.dropFirst().joined(separator: " ")) }
+        case "O": if let b = int(1) { return .other(String(format: "трасса пульта полна — № %03d убран из его списка", b)) }
         case "K":
             return .course(p.dropFirst().compactMap { item in
                 let kv = item.split(separator: ":")

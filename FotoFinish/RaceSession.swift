@@ -239,9 +239,13 @@ final class RaceSession: ObservableObject {
 
     /// Старт, о котором телефон не знал, — на трассу по порядку пересечения. «Следующий номер» не меняем.
     /// Шорт-трек (круги) и параллельный (дорожки) так не заводим; кто уже на трассе — не трогаем.
+    /// Уже финишировавший или снятый после этого старта не возвращается: запись журнала о старте может прийти
+    /// после его финиша (живая строка старта пропала, а старт и финиш пришли событиями пульта) — перепроверка 08.12.
     private func addMissedStart(_ bib: Int, at date: Date) {
         guard bib > 0, variant != .shortTrack, variant != .parallel,
-              !onCourse.contains(where: { $0.bib == bib }) else { return }
+              !onCourse.contains(where: { $0.bib == bib }),
+              !recentlyFinished.contains(where: { $0.starter.bib == bib && $0.at > date }),
+              !recentlyRemoved.contains(where: { $0.bib == bib && $0.at > date }) else { return }
         let starter = Starter(bib: bib, startedAt: date, crossedAt: date)
         let i = onCourse.firstIndex { ($0.crossedAt ?? $0.startedAt) > date } ?? onCourse.endIndex
         onCourse.insert(starter, at: i)
@@ -464,10 +468,17 @@ final class RaceSession: ObservableObject {
     }
 
     /// Спортсмен сошёл (DNF) — убираем его с трассы.
-    func remove(_ bib: Int) {
+    func remove(_ bib: Int, at now: Date = Date()) {
+        if onCourse.contains(where: { $0.bib == bib }) {
+            recentlyRemoved.removeAll { $0.bib == bib || now.timeIntervalSince($0.at) > 1800 }
+            recentlyRemoved.append((bib, now))
+        }
         onCourse.removeAll { $0.bib == bib }
         _ = takeStrayFinish(bib)   // сошёл — его финиша под сомнением уже не будет
     }
+
+    /// Снятые кнопкой (DNF, «Убрать с трассы») за 30 минут: список пульта и старт из журнала их не возвращают.
+    private(set) var recentlyRemoved: [(bib: Int, at: Date)] = []
 
     /// Отмена ручного финиша или DNF: вернуть спортсмена на прежнее место в списке «На трассе».
     func restore(_ s: Starter, at index: Int) {
@@ -478,6 +489,7 @@ final class RaceSession: ObservableObject {
     func clearCourse() {
         onCourse.removeAll()
         recentlyFinished.removeAll()
+        recentlyRemoved.removeAll()
         strayStart = nil
         gateArmedForNobody = false
     }

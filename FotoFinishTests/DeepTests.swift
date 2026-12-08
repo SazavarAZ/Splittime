@@ -466,6 +466,24 @@ final class ModeEdgeTests: XCTestCase {
         XCTAssertEqual(t.onCourse.map(\.bib), [5])
     }
 
+    /// Перепроверка 08.12.2026: запись журнала о старте, пришедшая после финиша (старт и финиш — событиями пульта),
+    /// и список пульта не возвращают на трассу финишировавшего или снятого кнопкой; новый старт после снятия — заводится.
+    func testMissedStartSkipsFinishedAndRemoved() {
+        let s = session()
+        s.variant = .ski
+        let t0 = Date().addingTimeInterval(-200)
+        s.started(4, at: t0, crossed: true)
+        s.finished(4, at: t0.addingTimeInterval(30))
+        s.lateSensorStart(number: nil, at: t0, journalBib: 4)
+        XCTAssertTrue(s.onCourse.isEmpty)
+        s.started(6, at: t0.addingTimeInterval(40), crossed: true)
+        s.remove(6, at: t0.addingTimeInterval(50))
+        s.mergePultCourse([(bib: 6, seconds: 160)], now: t0.addingTimeInterval(200)) { _, _ in false }
+        XCTAssertTrue(s.onCourse.isEmpty)
+        s.lateSensorStart(number: nil, at: t0.addingTimeInterval(60), journalBib: 6)
+        XCTAssertEqual(s.onCourse.map(\.bib), [6])
+    }
+
     /// Аудит 08.12.2026: правка номера — новый снимается с трассы, только если стартовал до финиша;
     /// тот, кому финиш достался по ошибке, возвращается со своим стартом.
     func testBibEditRestoresWronglyFinished() {

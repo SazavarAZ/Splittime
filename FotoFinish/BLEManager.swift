@@ -648,8 +648,13 @@ final class BLEManager: NSObject, ObservableObject {
     var pultCourse: (() -> [(bib: Int, seconds: Int)])?
 
     /// «@pult O 7:12 12:5» — список «на трассе» для пульта: пока связи не было, он пропустил старты и финиши.
+    /// Сообщение по радио — до 240 байт: список «на трассе» не длиннее 200 символов. Не помещается —
+    /// отбрасываются самые ранние старты (их, скорее всего, забыли снять); раньше хвост обрезался посреди записи
+    /// («12:3» вместо «12:345»), и пульт получал неверное время (перепроверка 08.12.2026).
     static func pultCourseCommand(_ list: [(bib: Int, seconds: Int)]) -> String {
-        (["@pult O"] + list.prefix(30).map { "\($0.bib):\(max(0, $0.seconds))" }).joined(separator: " ")
+        var items = list.suffix(30).map { "\($0.bib):\(max(0, $0.seconds))" }
+        while items.joined(separator: " ").count > 200 { items.removeFirst() }
+        return (["@pult O"] + items).joined(separator: " ")
     }
 
     /// Номер финиша в протоколе не тот, что записал пульт: «W был стал» — поправить его последний финиш,

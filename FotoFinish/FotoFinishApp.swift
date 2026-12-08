@@ -66,7 +66,9 @@ struct FotoFinishApp: App {
         // Страница живых результатов для родителей: текущее соревнование / тренировка, «На трассе», сетка.
         LiveServer.shared.snapshot = { [weak store, weak race, weak names] in
             guard let store, let race else { return .empty }
-            return LiveSnapshot.make(items: store.items, boardItems: store.boardItems,
+            // Копии наблюдателя (без номеров) родителям не показываем: телефон мог стать ведущим позже (перепроверка 08.12).
+            let copy = ResultsStore.observerCopyMode
+            return LiveSnapshot.make(items: store.items.filter { $0.mode != copy }, boardItems: store.boardItems.filter { $0.mode != copy },
                                      competition: CompetitionStore.shared.active, bracket: BracketStore.shared.bracket,
                                      onCourse: race.onCourse, name: { names?.name($0) })
         }
@@ -216,7 +218,7 @@ struct FotoFinishApp: App {
             }
             if saved != nil, let fromQueue {
                 if session.variant == .shortTrack, let s = saved { session.lapFinished(fromQueue, at: s.date) }
-                else { session.finished(fromQueue) }
+                else { session.finished(fromQueue, at: saved?.date ?? Date()) }
             }
             if let saved, fresh { announce(saved) }
             return saved != nil
@@ -372,7 +374,7 @@ struct FotoFinishApp: App {
                 // Шорт-трек: финиш — это круг. Спортсмен остаётся на трассе, следующий круг — от этого момента
                 // (раньше его снимали, и второй круг уходил на «текущий номер» телефона).
                 if session.variant == .shortTrack { session.lapFinished(fromQueue, at: saved.date) }
-                else { session.finished(fromQueue) }
+                else { session.finished(fromQueue, at: saved.date) }
             } else if !parallel, session.variant != .ski, defaults.bool(forKey: SettingKey.autoIncrement) {
                 defaults.set(min(999, current + 1), forKey: SettingKey.athlete)
             }
@@ -505,7 +507,7 @@ struct FotoFinishApp: App {
                     // Шорт-трек: финиш — круг, спортсмен остаётся на трассе (как и по строке датчика).
                     if let athlete {
                         if session.variant == .shortTrack { session.lapFinished(athlete, at: saved.date) }
-                        else { session.finished(athlete) }
+                        else { session.finished(athlete, at: saved.date) }
                     }
                     liveFinish(saved)
                 } else if session.variant != .shortTrack,   // круг уже отмечен по строке датчика
