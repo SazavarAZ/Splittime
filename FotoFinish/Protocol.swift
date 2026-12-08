@@ -503,15 +503,51 @@ struct BridgeLineDelay {
     /// считалась нулевой, финиш искал старт на 9 с позже и доставался следующему номеру без пометки (стенд,
     /// «всё сразу» 3 часа, 08.12.2026).
     private let defaults: UserDefaults?
-    private enum Keys { static let base = "bridgeDelay.base", ms = "bridgeDelay.lastMs", at = "bridgeDelay.at", ok = "bridgeDelay.confirmed" }
+    private enum Keys {
+        static let base = "bridgeDelay.base", ms = "bridgeDelay.lastMs", at = "bridgeDelay.at", ok = "bridgeDelay.confirmed"
+        static let boot = "bridgeDelay.boot"
+    }
+
+    /// Какой мост и какое его включение дали опору: «адрес платы#номер включения» (из «@loginfo» и «@diag»).
+    /// Опора — момент включения моста по часам телефона, у другого моста или после перезагрузки она другая.
+    /// Раньше опора хранилась без адреса: запасной мост, включённый на 2 минуты позже основного, давал «задержку»
+    /// 120 с у строк, пришедших без задержки, и оценка считалась надёжной — финиш сдвигался без пометки
+    /// (аудит 08.12.2026). Теперь после каждого подключения прежняя опора отложена и возвращается, только когда
+    /// мост назвал себя и это тот же мост в том же включении; до этого — только свежие строки.
+    private var boot: String?
+    /// Отложенные опоры по мостам: при возврате с запасного моста на основной его опора не теряется.
+    private var held: [String: [(at: Date, offset: TimeInterval)]] = [:]
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
         guard let d = defaults, let at = d.object(forKey: Keys.at) as? Date, Date().timeIntervalSince(at) < Self.window,
-              let base = d.object(forKey: Keys.base) as? Double, let ms = d.object(forKey: Keys.ms) as? Double else { return }
-        // Подтверждённая опора восстанавливается подтверждённой (двумя одинаковыми отметками), иначе — одной.
-        samples = d.bool(forKey: Keys.ok) ? [(at, base), (at, base)] : [(at, base)]
-        lastMs = UInt64(max(0, ms))
+              let base = d.object(forKey: Keys.base) as? Double, let id = d.string(forKey: Keys.boot) else { return }
+        // Подтверждённая опора восстанавливается подтверждённой (двумя отметками не из одной пачки), иначе — одной;
+        // в оценку она вернётся, когда мост назовёт себя (`identified`).
+        held[id] = d.bool(forKey: Keys.ok) ? [(at.addingTimeInterval(-Self.confirmSpread), base), (at, base)] : [(at, base)]
+    }
+
+    /// Связь с мостом (пере)установлена — возможно, это другой мост или он перезагрузился. Прежняя опора
+    /// откладывается до `identified`.
+    mutating func connected() {
+        if !samples.isEmpty, let b = boot {
+            held[b] = samples
+            if held.count > 4, let oldest = held.min(by: { ($0.value.last?.at ?? .distantPast) < ($1.value.last?.at ?? .distantPast) })?.key {
+                held[oldest] = nil
+            }
+        }   // опора без имени моста не откладывается: её не с чем будет сверить
+        samples.removeAll(); boot = nil; lastMs = nil; pending = nil; lastTrusted = false
+    }
+
+    /// Мост назвал себя: адрес платы и номер включения. Тот же мост в том же включении — прежняя опора возвращается.
+    mutating func identified(_ id: String, at now: Date = Date()) {
+        if let b = boot, b != id { samples.removeAll() }   // сменился без нового подключения — свежие строки чужие
+        if boot != id, let h = held[id] {
+            samples = (h + samples).filter { now.timeIntervalSince($0.at) <= Self.window }
+        }
+        held[id] = nil
+        boot = id
+        defaults?.set(id, forKey: Keys.boot)
     }
 
     /// У последней строки была отметка, и опора подтверждена: хотя бы две строки пришли с одинаковым (в пределах
@@ -519,6 +555,10 @@ struct BridgeLineDelay {
     /// с задержанной строки (первая после запуска приложения или перезагрузки моста — из пачки после рывка Wi-Fi).
     private(set) var lastTrusted = false
     static let agree: TimeInterval = 0.5
+    /// Две подтверждающие строки должны прийти на телефон не одной пачкой: строки, застрявшие вместе в рывке Wi-Fi,
+    /// приходят разом с почти одинаковой задержкой, и раньше две такие строки (0,5 с между ними на мосту) давали
+    /// «надёжную» опору с задержкой 0 при настоящих 21 с (свойства задержки, 08.12.2026).
+    static let confirmSpread: TimeInterval = 3
     /// Больше — не верим (сбой часов или отметка не от этой строки).
     static let maxDelay: TimeInterval = 120
 
@@ -527,7 +567,11 @@ struct BridgeLineDelay {
         // Мост перезапустился — его часы начались заново. Строки идут одним потоком по порядку, так что откат больше
         // полсекунды — перезапуск (раньше допуск был 5 с, и две перезагрузки моста подряд оставляли старую опору:
         // задержка считалась 24 с при настоящих 0,1 с — свойства задержки, 08.12.2026).
-        if let last = lastMs, ms + 500 < last { samples.removeAll(); defaults?.removeObject(forKey: Keys.at) }
+        if let last = lastMs, ms + 500 < last {
+            if let b = boot { held[b] = nil }
+            samples.removeAll(); boot = nil
+            defaults?.removeObject(forKey: Keys.at); defaults?.removeObject(forKey: Keys.boot)
+        }
         lastMs = ms
         pending = (ms, now)
     }
@@ -555,10 +599,24 @@ struct BridgeLineDelay {
         samples.append((now, offset))
         if samples.count > 300 { samples.removeFirst(samples.count - 300) }
         let base = samples.map { $0.offset }.min() ?? offset
-        lastTrusted = samples.filter { $0.offset - base < Self.agree }.count >= 2
-        if let d = defaults { d.set(base, forKey: Keys.base); d.set(Double(p.ms), forKey: Keys.ms); d.set(now, forKey: Keys.at); d.set(lastTrusted, forKey: Keys.ok) }
+        let near = samples.filter { $0.offset - base < Self.agree }.map(\.at)
+        lastTrusted = near.count >= 2 && near.max()!.timeIntervalSince(near.min()!) >= Self.confirmSpread
+        if let d = defaults {
+            d.set(base, forKey: Keys.base); d.set(Double(p.ms), forKey: Keys.ms); d.set(now, forKey: Keys.at); d.set(lastTrusted, forKey: Keys.ok)
+            // Опора без имени моста не хранится: после перезапуска её не с чем было бы сверить.
+            if let b = boot { d.set(b, forKey: Keys.boot) } else { d.removeObject(forKey: Keys.boot) }
+        }
         let delay = offset - base
         return delay > Self.maxDelay ? 0 : max(0, delay)
+    }
+}
+
+/// Номер включения моста из «@ok diag … boot N …» (прошивка 2.1 и новее).
+enum BridgeDiag {
+    static func boot(_ text: String) -> Int? {
+        let w = text.split(separator: " ")
+        guard w.first == "diag", let i = w.firstIndex(of: "boot"), i + 1 < w.count else { return nil }
+        return Int(w[i + 1])
     }
 }
 

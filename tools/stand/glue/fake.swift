@@ -20,6 +20,8 @@ final class FakeLink {
     var pult = PultState()
     var lineDelay = BridgeLineDelay()
     var syncedSeq = 0
+    var bridgeID: String?, bridgeBoot: Int?
+    func identify() { if let id = bridgeID, let b = bridgeBoot { lineDelay.identified("\(id)#\(b)") } }   // как BLEManager
     var out: [String] = []          // команды телефона мосту
     var log: [String] = []
     var pultCourseAsked = false
@@ -52,6 +54,8 @@ final class FakeLink {
                 if e == .resync || (!wasOnline && pult.online) { send("@pult R"); pultCourseAsked = true }
                 onPultEvent?(e)
                 if case .course = e, pultCourseAsked { pultCourseAsked = false; pushPultCourse() }
+            case .logInfo(_, _, _, let id): bridgeID = id; identify()
+            case .ok(let text) where BridgeDiag.boot(text) != nil: bridgeBoot = BridgeDiag.boot(text); identify()
             default: log.append(line)
             }
             return

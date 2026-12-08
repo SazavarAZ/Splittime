@@ -765,10 +765,22 @@ final class BLEManager: NSObject, ObservableObject {
             }
         }
         bridgeID = id
+        identifyLineDelay()
+    }
+
+    /// Номер включения моста из «@diag»: вместе с адресом платы называет, от какого моста и включения опора
+    /// задержки строк (запасной мост или перезагрузка — другая опора).
+    private var bridgeBoot: Int?
+    /// «@diag» запрошен приложением само (при подключении) — ответ не выводить в журнал связи.
+    private var diagAuto = false
+
+    private func identifyLineDelay() {
+        if let id = bridgeID, let b = bridgeBoot { lineDelay.identified("\(id)#\(b)") }
     }
 
     /// Мост на связи (по Bluetooth или Wi-Fi): пароль, состояние, пропущенные результаты.
     fileprivate func bridgeBecameReady() {
+        lineDelay.connected()   // может быть другой мост или он перезагрузился — прежняя опора ждёт «@loginfo» и «@diag»
         let pw = bridgePassword
         if !pw.isEmpty, pw == rejectedBridgePassword {
             // Этот пароль мост уже отверг: не повторять его при каждом переподключении — иначе телефон со старым
@@ -820,6 +832,11 @@ final class BLEManager: NSObject, ObservableObject {
         // Журнал запрашиваем после «@loginfo»: в нём адрес моста, а счётчик у каждого моста свой.
         pendingLogRequest = full
         sendSequence(["@time \(ms)", "@loginfo"], interval: 0.25)
+        // Номер включения моста — для опоры задержки строк (прошивка 2.1 и новее; старая просто не ответит).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.diagAuto = true
+            self?.send("@diag", quiet: true)
+        }
         // Старая прошивка без «@loginfo»: через 2 с запрашиваем журнал по общему счётчику.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.requestPendingLog() }
     }
@@ -1748,6 +1765,8 @@ final class BLEManager: NSObject, ObservableObject {
         bridgeLog = BridgeLogStatus()
         reloadingRestartedLog = false
         bridgeID = nil
+        bridgeBoot = nil
+        lineDelay.connected()
         pendingLogRequest = nil
         sensorConfig = nil
     }
@@ -1865,6 +1884,11 @@ final class BLEManager: NSObject, ObservableObject {
             if words.count == 4, words[0] == "phones", words[2] == "authed", let n = Int(words[3]) {
                 bridgePhones = n
                 return
+            }
+            if let b = BridgeDiag.boot(text) {
+                bridgeBoot = b
+                identifyLineDelay()
+                if diagAuto { diagAuto = false; return }
             }
             passwordChangeReply(ok: true, text: text)
             if text != "time" { addLog(.info, "мост: OK " + text) }

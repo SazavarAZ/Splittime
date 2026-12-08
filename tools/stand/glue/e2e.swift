@@ -40,7 +40,7 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     var t: UInt32 = 0
     func handle(_ line: String) {
             if line == "@auth required", needAuth { needAuth = false; link.send("@auth skiliberty") }
-            else if line == "@auth ok" { if c.restartOnAuth, t > 20000 { restartApp() }; link.send("@time \(Int64(Date().timeIntervalSince1970 * 1000))"); link.send("@log \(link.syncedSeq)") }
+            else if line == "@auth ok" { if c.restartOnAuth, t > 20000 { restartApp() }; link.send("@time \(Int64(Date().timeIntervalSince1970 * 1000))"); link.send("@loginfo"); link.send("@diag"); link.send("@log \(link.syncedSeq)") }
             if c.noStamps, line.hasPrefix("@ts ") { return }   // и при трассировке: раньше она шла с отметками
             if ProcessInfo.processInfo.environment["TRACE"] == "\(seed)" { let before = session.onCourse.map { "\($0.bib)@" + String(format: "%.1f", (($0.crossedAt ?? $0.startedAt).timeIntervalSince1970 - base)) }.joined(separator: ","); link.received(line); let after = session.onCourse.map { "\($0.bib)@" + String(format: "%.1f", (($0.crossedAt ?? $0.startedAt).timeIntervalSince1970 - base)) }.joined(separator: ","); print(String(format: "%8.2f", Double(t) / 1000), line, before != after ? "   [трасса: \(after)]" : "") }
             else if c.noStamps, line.hasPrefix("@ts ") { }
@@ -52,7 +52,7 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
         for line in chunk { handle(line) }; chunk.removeAll(); link.chunkSensorLines = 0 }
     func pump() { while true { let l = readLine()
         if l.hasPrefix("E ") { flushChunk(); t = UInt32(l.dropFirst(2)) ?? t; vclockSet(base + Double(t) / 1000); return }
-        if l == "C" { needAuth = true; continue }
+        if l == "C" { needAuth = true; link.lineDelay.connected(); link.bridgeID = nil; link.bridgeBoot = nil; continue }   // новое подключение к мосту — как BLEManager
         if l.hasPrefix("L "), c.bytes > 0 {
             var data = Data((String(l.dropFirst(2)) + "\r\n").utf8)
             var lines: [String] = []

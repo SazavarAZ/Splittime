@@ -2477,6 +2477,60 @@ final class ScoreboardTests: XCTestCase {
         d.stamp(ms: 1_000, at: t0.addingTimeInterval(100)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(100)), 0)
     }
 
+    /// Аудит 08.12.2026: опора задержки хранилась без имени моста. Запасной мост, включённый на 2 минуты позже
+    /// основного, давал «задержку» 120 с у строк без задержки, и оценка считалась надёжной. Теперь опора — для
+    /// «адрес#номер включения» и возвращается после подключения, только когда мост назвал себя тем же.
+    func testBridgeLineDelayBoundToBridge() {
+        let suite = "delay-\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: suite)!
+        defer { ud.removePersistentDomain(forName: suite) }
+        let t0 = Date().addingTimeInterval(-600)
+        func line(_ d: inout BridgeLineDelay, ms: Double, at t: Date) -> TimeInterval {
+            d.stamp(ms: UInt64(ms * 1000), at: t); return d.lineArrived(at: t)
+        }
+        // Основной мост AA, включение 7: две строки без задержки — опора подтверждена.
+        var d = BridgeLineDelay(defaults: ud)
+        d.connected(); d.identified("AA#7", at: t0)
+        XCTAssertEqual(line(&d, ms: 300, at: t0), 0, accuracy: 1e-6)
+        XCTAssertEqual(line(&d, ms: 310, at: t0.addingTimeInterval(10)), 0, accuracy: 1e-6)
+        XCTAssertTrue(d.lastTrusted)
+
+        // Перезапуск приложения, тот же мост: первая строка пришла пачкой после рывка (9 с) — опора прежняя.
+        var same = BridgeLineDelay(defaults: ud)
+        same.connected(); same.identified("AA#7")
+        let t1 = t0.addingTimeInterval(400)
+        XCTAssertEqual(line(&same, ms: 300 + 400 - 9, at: t1), 9, accuracy: 1e-3)
+        XCTAssertTrue(same.lastTrusted)
+
+        // Запасной мост BB, включён на 2 минуты позже основного; строки без задержки.
+        var spare = BridgeLineDelay(defaults: ud)
+        spare.connected()
+        let t2 = t0.addingTimeInterval(500)
+        let up = 300 + 500 - 120.0
+        XCTAssertEqual(line(&spare, ms: up, at: t2), 0, accuracy: 1e-6)            // ещё не назвал себя: только свежие строки
+        XCTAssertFalse(spare.lastTrusted)
+        spare.identified("BB#3", at: t2)
+        XCTAssertEqual(line(&spare, ms: up + 15, at: t2.addingTimeInterval(15)), 0, accuracy: 1e-6)
+        XCTAssertTrue(spare.lastTrusted)
+        // Две строки одной пачкой (рывок Wi-Fi) опору не подтверждают.
+        var burst = BridgeLineDelay()
+        XCTAssertEqual(line(&burst, ms: 100, at: t2), 0, accuracy: 1e-6)
+        XCTAssertEqual(line(&burst, ms: 100.5, at: t2.addingTimeInterval(0.1)), 0, accuracy: 0.5)
+        XCTAssertFalse(burst.lastTrusted)
+
+        // Основной мост перезагрузился (включение 8), приложение не перезапускали: прежняя опора не годится.
+        var rebooted = BridgeLineDelay(defaults: ud)
+        rebooted.connected(); rebooted.identified("AA#7", at: t0)
+        _ = line(&rebooted, ms: 320, at: t0.addingTimeInterval(20))
+        rebooted.connected(); rebooted.identified("AA#8", at: t0.addingTimeInterval(200))
+        XCTAssertEqual(line(&rebooted, ms: 600, at: t0.addingTimeInterval(200)), 0, accuracy: 1e-6)
+        XCTAssertFalse(rebooted.lastTrusted)
+
+        XCTAssertEqual(BridgeDiag.boot("diag ver 2.9 08.12.2026 boards 2 up 812 boot 45 reset питание"), 45)
+        XCTAssertNil(BridgeDiag.boot("diag ver 2.9 up 812"))
+        XCTAssertNil(BridgeDiag.boot("пароль установлен boot 4"))
+    }
+
     /// Стартовый список в пульт (08.12.2026): порядок списка, без повторов, № 999 и тех, кто на трассе;
     /// при добавлении — без стоящих в очереди и не больше, чем поместится; команды по 40 номеров.
     /// Прогон 08.12 (40 прогонов): версия «2.10» как дробь — 2.1, и новый пульт считался бы старым.
