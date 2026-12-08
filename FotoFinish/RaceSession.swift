@@ -177,9 +177,11 @@ final class RaceSession: ObservableObject {
     func lateSensorStart(number: Int?, at date: Date, journalBib: Int? = nil) {
         if variant == .turn, let number {
             // Последовательный старт: номер — из строки датчика; спортсмена взвели раньше, он на своём месте.
+            // Номера нет на трассе — заводим, только если и запись журнала говорит тот же номер: одной строке
+            // датчика без взведённого не верим (случайное пересечение калитки, прогон 26–27.11).
             if let i = onCourse.firstIndex(where: { $0.bib == number && $0.crossedAt == nil }) {
                 onCourse[i].crossedAt = date
-            } else {
+            } else if journalBib == number {
                 addMissedStart(number, at: date)
             }
             return

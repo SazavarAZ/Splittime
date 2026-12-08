@@ -456,10 +456,13 @@ final class ModeEdgeTests: XCTestCase {
         // Старт раньше уже стоящих — встаёт по порядку пересечения.
         s.lateSensorStart(number: nil, at: t0.addingTimeInterval(-5), journalBib: 7)
         XCTAssertEqual(s.onCourse.map(\.bib), [7, 12, 20])
-        // Последовательный старт: номер из строки датчика, взведённого нет — тоже заводится.
+        // Последовательный старт: номер из строки датчика, взведённого нет — заводится, только если запись журнала
+        // говорит тот же номер (одной строке датчика не верим — см. testLateJournalStartTurn).
         let t = session()
         t.variant = .turn
-        t.lateSensorStart(number: 5, at: t0)
+        t.lateSensorStart(number: 5, at: t0, journalBib: 6)
+        XCTAssertTrue(t.onCourse.isEmpty)
+        t.lateSensorStart(number: 5, at: t0, journalBib: 5)
         XCTAssertEqual(t.onCourse.map(\.bib), [5])
     }
 
