@@ -1406,6 +1406,8 @@ struct SkiRaceView: View {
                     RoundAction(title: "Лазер", code: "#l", systemImage: "scope", color: .blue) {
                         ble.send(Cmd.laser)
                     }
+                    .disabled(ble.pultHoldsSensor)   // настройка лазера сняла бы взвод пульта
+                    .opacity(ble.pultHoldsSensor ? 0.45 : 1)
                 }
                 .disabled(!ble.canSendToSensor)
                 .opacity(ble.canSendToSensor ? 1 : 0.45)

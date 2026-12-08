@@ -466,6 +466,27 @@ final class ModeEdgeTests: XCTestCase {
         XCTAssertEqual(t.onCourse.map(\.bib), [5])
     }
 
+    /// Стресс-тест 08.12.2026: строка старта, опоздавшая на рывке связи, приходит уже после «СТАРТ» следующему —
+    /// старт достаётся тому, кого взвели до пересечения, а не последнему взведённому.
+    func testLateStartLineGoesToArmedBeforeCrossing() {
+        let s = session()
+        s.variant = .timeTrial
+        let t0 = Date().addingTimeInterval(-60)
+        s.started(1, at: t0)
+        s.started(2, at: t0.addingTimeInterval(6))       // «СТАРТ» второму, а строка старта первого ещё в пути
+        s.sensorStarted(at: t0.addingTimeInterval(2))    // момент пересечения по часам датчика
+        XCTAssertNotNil(s.onCourse.first { $0.bib == 1 }?.crossedAt)
+        XCTAssertNil(s.onCourse.first { $0.bib == 2 }?.crossedAt)
+        s.sensorStarted(at: t0.addingTimeInterval(8))
+        XCTAssertNotNil(s.onCourse.first { $0.bib == 2 }?.crossedAt)
+        // Часы датчика сбились (пересечение «раньше» всех взводов) — как раньше, последний взведённый.
+        let u = session()
+        u.variant = .timeTrial
+        u.started(5, at: t0.addingTimeInterval(10))
+        u.sensorStarted(at: t0)
+        XCTAssertNotNil(u.onCourse.first?.crossedAt)
+    }
+
     /// Перепроверка 08.12.2026: запись журнала о старте, пришедшая после финиша (старт и финиш — событиями пульта),
     /// и список пульта не возвращают на трассу финишировавшего или снятого кнопкой; новый старт после снятия — заводится.
     func testMissedStartSkipsFinishedAndRemoved() {

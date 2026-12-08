@@ -144,7 +144,13 @@ final class RaceSession: ObservableObject {
             return
         }
         // Обойдённый следующим «СТАРТ» уже не стартует — старт ему не отдаём (раньше доставался «соседу»).
-        guard let i = onCourse.lastIndex(where: { $0.crossedAt == nil && $0.passedOver != true }) else { return }
+        // Старт — последнего взведённого ДО момента пересечения (с запасом 1 с на часы датчика): строка старта,
+        // опоздавшая на рывке связи, приходила уже после «СТАРТ» следующему и отмечала его, а не того, кто ушёл
+        // (стресс-тест 08.12.2026: «По времени», старты через 5–8 с, рывки 20% — 19% чужих номеров без пометки).
+        // Взведённых до пересечения нет (часы датчика сбились) — как раньше, последний взведённый.
+        let waiting: (Starter) -> Bool = { $0.crossedAt == nil && $0.passedOver != true }
+        guard let i = onCourse.lastIndex(where: { waiting($0) && $0.startedAt <= date.addingTimeInterval(1) })
+                ?? onCourse.lastIndex(where: waiting) else { return }
         markCrossed(i, at: date)
         lastStartAt = date
     }

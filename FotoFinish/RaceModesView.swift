@@ -441,6 +441,9 @@ struct ModeControls: View {
                 RoundAction(title: "Лазер", code: "#l", systemImage: "scope", color: .blue) {
                     ble.send(Cmd.laser)
                 }
+                // Настройка лазера сняла бы взвод пульта (перепроверка 08.12.2026).
+                .disabled(ble.pultHoldsSensor)
+                .opacity(ble.pultHoldsSensor ? 0.45 : 1)
                 if variant == .turn {
                     RoundAction(title: "DNF", code: "#u", systemImage: "xmark.octagon", color: Theme.accent) {
                         ble.send(Cmd.dnf)
