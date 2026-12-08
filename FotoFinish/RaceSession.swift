@@ -309,11 +309,16 @@ final class RaceSession: ObservableObject {
     ///    чем за полсекунды до финиша, а финиш по времени заезда должен был быть раньше её прихода, —
     ///    живой финиш так прийти не может, это пачка. Номер — первого стартовавшего, момент финиша неизвестен.
     /// Подходят несколько — пометка «по времени подходят два старта».
+    static let lateLineMax: TimeInterval = 30
+
     func lateFinisher(runTime: Double, at now: Date) -> (bib: Int, finishedAt: Date, ambiguous: Bool, exact: Bool)? {
         let crossed = onCourse.compactMap { s in s.crossedAt.map { (bib: s.bib, at: $0) } }.sorted { $0.at < $1.at }
         if inLateBurst(now) {
+            // Живая строка опаздывает не больше, чем мост держит её для телефона (12 с), — с запасом 30 с. Раньше нижней
+            // границы не было: сошедший без отметки, давно стоящий «на трассе», получал чужой финиш «из пачки», а его момент
+            // уходил на минуты назад, и запись журнала потом не узнавала этот финиш — второй финиш (стенд, мост 2.7).
             let fits = crossed.map { (bib: $0.bib, at: $0.at.addingTimeInterval(runTime)) }
-                .filter { $0.at <= now.addingTimeInterval(Self.matchTolerance) }
+                .filter { $0.at <= now.addingTimeInterval(Self.matchTolerance) && $0.at >= now.addingTimeInterval(-Self.lateLineMax) }
             if let first = fits.first { return (first.bib, first.at, fits.count > 1, true) }
         }
         guard let lastLine = lastStartLineAt, now.timeIntervalSince(lastLine) >= 0,

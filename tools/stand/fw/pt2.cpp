@@ -73,5 +73,24 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 70; i++) { B.up = true; B.line(startLine(100 + i)); B.up = false; step(30); typeBib(200 + i % 50); key('A'); }
     B.up = true; step(60000); std::set<std::string> u; for (auto& e : B.events) if (e[0] == 'S') u.insert(e); int s = (int)u.size();
     if (s != 70) V.bad("дошло стартов " + std::to_string(s) + " из 70"); }
+
+  V.cur = "пульт: настройка в окне «СТАРТ!» без защиты приложения — отсчёт заново";
+  for (int r = 0; r < N; r++) { V.run(); boot(); step(2500); B.app("Z 6"); B.app("L a 71 72"); step(300);
+    for (int i = 0; i < 400 && cdState != CD_GATE; i++) step(25);
+    S.cmd("#o3"); B.app("H 3"); step(200);
+    if (cdState == CD_GATE) V.bad("после настройки пульт всё ещё ждёт калитку");
+    size_t n0 = S.cmds.size(); step(12000); bool n = false, t = false; for (size_t i = n0; i < S.cmds.size(); i++) { n |= S.cmds[i] == "#n071"; t |= n && S.cmds[i] == "#T"; }
+    if (!t) V.bad("номер и «Старт готов» не повторены"); }
+  V.cur = "пульт: мост не подтверждает «Старт готов» — сигнала СТАРТ нет";
+  for (int r = 0; r < N; r++) { V.run(); boot(); step(2500); B.app("Z 6"); B.app("L a 73"); step(300); B.noAcks = true; size_t e0 = B.events.size();
+    step(15000); bool g = false; for (size_t i = e0; i < B.events.size(); i++) g |= B.events[i][0] == 'G';
+    if (g) V.bad("сигнал СТАРТ без подтверждения команд"); B.noAcks = false; }
+  V.cur = "пульт: в очереди ровно 60";
+  for (int r = 0; r < N; r++) { V.run(); boot(); step(2500); std::string l = "L a"; for (int i = 1; i <= 75; i++) l += " " + std::to_string(i); B.app(l); step(500);
+    if (qn != 60) V.bad("в очереди " + std::to_string(qn)); }
+  V.cur = "пульт: «B» с номером снимает именно его";
+  for (int r = 0; r < N; r++) { V.run(); boot(); step(2500); B.line(startLine(21)); step(200); B.line(startLine(22)); step(200); B.line(startLine(23)); step(200);
+    key('2'); key('2'); key('B', 1200); step(300); bool has22 = false; for (int i = 0; i < cn; i++) has22 |= course[i].bib == 22;
+    if (has22 || cn != 2) V.bad("снят не тот: на трассе " + std::to_string(cn)); }
   for (auto& [k, v] : V.runs) printf("%-60s прогонов %4d  нарушений %d\n", k.c_str(), v, V.n[k]);
 }

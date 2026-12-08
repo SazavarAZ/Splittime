@@ -21,6 +21,16 @@ M=[
  ('интервал от старта не соблюдается', 'uint32_t ready = lastStartMs ? lastStartMs + (uint32_t)queueArr[0].sec * 1000 : 0;\n    uint32_t earliest', 'uint32_t ready = 0;\n    uint32_t earliest'),
  ('пустая O стирает трассу', "if (a.indexOf(':') < 0) return;", ''),
  ('W правит не тот результат', 'if (results[i].bib == was) {', 'if (results[i].bib != was) {'),
+ ('меню 3 снова без номера', 'if (qn > 0 && !armed) {\n        char n[8];', 'if (false) {\n        char n[8];'),
+ ('отмена взвода не сбрасывает взвод в паузе', '  if (cdState == CD_COUNT || cdState == CD_GATE) cdState = CD_IDLE;\n  armAt = 0; armed = false;   // и в паузе', '  if (cdState == CD_COUNT || cdState == CD_GATE) { cdState = CD_IDLE; armAt = 0; armed = false; }   // и в паузе'),
+ ('ждём калитку не отменяется настройкой', 'if (cdState == CD_COUNT || cdState == CD_GATE) cdState = CD_IDLE;\n  armAt = 0; armed = false;   // и в паузе', 'if (cdState == CD_COUNT) cdState = CD_IDLE;\n  armAt = 0; armed = false;   // и в паузе'),
+ ('очередь при загрузке с повторами', 'bool skip = b == 0;', 'bool skip = false;'),
+ ('трасса при загрузке с повторами', 'if (b > 0 && !dup) course[cn++]', 'if (b > 0) course[cn++]'),
+ ('старт при неподтверждённой команде ждёт вечно', 'if (-left > 3000) {', 'if (false) {'),
+ ('очередь до 59 вместо 60', 'if (bib == 0 || qn >= QMAX) continue;', 'if (bib == 0 || qn >= QMAX - 1) continue;'),
+ ('очередь пульта: Q на трассе принимается', '  for (int i = 0; i < cn; i++) if (course[i].bib == bib) { flash("" + String(bib) + " НА ТРАССЕ"); beep(200); return; }', ''),
+ ('L: номер на трассе попадает в очередь', '    for (int i = 0; i < cn && !dup; i++) dup = course[i].bib == bib;\n    if (dup) continue;', '    if (dup) continue;'),
+ ('сход снимает не того', 'for (int i = 0; i < cn; i++) if (course[i].bib == bib) idx = i;', 'for (int i = 0; i < cn; i++) if (course[i].bib != bib) idx = i;'),
 ]
 only=sys.argv[1:] 
 killed=0; tot=0
@@ -30,8 +40,8 @@ for name,a,b in M:
     tot+=1
     open(SRC,'w').write(orig.replace(a,b,1))
     try:
-        subprocess.run('./mk.sh >/dev/null && g++ -std=c++17 -O1 -w -o mpt pt.cpp && g++ -std=c++17 -O1 -w -o mpt2 pt2.cpp && g++ -std=c++17 -O1 -w -o mtw2 tw2.cpp', shell=True, check=True)
-        out=subprocess.run('timeout 600 ./mpt 41 15; timeout 600 ./mpt2 41 12; timeout 300 ./mtw2 5 12', shell=True, capture_output=True, text=True).stdout
+        subprocess.run('./mk.sh >/dev/null && g++ -std=c++17 -O1 -w -o mpt pt.cpp && g++ -std=c++17 -O1 -w -o mpt2 pt2.cpp && g++ -std=c++17 -O1 -w -o mtw2 tw2.cpp && g++ -std=c++17 -O1 -w -fpermissive -o mtw6 tw6.cpp', shell=True, check=True)
+        out=subprocess.run('timeout 600 ./mpt 41 15; timeout 600 ./mpt2 41 12; timeout 300 ./mtw2 5 12; timeout 600 ./mtw6 5 3 nvs', shell=True, capture_output=True, text=True).stdout
         caught=[l for l in out.splitlines() if 'нарушений' in l and not l.rstrip().endswith('нарушений 0')]
         if caught: killed+=1; print('убит   ', name, '←', caught[0].split('прогонов')[0].strip())
         else: print('ВЫЖИЛ ', name)

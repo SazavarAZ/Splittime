@@ -2814,4 +2814,25 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertTrue(s.onCourse.contains { $0.bib == 9 && $0.crossedAt != nil })
     }
 
+    /// Пачка опоздавших строк: давно стоящий «на трассе» (сошёл без отметки) чужой финиш не получает — строка не опаздывает
+    /// больше 30 с. Раньше он брал финиш, его момент уходил на минуты назад, и запись журнала давала второй финиш.
+    func testLateBurstIgnoresLongGoneRider() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "lb-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = .ski
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        s.started(14, at: t0, crossed: true)                       // сошёл без отметки, давно на трассе
+        s.started(26, at: t0.addingTimeInterval(160), crossed: true)
+        let now = t0.addingTimeInterval(200)
+        s.noteLateLine(at: now)
+        let late = s.lateFinisher(runTime: 39.0, at: now)
+        XCTAssertEqual(late?.bib, 26)
+        XCTAssertNil(s.lateFinisher(runTime: 5.0, at: now.addingTimeInterval(0.1)).flatMap { $0.bib == 14 ? $0 : nil })
+    }
+
+    /// По Wi-Fi половинка строки ждёт продолжения 3 с: разрезанная в сети строка не уходит двумя «строками».
+    func testTailFlushDelay() {
+        XCTAssertEqual(BLEManager.tailFlushDelay(wifi: true), 3)
+        XCTAssertEqual(BLEManager.tailFlushDelay(wifi: false), 0.35)
+    }
+
 }

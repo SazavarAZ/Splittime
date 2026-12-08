@@ -248,7 +248,9 @@ void loadCourse() {
     int c = item.indexOf(':');
     uint16_t b = (c > 0 ? item.substring(0, c) : item).toInt();
     uint32_t sec = c > 0 ? item.substring(c + 1).toInt() : 0;
-    if (b > 0) course[cn++] = {b, now - (sec < now / 1000UL ? sec : (uint32_t)(now / 1000UL)) * 1000UL};
+    bool dup = false;
+    for (int i = 0; i < cn && !dup; i++) dup = course[i].bib == b;
+    if (b > 0 && !dup) course[cn++] = {b, now - (sec < now / 1000UL ? sec : (uint32_t)(now / 1000UL)) * 1000UL};
     start = semi + 1;
   }
 }
@@ -267,7 +269,12 @@ void loadQueue() {
     if (semi < 0) break;
     String item = s.substring(start, semi);
     int c = item.indexOf(':');
-    if (c > 0) { queueArr[qn].bib = item.substring(0, c).toInt(); queueArr[qn].sec = item.substring(c + 1).toInt(); qn++; }
+    uint16_t b = c > 0 ? item.substring(0, c).toInt() : 0;
+    // Сохранённая очередь могла испортиться (сбой памяти): без нулей, без повторов и без тех, кто уже на трассе.
+    bool skip = b == 0;
+    for (int i = 0; i < qn && !skip; i++) skip = queueArr[i].bib == b;
+    for (int i = 0; i < cn && !skip; i++) skip = course[i].bib == b;
+    if (!skip) { queueArr[qn].bib = b; queueArr[qn].sec = item.substring(c + 1).toInt(); qn++; }
     start = semi + 1;
   }
 }
@@ -1249,8 +1256,8 @@ void setup() {
   channel = prefs.getUChar("ch", 6);
   brightness = prefs.getUChar("bright", 3);
   loadIntervals();
+  loadCourse();   // сначала трасса: из очереди при загрузке отсеиваются те, кто уже на ней
   loadQueue();
-  loadCourse();
 
   oled.begin();
   oled.enableUTF8Print();

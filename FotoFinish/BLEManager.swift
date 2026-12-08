@@ -2000,9 +2000,16 @@ final class BLEManager: NSObject, ObservableObject {
                 self.splitter.flush().forEach(self.received)
             }
             flushWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+            // Мост по Wi-Fi всегда заканчивает строку переводом строки: хвост без него — это строка, разрезанная
+            // в сети (потерянный пакет, повтор через 0,2–1 с). Раньше через 0,35 с половинка уходила как целая
+            // строка: «@logged 17» + « Fin: …» давали второй финиш, «@pult» + « F 24 0:56.17» — запись-мусор
+            // (стенд, поток байтов с паузами). Датчику без перевода строки (Bluetooth напрямую) — по-прежнему 0,35 с.
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.tailFlushDelay(wifi: linkKind == .wifi), execute: work)
         }
     }
+
+    /// Через сколько секунд хвост без перевода строки считается целой строкой.
+    static func tailFlushDelay(wifi: Bool) -> TimeInterval { wifi ? 3 : 0.35 }
 
     private func hapticError() {
         UINotificationFeedbackGenerator().notificationOccurred(.error)

@@ -2,7 +2,8 @@
 #include "world.h"
 #include <iostream>
 static std::string stamp(uint32_t ms) { char b[64]; uint32_t s = 36000 + ms / 1000; snprintf(b, 64, "26/12/08 %02u-%02u-%02u", s / 3600 % 24, s / 60 % 60, s % 60); return b; }
-static std::string fin(uint32_t cs) { char b[40]; snprintf(b, 40, "Fin: %02u-%02u-%02u-%02u", cs / 360000, cs / 6000 % 60, cs / 100 % 60, cs % 100); return b; }
+static int g_resFmt = 0;
+static std::string fin(uint32_t cs) { if (g_resFmt) { char b[40]; snprintf(b, 40, "Res: %02u:%02u:%02u:%02u", cs / 360000, cs / 6000 % 60, cs / 100 % 60, cs % 100); return b; } char b[40]; snprintf(b, 40, "Fin: %02u-%02u-%02u-%02u", cs / 360000, cs / 6000 % 60, cs / 100 % 60, cs % 100); return b; }
 struct Rider { int bib; uint32_t cross; uint32_t rtCs; bool dnf; bool started; bool finished; };
 int main(int argc, char** argv) {
   uint64_t seed = argc > 1 ? atoll(argv[1]) : 1; rng.seed(seed);
@@ -16,6 +17,9 @@ int main(int argc, char** argv) {
   uint32_t sensorBack = 0;
   int jitterP = argc > 10 ? atoi(argv[10]) : 0;   // 1/N за секунду: рывок Wi-Fi телефона 0,3–4 с (строки приходят пачкой)
   uint32_t jitterUntil = 0;
+  int resFmt = argc > 11 ? atoi(argv[11]) : 0;     // 1 — датчик 3.3 пишет «Res: 00:00:31:48»
+  int fixedRt = argc > 12 ? atoi(argv[12]) : 0;    // >0 — у всех одинаковое время заезда (сотые)
+  g_resFmt = resFmt;
   bootWorld(); phones.clear();
   Phone* ph = new Phone(); ph->pings = true; phones.push_back(ph); ph->connect(0x0204A8C0);
   std::vector<Rider> riders; std::map<int, uint32_t> gateAt; std::map<int, uint32_t> wentAt; size_t seenG = 0;
@@ -41,7 +45,7 @@ int main(int argc, char** argv) {
       g_dev = &bd;
       for (auto it = gateAt.begin(); it != gateAt.end();) {
         if ((int32_t)(g_ms - it->second) >= 0) {
-          Rider r{it->first, g_ms, (uint32_t)(rtMin * 100 + R((rtMax - rtMin) * 100)), dnfP && R(dnfP) == 0, SB.armed && SB.linked, false};
+          Rider r{it->first, g_ms, (uint32_t)(fixedRt ? fixedRt : rtMin * 100 + R((rtMax - rtMin) * 100)), dnfP && R(dnfP) == 0, SB.armed && SB.linked, false};
           if (!SB.armed && getenv("WHY")) { fprintf(stderr, "№ %d ушёл без взвода t=%u радио %d мост_у_пульта %d датчик_у_пульта %d; датчику:", it->first, g_ms, airUp, (g_dev = &pd, pfw::bridgeOnline), pfw::sensorConnected); g_dev = &bd; for (size_t k = SB.cmds.size() > 5 ? SB.cmds.size() - 5 : 0; k < SB.cmds.size(); k++) fprintf(stderr, " %s", SB.cmds[k].c_str()); fprintf(stderr, "\n"); }
           if (SB.armed && SB.linked) { char b[80]; snprintf(b, 80, "Start %d: %s", SB.num, stamp(g_ms).c_str()); SB.line(b); SB.armed = false; }
           riders.push_back(r); wentAt[it->first] = g_ms; it = gateAt.erase(it);

@@ -28,7 +28,7 @@ struct Sensor {
 
 // Поддельный мост: отвечает на H и P, подтверждает D, раздаёт события, шлёт пульту строки и команды.
 struct Bridge {
-  bool up = true; double drop = 0; bool sensorOn = true, phoneOn = true;
+  bool up = true; double drop = 0; bool sensorOn = true, phoneOn = true; bool noAcks = false;
   std::vector<std::string> events;          // «E…» от пульта (уже без повторов), в порядке прихода
   std::set<uint16_t> seen; Sensor* sensor = nullptr;
   uint16_t seq = 100; std::map<uint16_t, std::string> unacked; std::map<uint16_t, uint32_t> sentAt;
@@ -48,7 +48,7 @@ struct Bridge {
     if (s[0] == 'K') { uint16_t q = (uint16_t)strtoul(s.c_str() + 1, nullptr, 16); unacked.erase(q); return; }
     if (s[0] == 'D' && s.size() >= 6) {
       uint16_t q = (uint16_t)strtoul(s.substr(1, 4).c_str(), nullptr, 16);
-      char k[8]; snprintf(k, 8, "K%04X", q); toPult(k);
+      char k[8]; snprintf(k, 8, "K%04X", q); if (!noAcks) toPult(k);
       if (seen.count(q)) return; seen.insert(q);
       char kind = s[5]; std::string body = s.substr(6);
       if (kind == 'E') events.push_back(body);

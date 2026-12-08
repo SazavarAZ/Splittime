@@ -3,10 +3,16 @@
 #include "glob.cpp"
 #include "bglob.cpp"
 namespace bfw {
-#include "bridge.cpp"
+#ifndef BRIDGE_SRC
+#define BRIDGE_SRC "bridge.cpp"
+#endif
+#include BRIDGE_SRC
 }
 namespace pfw {
-#include "pult.cpp"
+#ifndef PULT_SRC
+#define PULT_SRC "pult.cpp"
+#endif
+#include PULT_SRC
 }
 #include <random>
 #include <set>
