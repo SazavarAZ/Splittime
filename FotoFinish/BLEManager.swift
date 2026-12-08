@@ -517,6 +517,20 @@ final class BLEManager: NSObject, ObservableObject {
     }
     static let pultResyncHold: TimeInterval = 5
 
+    /// Последнее предупреждение моста («@warn …») — карточка на экране тренировки, пока её не скроют.
+    @Published var bridgeWarning: (text: String, at: Date)?
+
+    /// Номер, которому пульт только что дал сигнал «СТАРТ» (ждёт калитку, не дольше `pultGateWindow`).
+    var pultGateOpen: Int? {
+        guard pult.online, !demoMode else { return nil }
+        return Self.gateOpen(pult, now: Date())
+    }
+    static let pultGateWindow: TimeInterval = 10
+    static func gateOpen(_ p: PultState, now: Date) -> Int? {
+        guard let b = p.waitingGate, let at = p.waitingGateAt, now.timeIntervalSince(at) < pultGateWindow else { return nil }
+        return b
+    }
+
     /// Датчик меняет режим после сброса — «СТАРТ» и «Старт готов» закрыты.
     @Published private(set) var sensorSwitching = false
 
@@ -744,7 +758,12 @@ final class BLEManager: NSObject, ObservableObject {
     /// Мост на связи (по Bluetooth или Wi-Fi): пароль, состояние, пропущенные результаты.
     fileprivate func bridgeBecameReady() {
         let pw = bridgePassword
-        if !pw.isEmpty {
+        if !pw.isEmpty, pw == rejectedBridgePassword {
+            // Этот пароль мост уже отверг: не повторять его при каждом переподключении — иначе телефон со старым
+            // паролем копит неверные попытки, и мост блокирует вход всем, в том числе оператору (стенд 08.12.2026).
+            bridgeAuthFailed = true
+            addLog(.error, "мост не принял сохранённый пароль — введите новый: Настройки → Мост и связь → Пароль моста")
+        } else if !pw.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 self?.authRetried = true
                 self?.send("@auth \(pw)")
@@ -869,6 +888,8 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
     static let bridgePasswordAccount = "bridge.password"
+    /// Пароль, который мост отверг («@auth fail»): сам его больше не шлём, пока пользователь не введёт другой.
+    private var rejectedBridgePassword: String?
 
     /// Заводской пароль моста и его сети (BRIDGE_PASS_DEFAULT и WIFI_AP_PASS в прошивке).
     static let defaultBridgePassword = "skiliberty"
@@ -1251,6 +1272,13 @@ final class BLEManager: NSObject, ObservableObject {
             return
         }
         if text.lowercased() == "@scan" { markBridgeScanning() }
+        // Пульт дал сигнал «СТАРТ» и ждёт калитку: настройка датчика сейчас сняла бы взвод, и спортсмен,
+        // уже уходящий по сигналу, остался бы без строки «Start» (стенд прошивки пульта 08.12.2026).
+        if !toBridge, Self.isSettingCommand(text), let bib = pultGateOpen {
+            addLog(.error, String(format: "Пульт выпускает № %03d — настройка датчика %@ не отправлена, повторите через несколько секунд", bib, shown))
+            hapticError()
+            return
+        }
 
         // Служебные команды мосту всегда с переводом строки: по Wi-Fi мост делит поток на строки.
         let ending = toBridge && lineEnding == .none ? "\r\n" : lineEnding.suffix
@@ -1907,15 +1935,17 @@ final class BLEManager: NSObject, ObservableObject {
             bridgeLog.totalBytes = total
         case .authOK:
             bridgeAuthFailed = false
+            rejectedBridgePassword = nil
             joinOffered = false   // новое подключение — предложение «Идёт тренировка» можно показать снова
             addLog(.info, "мост: пароль принят")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.syncBridgeLog() }
         case .authFailed:
             bridgeAuthFailed = true
+            rejectedBridgePassword = bridgePassword
             addLog(.error, "мост: неверный пароль. Проверьте: Настройки → Мост и связь → Пароль моста")
             hapticError()
         case .authRequired:
-            if !bridgePassword.isEmpty && !authRetried {
+            if !bridgePassword.isEmpty && !authRetried && bridgePassword != rejectedBridgePassword {
                 authRetried = true
                 send("@auth \(bridgePassword)")
             } else if bridgePassword.isEmpty {
@@ -1928,6 +1958,11 @@ final class BLEManager: NSObject, ObservableObject {
             if let who { addLog(.info, "мост: телефон \(who) просит роль оператора") }
         case .stamp(let ms):
             lineDelay.stamp(ms: ms, at: Date())
+        case .warning(let text):
+            // Раньше «@warn» шло в журнал терминала обычной строкой, и на старте его никто не видел (прогон 08.12.2026).
+            addLog(.error, "мост: " + Self.maskSecrets(text))
+            bridgeWarning = (Self.maskSecrets(text), Date())
+            hapticError()
         case .other:
             addLog(.info, "мост: " + Self.maskSecrets(raw))
         }

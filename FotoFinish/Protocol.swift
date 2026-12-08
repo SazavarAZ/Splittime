@@ -81,6 +81,8 @@ enum BridgeMessage: Equatable {
     case operatorRequest(String?)  // роль оператора просит другой телефон (адрес); nil — запрос снят
     /// «@ts <мс>» — мост 2.8 перед каждой строкой датчика: когда она пришла на мост, по часам моста (мс с включения).
     case stamp(UInt64)
+    /// «@warn …» — мост предупреждает (журнал не записал, связь с датчиком оборвалась, перезагрузка…).
+    case warning(String)
     case other(String)
 
     static func parse(_ line: String) -> BridgeMessage? {
@@ -139,6 +141,8 @@ enum BridgeMessage: Equatable {
             return .logDone(count: p.count > 2 ? Int(p[2]) ?? 0 : 0, last: p.count > 3 ? Int(p[3]) ?? 0 : 0)
         case "@pong":
             return .pong
+        case "@warn":
+            return .warning(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
         case "@ts":
             guard let ms = UInt64(arg1) else { return .other(line) }
             return .stamp(ms)
@@ -700,6 +704,8 @@ struct PultState: Equatable {
     var queue: [PultQueueItem] = []
     var onCourse: [Int] = []
     var waitingGate: Int?
+    /// Когда пульт дал сигнал «СТАРТ» (`waitingGate`): настройки датчика в эти секунды не шлём.
+    var waitingGateAt: Date?
     /// Когда пульт заново нашёл мост (событие R): очередь в телефоне стёрта до её повторной присылки.
     var resyncAt: Date?
     var firmware: String?                       // версия прошивки пульта (пульт 2.1 и новее)
@@ -724,12 +730,15 @@ struct PultState: Equatable {
             if let i = queue.firstIndex(where: { $0.bib == b }) { queue[i].seconds = s } else { queue.append(PultQueueItem(bib: b, seconds: s)) }
             return "№\(b) в очереди, интервал \(s) с"
         case .removed(let b):
-            queue.removeAll { $0.bib == b }; return "№\(b) убран из очереди"
+            queue.removeAll { $0.bib == b }
+            if waitingGate == b { waitingGate = nil; waitingGateAt = nil }   // убран тот, кому дали «СТАРТ» — калитку больше не ждём
+            return "№\(b) убран из очереди"
         case .countdownDone(let b):
-            waitingGate = b; return "№\(b): сигнал СТАРТ, ждём калитку"
+            waitingGate = b; waitingGateAt = Date(); return "№\(b): сигнал СТАРТ, ждём калитку"
         case .started(let b, let early):
             queue.removeAll { $0.bib == b }
-            if waitingGate == b { waitingGate = nil }
+            if waitingGate == b { waitingGate = nil; waitingGateAt = nil }
+            onCourse.removeAll { $0 == b }   // повторный старт того же номера (Classic) — без дубля, как у пульта
             onCourse.append(b)
             return early ? "№\(b) ушёл РАНО (до конца отсчёта)" : "№\(b) стартовал"
         case .finished(let b, let r):
@@ -741,8 +750,8 @@ struct PultState: Equatable {
             onCourse.removeAll { $0 == b }
             results.insert(PultResult(bib: b, result: "DNF", date: Date()), at: 0)
             return "№\(b) сошёл"
-        case .resync: known = true; online = true; queue.removeAll(); resyncAt = Date(); return "пульт подключился"
-        case .courseReset: onCourse.removeAll(); waitingGate = nil; return "сброс на пульте: трасса очищена"
+        case .resync: known = true; online = true; queue.removeAll(); waitingGate = nil; waitingGateAt = nil; resyncAt = Date(); return "пульт подключился"
+        case .courseReset: onCourse.removeAll(); waitingGate = nil; waitingGateAt = nil; return "сброс на пульте: трасса очищена"
         case .command(let c): return "пульт → датчик: \(c)"
         case .version(let v): known = true; firmware = v; return "прошивка пульта \(v)"
         case .course(let list):

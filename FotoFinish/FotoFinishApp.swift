@@ -109,6 +109,9 @@ struct FotoFinishApp: App {
         var pendingLog: [(id: RaceResult.ID, at: Date)] = []
         // Отсечки (t1, t2, …), пришедшие после старта: прикрепляются к следующему финишу.
         var pendingSplits: [Int: Double] = [:]
+        // Финиши пульта, уже принятые: пульт повторяет событие, если подтверждение моста потерялось, а мост после
+        // перезагрузки (или долгой пачки сообщений) не узнаёт повтор — второй «F» давал вторую запись (стенд 08.12.2026).
+        var seenPultFinishes: [(key: String, at: Date)] = []
 
         // Голосом: время, место среди спортсменов этой попытки / тренировки.
         let announce: (RaceResult) -> Void = { [weak store] r in
@@ -283,6 +286,12 @@ struct FotoFinishApp: App {
                 if session.variant == .turn, let number {
                     // Последовательный старт: на трассе несколько человек, номер — из строки датчика.
                     session.started(number, at: crossed, crossed: true)
+                } else if !session.hasWaitingStarter, !session.gateArmedForNobody, let number, number != TrialRun.bib,
+                          ble.pult.waitingGate == number || ble.pult.queue.contains(where: { $0.bib == number }) {
+                    // Старты ведёт пульт, а его «S» нет: пульт был без радио и строку не получил (мост её выбросил) или
+                    // событие ещё в пути. Номер в строке — тот, кого пульт взвёл (#n): он на трассе с этим моментом.
+                    // Раньше старт пропадал, и финиш этого спортсмена доставался другому (сквозной стенд 08.12.2026).
+                    session.lateSensorStart(number: number, at: crossed, journalBib: number)
                 } else {
                     session.sensorStarted(at: crossed)
                 }
@@ -483,6 +492,11 @@ struct FotoFinishApp: App {
             case .finished(let bib, let result):
                 // Финиш пробного заезда, который пульт сообщил своим событием, — не в протокол (аудит 07.12.2026).
                 if TrialRun.shared.coversPult(bib: bib, result: result) { return }
+                // Тот же номер с тем же временем уже был — повтор события пульта, не новый финиш.
+                let key = "\(bib) \(result)", now = Date()
+                seenPultFinishes.removeAll { now.timeIntervalSince($0.at) > 900 }
+                if seenPultFinishes.contains(where: { $0.key == key }) { return }
+                seenPultFinishes.append((key, now))
                 // Пульт показал финиш — записываем сразу. Строка датчика с тем же временем потом
                 // отбрасывается (и наоборот: если датчик успел первым, пульт второй записи не делает).
                 let pultBib = bib > 0 ? bib : nil   // 0 — у пульта никого не было на трассе

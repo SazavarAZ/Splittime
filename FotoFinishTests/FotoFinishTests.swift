@@ -2767,4 +2767,51 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertNotNil(at)
         XCTAssertLessThan(Date().timeIntervalSince(at ?? .distantPast), BLEManager.pultResyncHold)
     }
+    // MARK: Прогон 08.12 (100 прогонов, стенд прошивок)
+
+    /// «@warn …» моста — отдельное сообщение (карточка «Мост предупреждает»), а не строка терминала.
+    func testBridgeWarningParsed() {
+        XCTAssertEqual(BridgeMessage.parse("@warn журнал моста не записал результат"), .warning("журнал моста не записал результат"))
+        XCTAssertEqual(BridgeMessage.parse("@warn связь с датчиком оборвалась — переподключаюсь"), .warning("связь с датчиком оборвалась — переподключаюсь"))
+    }
+
+    /// Пульт дал сигнал «СТАРТ»: 10 с настройку датчика не шлём; убрали номер, он ушёл или пульт переподключился — окно закрыто.
+    func testPultGateWindow() {
+        var p = PultState()
+        _ = p.apply(.online)
+        _ = p.apply(.queued(bib: 7, seconds: 10))
+        _ = p.apply(.countdownDone(bib: 7))
+        let now = p.waitingGateAt!
+        XCTAssertEqual(BLEManager.gateOpen(p, now: now.addingTimeInterval(3)), 7)
+        XCTAssertNil(BLEManager.gateOpen(p, now: now.addingTimeInterval(11)))
+        var started = p; _ = started.apply(.started(bib: 7, early: false))
+        XCTAssertNil(BLEManager.gateOpen(started, now: now))
+        var removed = p; _ = removed.apply(.removed(bib: 7))
+        XCTAssertNil(removed.waitingGate)
+        var resynced = p; _ = resynced.apply(.resync)
+        XCTAssertNil(resynced.waitingGate)
+    }
+
+    /// Повторный старт того же номера (Classic) не задваивает «на трассе» в копии пульта.
+    func testPultStateRestartNoDuplicate() {
+        var p = PultState()
+        _ = p.apply(.started(bib: 5, early: false))
+        _ = p.apply(.started(bib: 5, early: false))
+        XCTAssertEqual(p.onCourse, [5])
+    }
+
+    /// Взведённый, кто ещё не пересёк калитку, — есть; после строки старта — нет.
+    func testHasWaitingStarter() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "w-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = .ski
+        XCTAssertFalse(s.hasWaitingStarter)
+        s.started(5)
+        XCTAssertTrue(s.hasWaitingStarter)
+        s.sensorStarted(at: Date())
+        XCTAssertFalse(s.hasWaitingStarter)
+        // Строка старта без взведённого, но с номером, который взвёл пульт, заводит его на трассу.
+        s.lateSensorStart(number: 9, at: Date(), journalBib: 9)
+        XCTAssertTrue(s.onCourse.contains { $0.bib == 9 && $0.crossedAt != nil })
+    }
+
 }

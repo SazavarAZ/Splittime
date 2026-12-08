@@ -29,7 +29,10 @@ struct PultPending { bool used; uint16_t seq; uint32_t order; uint8_t len; uint8
 PultPending pultPending[16];
 uint32_t pultOrder = 0;
 static const uint8_t PULT_MAX_TRIES = 40;   // ≈12 с повторов, потом — «@pult lost …» в приложение
-uint16_t pultSeen[24]; int pultSeenPos = 0;
+// Помним 96 последних номеров сообщений пульта (столько он хранит неподтверждённых): с 24 после долгого обрыва
+// повтор старого события не узнавался, и приложение получало второй финиш (стенд прошивок 08.12.2026).
+static const int PULT_SEEN = 96;
+uint16_t pultSeen[PULT_SEEN]; int pultSeenPos = 0;
 unsigned long pultPairUntil = 0;      // до этого момента мост примет новый пульт (@pult pair)
 unsigned long pultForeignToldAt = 0;  // когда последний раз сообщали о чужом пульте
 static const uint8_t PULT_BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -142,9 +145,9 @@ void pultSendLine(const String& line) {
 }
 
 bool pultSeenBefore(uint16_t seq) {
-  for (int i = 0; i < 24; i++) if (pultSeen[i] == seq) return true;
+  for (int i = 0; i < PULT_SEEN; i++) if (pultSeen[i] == seq) return true;
   pultSeen[pultSeenPos] = seq;
-  pultSeenPos = (pultSeenPos + 1) % 24;
+  pultSeenPos = (pultSeenPos + 1) % PULT_SEEN;
   return false;
 }
 

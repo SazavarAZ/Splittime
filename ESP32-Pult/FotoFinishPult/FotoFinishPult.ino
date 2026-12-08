@@ -384,6 +384,12 @@ void resendLoop() {
   esp_now_send(bridgeMac, m.data, m.len);
 }
 
+// Есть неподтверждённая мостом команда датчику («C…»): номер или «Старт готов» ещё в пути.
+bool sensorCmdPending() {
+  for (int i = 0; i < PMAX; i++) if (pending[i].used && pending[i].len > 5 && pending[i].data[5] == 'C') return true;
+  return false;
+}
+
 // Мост снова на связи — хранимые события отправить сразу и с обычными частыми повторами.
 void kickPending() {
   for (int i = 0; i < PMAX; i++) if (pending[i].used) { pending[i].last = 0; if (pending[i].tries >= MAX_TRIES) pending[i].tries = 1; }
@@ -555,7 +561,7 @@ void removeLastQueued() {
   saveQueue();
   sendEvent("X " + String(bib));
   flash("" + String(bib) + " УБРАН", 1200);
-  if (qn == 0) cdState = CD_IDLE;
+  if (qn == 0) firstChanged();
 }
 
 void removeFromQueue(uint16_t bib) {
@@ -564,7 +570,7 @@ void removeFromQueue(uint16_t bib) {
     for (int j = i; j < qn - 1; j++) queueArr[j] = queueArr[j + 1];
     qn--;
     saveQueue();
-    if (i == 0) cdState = CD_IDLE;   // первый убран — отсчёт для следующего начнётся заново
+    if (i == 0) firstChanged();   // первый убран — отсчёт и взвод для следующего заново
     return;
   }
 }
@@ -574,12 +580,25 @@ bool sensorSettling() { return settleUntil && (int32_t)(settleUntil - millis()) 
 
 // Датчик занят настройкой (режим, калитка, время) — ms не взводить старт. Начатый отсчёт, у которого «Старт готов»
 // ещё не ушёл или ушёл до настройки, начнётся заново: настройка сбрасывает взвод (аудит 08.12.2026).
-void holdSensor(uint32_t ms) {
+// Сигнал «СТАРТ» уже прозвучал (ждём калитку), а настройка сняла взвод — спортсмен ушёл бы без строки «Start».
+// Поэтому и ожидание калитки отменяется: когда датчик освободится, тому же номеру — заново #n, «Старт готов» и отсчёт
+// (стенд прошивки 08.12.2026: без этого при настройке датчика в окне «СТАРТ!» уходили без времени).
+void cancelArming(uint32_t ms, const char* why) {
   uint32_t until = millis() + ms;
   if (!until) until = 1;
   if (!sensorSettling() || (int32_t)(until - settleUntil) > 0) settleUntil = until;
-  if (cdState == CD_COUNT) { cdState = CD_IDLE; armAt = 0; armed = false; }
+  if (cdState == CD_GATE) { flash(why, 3000, true); beep(400); }
+  if (cdState == CD_COUNT || cdState == CD_GATE) cdState = CD_IDLE;
+  armAt = 0; armed = false;   // и в паузе: настройка сняла взвод — после «СТАРТ» снова #n и «Старт готов»
 }
+
+// Первый в очереди сменился (убран, ушёл на трассу по «O»): взвод был для него — следующему свой #n и «Старт готов».
+// Раньше признак «взведено» оставался, и следующий уходил с номером убранного в датчике (стенд прошивки 08.12.2026).
+void firstChanged() {
+  if (cdState == CD_COUNT || cdState == CD_GATE) cdState = CD_IDLE;
+  armAt = 0; armed = false;
+}
+void holdSensor(uint32_t ms) { cancelArming(ms, "ДАТЧИК НАСТРАИВАЕТСЯ - ЖДИТЕ НОВЫЙ СИГНАЛ"); }
 
 void beginCountdown() {
   if (sensorSettling()) return;   // датчик ещё занят после сброса — отсчёт начнёт autoStartLoop, когда освободится
@@ -627,6 +646,14 @@ void autoStartLoop() {
     beep(400);
     return;
   }
+  // Пропала связь с мостом: номер и «Старт готов» могли не дойти до датчика — отсчёт не доводим до «СТАРТ»
+  // (сквозной стенд 08.12.2026: при обрывах радио спортсмены уходили по сигналу без строки «Start»).
+  if (!bridgeOnline && cdState == CD_COUNT) {
+    cdState = CD_IDLE; armAt = 0; armed = false;
+    flash("НЕТ СВЯЗИ С МОСТОМ - ОТСЧЁТ ОСТАНОВЛЕН", 2500, true);
+    beep(400);
+    return;
+  }
   if (cdState == CD_IDLE) {
     if (autoPaused || !bridgeOnline || !sensorConnected || entryLen || sensorSettling()) return;
     uint32_t ready = lastStartMs ? lastStartMs + (uint32_t)queueArr[0].sec * 1000 : 0;
@@ -635,6 +662,12 @@ void autoStartLoop() {
     if ((int32_t)(now - earliest) >= 0) beginCountdown();
   } else if (cdState == CD_COUNT) {
     int32_t left = (int32_t)(cdEnd - now);
+    if (left <= 0 && sensorCmdPending()) {
+      // Мост ещё не подтвердил номер или «Старт готов»: «СТАРТ» — только когда команда дошла. Ждём до 3 с,
+      // потом — отсчёт заново (взвод мог не дойти до датчика).
+      if (-left > 3000) { cdState = CD_IDLE; armAt = 0; armed = false; flash("СТАРТ ГОТОВ НЕ ДОШЁЛ - ПОВТОР", 2000, true); beep(400); }
+      return;
+    }
     if (left <= 0) {
       cdState = CD_GATE;
       gateSince = now;
@@ -803,7 +836,13 @@ void handleSensorLine(String line) {
   else if (lc.indexOf("invalid") >= 0) { flash("ДАТЧИК ОТКАЗАЛ", 2500, true); beep(400); }
   else if (lc.startsWith("err")) { flash("ДАТЧИК: " + line, 2500, true); beep(400); }
   else if (lc.indexOf("vbat") >= 0) { int e = line.indexOf('='); sensorVbat = e >= 0 ? line.substring(e + 1) : line; sensorVbat.trim(); }
-  else if (lc.startsWith("@err")) { flash(line.substring(5), 2500, true); beep(400); }
+  else if (lc.startsWith("@err")) {
+    flash(line.substring(5), 2500, true); beep(400);
+    // Мост не передал датчику номер или «Старт готов» (канал занят телефоном, датчик не на связи): взвода нет —
+    // отсчёт заново, когда канал освободится. Раньше отсчёт шёл дальше, и спортсмен уходил без «Start» или под чужим
+    // номером (стенд прошивок 08.12.2026: 27 из 40 прогонов с командой телефона в отсчёт пульта).
+    if (cdState != CD_IDLE || armAt || armed) cancelArming(1600, "ДАТЧИК ЗАНЯТ - ЖДИТЕ НОВЫЙ СИГНАЛ");
+  }
 }
 
 // Команды из приложения через мост: I <номер> <сек>, D <сек>, Z <сек> (всем одинаковый), Q <номер>, X <номер>, C (сброс), R,
@@ -881,6 +920,11 @@ void handleAppCommand(String cmd) {
         uint16_t b = item.substring(0, colon).toInt();
         uint32_t sec = item.substring(colon + 1).toInt();
         if (b > 0) course[cn++] = {b, now - (sec < now / 1000UL ? sec : (uint32_t)(now / 1000UL)) * 1000UL};
+        // Он уже на трассе (строка «Start» до пульта не дошла, пока не было связи) — из очереди его убрать,
+        // иначе пульт снова и снова давал бы ему «СТАРТ» (сквозной стенд 08.12.2026).
+        bool queued = false;
+        for (int q = 0; q < qn && !queued; q++) queued = queueArr[q].bib == b;
+        if (b > 0 && queued) { removeFromQueue(b); sendEvent("X " + String(b)); }   // «X» — и копии очереди в приложении
       }
       pos = end + 1;
     }
@@ -941,7 +985,15 @@ void onMenuKey(char k) {
     case '2': sendSensor("#l"); flash("ЛАЗЕР: НАСТРОЙКА", 1500); menuMode = false; break;
     case '3':
       if (sensorSettling()) { flash("ДАТЧИК ЗАНЯТ - 3 С", 1500); menuMode = false; break; }
-      sendSensor("#T"); armed = true; flash("СТАРТ ГОТОВ", 1500); menuMode = false; break;
+      // Сначала номер первого в очереди: иначе датчик записал бы «Start» с прежним номером, а следующий отсчёт
+      // счёл бы датчик уже взведённым и номер не послал (стенд прошивки 08.12.2026). #T — через 0,8 с, как в отсчёте.
+      if (qn > 0 && !armed) {
+        char n[8];
+        snprintf(n, sizeof(n), "#n%03u", (unsigned)queueArr[0].bib);
+        sendSensor(n);
+        armAt = millis() + 800;
+      } else { sendSensor("#T"); armed = true; }
+      flash("СТАРТ ГОТОВ", 1500); menuMode = false; break;
     case '4': brightness = (brightness + 1) % 4; oled.setContrast(40 + brightness * 70); prefs.putUChar("bright", brightness); break;
     case '5':
       if (clearConfirmUntil && (int32_t)(clearConfirmUntil - millis()) > 0) {

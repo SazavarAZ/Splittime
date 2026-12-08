@@ -1,0 +1,59 @@
+import Foundation
+// Заглушки только для расчётной проверки на Linux (не код приложения).
+enum Gender: String, Codable { case male, female }
+struct Athlete: Codable, Identifiable, Equatable {
+    var id: Int { bib }
+    var bib: Int
+    var lastName: String
+    var firstName: String
+    var birthYear: Int
+    var gender: Gender
+    var rank: String = ""
+    var club: String = ""
+    var group: String { "\(gender.rawValue), \(birthYear) г.р." }
+    var name: String { [lastName, firstName].filter { !$0.isEmpty }.joined(separator: " ") }
+}
+enum BibLabel {
+    static func short(_ bib: Int?) -> String { bib.map { String(format: "№ %03d", $0) } ?? "без номера" }
+    static func full(_ bib: Int?, _ name: String?) -> String {
+        guard let name, !name.isEmpty else { return short(bib) }
+        return short(bib) + " · " + name
+    }
+}
+enum SessionRole: String { case start, finish, watch
+    static let storageKey = "s.role" }
+struct UIDeviceStub { var model = "iPhone" }
+enum UIDevice { static let current = UIDeviceStub() }
+
+enum CSVText { static func safe(_ s: String) -> String { s } }
+extension Array {
+    mutating func remove(atOffsets offsets: IndexSet) {
+        for i in offsets.sorted(by: >) { remove(at: i) }
+    }
+}
+
+enum BLEManager { static func demoTimeString(_ s: Double) -> String { String(format: "%.2f", s) } }
+final class FinishVideoRecorder { static let shared = FinishVideoRecorder(); static let directory = FileManager.default.temporaryDirectory
+    func captureFinish(at: Date, total: Double?, name: String, completion: @escaping (String) -> Void) {} }
+enum FinishSignal { static func play() {} }
+final class Announcer { static var voiceOn = false; static let shared = Announcer(); func result(_ r: RaceResult, place: Int?) {} }
+enum LiveActivityController {
+    static func pool(items: [RaceResult], boardItems: [RaceResult], competition: Competition?) -> [RaceResult] { items }
+    static func place(of r: RaceResult, in pool: [RaceResult]) -> (place: Int, total: Int)? { nil }
+}
+/// Пробный заезд: в стенде не включается.
+final class TrialRun { static let bib = 999; static let shared = TrialRun()
+    func consume(_ line: String) -> Bool { false }
+    func covers(text: String, at: Date?) -> Bool { false }
+    func coversPult(bib: Int, result: String) -> Bool { false } }
+/// Параллельный старт в стенде не используется.
+final class ParallelHeat {
+    static func journalLane(_ text: String, fresh: Bool, variant: RaceVariant, heat: ParallelHeat?) -> Int? { nil }
+    static func sensorNumber(in line: String) -> Int? { nil }
+    func laneFor(line: String) -> Int? { nil }
+    func bib(lane: Int) -> Int? { nil }
+    func name(_ lane: Int) -> String? { nil }
+    func record(_ r: RaceResult, lane: Int) {}
+    func laneIsFromSensor(line: String) -> Bool { false }
+    var lanes: [Int] = []
+}

@@ -959,6 +959,7 @@ struct SkiRaceView: View {
                 if let refusal = ble.startRefusal { startRefusalCard(refusal) }
                 if session.gateArmedForNobody || session.strayStart != nil { strayGateCard }
                 if let at = ble.pultStartRefusedAt, Date().timeIntervalSince(at) < 120 { pultRefusalCard }
+                if let w = ble.bridgeWarning, Date().timeIntervalSince(w.at) < 600 { bridgeWarningCard(w.text) }
 
                 // Красная проверка, из-за которой время потеряется, — «СТАРТ» закрыт до «Стартовать всё равно».
                 if readinessBlocked { readinessBlockCard }
@@ -1009,12 +1010,24 @@ struct SkiRaceView: View {
         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.wait.opacity(0.12)))
     }
 
+    /// Предупреждение моста: журнал не записал результат, связь с датчиком оборвалась, мост перезагружался…
+    private func bridgeWarningCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Мост предупреждает", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline).foregroundStyle(Theme.wait)
+            Text(text).font(.footnote).foregroundStyle(Theme.secondary)
+            Button("Понятно") { ble.bridgeWarning = nil }.buttonStyle(.bordered)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.wait.opacity(0.12)))
+    }
+
     /// Датчик не принял номер или «старт готов» от пульта: пульт считает старт взведённым, а датчик — нет.
     private var pultRefusalCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Датчик не принял старт с пульта", systemImage: "exclamationmark.octagon.fill")
                 .font(.headline).foregroundStyle(Theme.worst)
-            Text("Задержите спортсмена: калитка не взведена, время не пойдёт. Повторите «Старт готов» на пульте («D» → «3») или нажмите на пульте «Сброс» и стартуйте заново.")
+            Text("Задержите спортсмена: калитка не взведена, время не пойдёт. Пульт 2.2 сам даст новый отсчёт, когда датчик освободится; на старом пульте повторите «Старт готов» («D» → «3») или нажмите «Сброс» и стартуйте заново.")
                 .font(.caption).foregroundStyle(Theme.secondary)
             Button("Понятно") { ble.clearPultStartRefusal() }
                 .buttonStyle(.bordered).font(.caption.weight(.semibold))

@@ -1,0 +1,33 @@
+# Мутационная проверка сквозного стенда: портим код приложения (ядро и обработчики) — ловит ли сквозная тренировка.
+import subprocess, sys
+import os; R=os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../FotoFinish/')
+M=[
+ ('RaceSession.swift','допуск сверки 0,3 с вместо 2,5', 'static let matchTolerance: TimeInterval = 2.5', 'static let matchTolerance: TimeInterval = 0.3'),
+ ('RaceSession.swift','повтор строки старта не узнаётся', 'guard !seenStarts.contains(where: { $0.line == key }) else { return false }', ''),
+ ('FotoFinishApp.swift','строка старта с номером пульта не заводит спортсмена', '} else if !session.hasWaitingStarter, !session.gateArmedForNobody, let number', '} else if false, let number'),
+ ('FotoFinishApp.swift','повтор финиша пульта не отсеивается', 'if seenPultFinishes.contains(where: { $0.key == key }) { return }', ''),
+ ('FotoFinishApp.swift','старт из журнала не учитывается', 'if rec.isNew, let date = rec.date, journalStart(rec.text, date, rec.athlete) { return false }', 'if rec.isNew, rec.date != nil, false { return false }'),
+ ('FotoFinishApp.swift','запоздавшая пачка не разбирается', 'let runTime, let late = session.lateFinisher(runTime: runTime, at: arrived) {', 'let runTime, false, let late = session.lateFinisher(runTime: runTime, at: arrived) {'),
+ ('FotoFinishApp.swift','финишировавший не снимается с трассы', '                else { session.finished(fromQueue, at: saved.date) }\n            } else if !parallel', '                else { }\n            } else if !parallel'),
+ ('FotoFinishApp.swift','слияние трассы пульта без проверки результата', 'results.items.prefix(200).contains { $0.athlete == bib && $0.date >= since }', 'false'),
+ ('FotoFinishApp.swift','запись журнала не сверяется с живой', 'if results.attachBridgeSeq(rec.seq, text: rec.text, near: when) { return false }', ''),
+ ('FotoFinishApp.swift','номер пульта вместо времени старта', 'if match.byTime, let phoneBib = match.bib {', 'if false, let phoneBib = match.bib {'),
+]
+only=sys.argv[1:]; killed=0; tot=0
+for f,name,a,b in M:
+    if only and not any(o in name for o in only): continue
+    src=open(R+f).read()
+    if a not in src: print('?? не найдено:', name); continue
+    tot+=1; open(R+f,'w').write(src.replace(a,b,1))
+    try:
+        r=subprocess.run('./build.sh e2e.swift', shell=True, capture_output=True, text=True)
+        if 'СБОРКА НЕ УДАЛАСЬ' in r.stdout: print('не собрался:', name, r.stdout[:300]); continue
+        out=''
+        for sc in ['без помех','у телефона пропадает Wi-Fi','пульт теряет радио','события пульта дважды','перезапуск приложения','последовательный старт','длинные заезды']:
+            out+=subprocess.run(f'timeout 600 ./run 4 6 "{sc}"', shell=True, capture_output=True, text=True).stdout
+        bad=[l for l in out.splitlines() if l.startswith('!!')]
+        if bad: killed+=1; print('убит   ', name, '←', bad[0][3:60])
+        else: print('ВЫЖИЛ ', name)
+    finally: open(R+f,'w').write(src)
+subprocess.run('./build.sh e2e.swift', shell=True, capture_output=True)
+print(f'мутантов {tot}, убито {killed}')
