@@ -330,7 +330,9 @@ final class RaceSession: ObservableObject {
 
     /// `ambiguous` — по времени подходят два старта почти одинаково (старты через 2–3 с, короткий заезд):
     /// выбран ближний, но номер под сомнением.
-    func finisherMatch(runTime: Double?, at now: Date = Date()) -> (bib: Int?, byTime: Bool, guessed: Bool, ambiguous: Bool) {
+    /// `unsure` — момент прихода строки неточен (нет отметки моста, строка пришла пачкой): точное совпадение со
+    /// стартом не исключает, что это опоздавший финиш стартовавшего раньше.
+    func finisherMatch(runTime: Double?, at now: Date = Date(), unsure: Bool = false) -> (bib: Int?, byTime: Bool, guessed: Bool, ambiguous: Bool) {
         var hadCandidates = false
         if let runTime, runTime > 0 {
             let expected = now.addingTimeInterval(-runTime)
@@ -343,7 +345,8 @@ final class RaceSession: ObservableObject {
             if let best = candidates.first, best.1 <= Self.matchTolerance {
                 let rival = candidates.dropFirst().first
                 let close = rival.map { $0.1 <= Self.matchTolerance && $0.1 - best.1 < Self.ambiguityGap } ?? false
-                let ambiguous = close || lateRival(of: best.0, runTime: runTime, at: now) != nil
+                let ambiguous = close || lateRival(of: best.0, runTime: runTime, at: now, unsure: unsure) != nil
+                    || finishedRival(expected: expected, than: best.1, except: best.0) != nil
                 return (best.0, true, false, ambiguous)
             }
             // Шорт-трек: после круга спортсмен остаётся на трассе, поэтому «первый на трассе» — чаще всего
@@ -396,11 +399,11 @@ final class RaceSession: ObservableObject {
     /// финиш с задержкой 3 с и больше уходил соседу без пометки). В симуляции (8 тысяч финишей) это убрало
     /// чужие номера без пометки при рывках связи и не добавило ни одной лишней пометки.
     /// Шорт-трек — круги, там порядок другой — не проверяем.
-    func lateRival(of bib: Int, runTime: Double?, at now: Date) -> Int? {
+    func lateRival(of bib: Int, runTime: Double?, at now: Date, unsure: Bool = false) -> Int? {
         guard variant != .shortTrack, let runTime, runTime > 0,
               let mine = onCourse.first(where: { $0.bib == bib })?.crossedAt else { return nil }
         let expected = now.addingTimeInterval(-runTime)
-        guard abs(expected.timeIntervalSince(mine)) > Self.cleanFit else { return nil }
+        guard unsure || abs(expected.timeIntervalSince(mine)) > Self.cleanFit else { return nil }
         return onCourse
             .compactMap { s -> (bib: Int, at: Date)? in
                 guard s.bib != bib, let at = s.crossedAt, at < mine,
@@ -410,10 +413,33 @@ final class RaceSession: ObservableObject {
             .max { $0.at < $1.at }?.bib
     }
 
+    /// Финиш по времени лучше (и в пределах допуска) подходит тому, кто уже финишировал за последние 30 минут, чем
+    /// выбранному `bib` с расхождением `myDiff`: прежний финиш, вероятно, достался ему по ошибке (строка опоздала), а
+    /// этот — его. Раньше первая ошибка получала пометку, а вторая, следствие первой, — нет: соседу записывался чужой
+    /// финиш без пометки (рой помех, старты с телефона, мост без «@ts», 08.12.2026). Шорт-трек — круги, не проверяем.
+    func finishedRival(expected: Date, than myDiff: TimeInterval, except bib: Int) -> Int? {
+        guard variant != .shortTrack else { return nil }
+        return recentlyFinished
+            .compactMap { f -> (bib: Int, diff: TimeInterval)? in
+                guard f.starter.bib != bib, expected.timeIntervalSince(f.at) < 0,
+                      let d = f.starter.allMarks.map({ abs($0.timeIntervalSince(expected)) }).min(),
+                      d < myDiff, d <= Self.matchTolerance else { return nil }
+                return (f.starter.bib, d)
+            }
+            .min { $0.diff < $1.diff }?.bib
+    }
+
     /// Пояснение «Проверить номер», когда номер под сомнением: опоздавшая строка или два близких старта.
-    func doubtNote(for bib: Int?, runTime: Double?, at now: Date) -> String {
-        if let bib, let rival = lateRival(of: bib, runTime: runTime, at: now) {
+    func doubtNote(for bib: Int?, runTime: Double?, at now: Date, unsure: Bool = false) -> String {
+        if let bib, let rival = lateRival(of: bib, runTime: runTime, at: now, unsure: unsure) {
             return String(format: "строка финиша могла опоздать — возможно, это № %03d", rival)
+        }
+        if let bib, let runTime, runTime > 0, let mine = onCourse.first(where: { $0.bib == bib }) {
+            let expected = now.addingTimeInterval(-runTime)
+            if let d = mine.allMarks.map({ abs($0.timeIntervalSince(expected)) }).min(),
+               let rival = finishedRival(expected: expected, than: d, except: bib) {
+                return String(format: "по времени лучше подходит № %03d, у него уже есть финиш — проверьте оба", rival)
+            }
         }
         return Self.ambiguousNote
     }

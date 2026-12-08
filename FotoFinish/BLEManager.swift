@@ -417,6 +417,13 @@ final class BLEManager: NSObject, ObservableObject {
     /// Когда текущая строка датчика пришла на мост, по часам телефона: время прихода минус задержка доставки.
     /// Без отметок моста — время прихода на телефон. Читается в `onSensorLine`.
     private(set) var lineArrivedAt = Date()
+    /// Строка датчика пришла без отметки моста (мост до 2.8) и пачкой — с другими строками сразу или следом за
+    /// другой: момент её прихода — не момент на мосту, она могла опоздать на секунды (рывок Wi-Fi). Тогда точное
+    /// совпадение финиша со стартом соседа ничего не доказывает (рой помех 08.12.2026: две строки после рывка —
+    /// финиш досрочно стартовавшего уходил следующему номеру без пометки).
+    private(set) var lineUnsure = false
+    private var chunkSensorLines = 0
+    private var prevSensorLineAt: Date?
     private var sensorLowWarned = false
 
     /// Раз в 5 минут спрашивать заряд датчика (#e) — только в паузе, когда датчик молчит
@@ -1985,6 +1992,9 @@ final class BLEManager: NSObject, ObservableObject {
         lastSensorLineAt = Date()
         let delay = lineDelay.lineArrived(at: lastSensorLineAt)
         lineArrivedAt = lastSensorLineAt.addingTimeInterval(-delay)
+        let gap = prevSensorLineAt.map { lastSensorLineAt.timeIntervalSince($0) } ?? .infinity
+        prevSensorLineAt = lastSensorLineAt
+        lineUnsure = !lineDelay.lastStamped && (chunkSensorLines >= 2 || gap < Self.burstGap)
         if delay >= 1 { addLog(.info, String(format: "строка датчика шла от моста %.1f с — момент взят по отметке моста", delay)) }
         noteSensorReply(line)
         onSensorLine?(line)
@@ -1992,7 +2002,10 @@ final class BLEManager: NSObject, ObservableObject {
 
     private func handleIncoming(_ data: Data) {
         flushWork?.cancel()
-        splitter.append(data).forEach(received)
+        let lines = splitter.append(data)
+        chunkSensorLines = lines.filter { !$0.hasPrefix("@") }.count
+        lines.forEach(received)
+        chunkSensorLines = 0
         if splitter.hasPending {
             // Датчик может не присылать перевод строки — выводим хвост через паузу.
             let work = DispatchWorkItem { [weak self] in
@@ -2009,6 +2022,9 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     /// Через сколько секунд хвост без перевода строки считается целой строкой.
+    /// Строки датчика ближе этого друг к другу — пачка (датчик не шлёт две строки за 50 мс).
+    static let burstGap: TimeInterval = 0.05
+
     static func tailFlushDelay(wifi: Bool) -> TimeInterval { wifi ? 3 : 0.35 }
 
     private func hapticError() {

@@ -316,7 +316,7 @@ struct FotoFinishApp: App {
             // Момент прихода строки на мост, если мост прислал отметку (2.8), иначе — на телефон.
             let arrived = ble.lineArrivedAt
             let runTime = TimeParser.seconds(from: line)
-            var match = queued ? session.finisherMatch(runTime: runTime, at: arrived) : nil
+            var match = queued ? session.finisherMatch(runTime: runTime, at: arrived, unsure: ble.lineUnsure) : nil
             // Финиш в запоздавшей пачке (Wi-Fi телефона пропадал, мост досылает старт и финиш вместе):
             // номер и момент финиша — по старту и времени заезда (проверено 05.12.2026: без этого — «Проверить номер»
             // и резервное время на 17 с больше настоящего).
@@ -362,7 +362,7 @@ struct FotoFinishApp: App {
                 }
             } else if saved.athlete == fromQueue, fromQueue != nil {
                 if match?.guessed == true { note = RaceSession.guessNote }
-                else if match?.ambiguous == true { note = session.doubtNote(for: fromQueue, runTime: runTime, at: arrived) }
+                else if match?.ambiguous == true { note = session.doubtNote(for: fromQueue, runTime: runTime, at: arrived, unsure: ble.lineUnsure) }
             } else if fromQueue == nil, session.variant != .ski, saved.athlete == current {
                 note = RaceSession.currentNote
             }

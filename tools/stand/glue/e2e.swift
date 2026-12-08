@@ -4,6 +4,7 @@ import Foundation
 var base = 1_800_000_000.0
 struct Stat { var riders = 0, inv = 0, noBib = 0, finished = 0, ok = 0, silentWrong = 0, flaggedWrong = 0, flaggedOk = 0, missing = 0, dups = 0, noStartLine = 0 }
 var examples: [String] = []
+var lastProto: [String] = [], lastTruth: [String] = [], lastFlags: [String] = []
 struct Cfg { var stall = 0, radio = 0, reboot = 0, dnf = 0, rtMin = 25, rtMax = 75, pultReboot = 0, sensorLoss = 0, interval = 8; var variant = RaceVariant.ski; var appRestart = 0; var dup = false; var shift = 0.0; var jitter = 0; var noStamps = false; var dupStart = false; var bytes = 0.0; var clockJump = 0.0; var invariants = true; var resFmt = 0; var fixedRt = 0; var reloadLog = false; var restartOnAuth = false; var bibBase = 0; var noPult = false }
 func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     let stall = c.stall, radio = c.radio, reboot = c.reboot, dnf = c.dnf
@@ -31,17 +32,24 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     var splitter = LineSplitter()
     var byteRng = UInt64(seed) &* 2862933555777941757 &+ 3037000493
     func rnd() -> Double { byteRng = byteRng &* 6364136223846793005 &+ 1442695040888963407; return Double(byteRng >> 11) / Double(1 << 53) }
-    cmd("P @auth skiliberty"); cmd("T 2500")
+    // Сначала узнать время мира: раньше вход шёл одним шагом 2,5 с, телефон отвечал «@time» со временем начала шага,
+    // и часы моста отставали от телефона на 2,5–3,5 с весь прогон (записи журнала «@rec» — не там).
+    cmd("T 1")
     var t: UInt32 = 0
     func handle(_ line: String) {
             if line == "@auth required", needAuth { needAuth = false; link.send("@auth skiliberty") }
             else if line == "@auth ok" { if c.restartOnAuth, t > 20000 { restartApp() }; link.send("@time \(Int64(Date().timeIntervalSince1970 * 1000))"); link.send("@log \(link.syncedSeq)") }
+            if c.noStamps, line.hasPrefix("@ts ") { return }   // и при трассировке: раньше она шла с отметками
             if ProcessInfo.processInfo.environment["TRACE"] == "\(seed)" { let before = session.onCourse.map { "\($0.bib)@" + String(format: "%.1f", (($0.crossedAt ?? $0.startedAt).timeIntervalSince1970 - base)) }.joined(separator: ","); link.received(line); let after = session.onCourse.map { "\($0.bib)@" + String(format: "%.1f", (($0.crossedAt ?? $0.startedAt).timeIntervalSince1970 - base)) }.joined(separator: ","); print(String(format: "%8.2f", Double(t) / 1000), line, before != after ? "   [трасса: \(after)]" : "") }
             else if c.noStamps, line.hasPrefix("@ts ") { }
             else { link.received(line); if c.dup, line.hasPrefix("@pult ") { link.received(line) }; if c.dupStart, line.hasPrefix("Start") { link.received(line) } }
     }
+    // Строки одного шага (100 мс) — одна порция, как одно чтение из сети: приложение видит, что их пришло несколько.
+    var chunk: [String] = []
+    func flushChunk() { link.chunkSensorLines = chunk.filter { !$0.hasPrefix("@") }.count; vclockSet(base + Double(t) / 1000)
+        for line in chunk { handle(line) }; chunk.removeAll(); link.chunkSensorLines = 0 }
     func pump() { while true { let l = readLine()
-        if l.hasPrefix("E ") { t = UInt32(l.dropFirst(2)) ?? t; vclockSet(base + Double(t) / 1000); return }
+        if l.hasPrefix("E ") { flushChunk(); t = UInt32(l.dropFirst(2)) ?? t; vclockSet(base + Double(t) / 1000); return }
         if l == "C" { needAuth = true; continue }
         if l.hasPrefix("L "), c.bytes > 0 {
             var data = Data((String(l.dropFirst(2)) + "\r\n").utf8)
@@ -51,8 +59,9 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
             for line in lines { vclockSet(base + Double(t) / 1000); handle(line) }
             continue
         }
-        if l.hasPrefix("L ") { let line = String(l.dropFirst(2)); vclockSet(base + Double(t) / 1000); handle(line) } } }
-    pump()
+        if l.hasPrefix("L ") { chunk.append(String(l.dropFirst(2))) } } }
+    pump(); cmd("P @auth skiliberty")
+    for _ in 0..<25 { for c in link.out { cmd("P " + c) }; link.out.removeAll(); cmd("T 100"); pump() }
     // Как приложение: пульт 2.2 получает список одной командой «L», старый — по одному номеру «Q» раз в 0,5 с.
     for _ in 0..<40 { for c in link.out { cmd("P " + c) }; link.out.removeAll(); cmd("T 100"); pump() }
     var listQ: [Int] = []
@@ -94,6 +103,9 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     cmd("Q"); var truth: [(bib: Int, rt: Double, dnf: Bool, started: Bool, finished: Bool)] = []
     while true { let l = readLine(); if l.hasPrefix("E ") { break }
         let f = l.split(separator: " ").compactMap { Int($0) }; if f.count == 6 { truth.append((f[0], Double(f[2]) / 100, f[3] == 1, f[4] == 1, f[5] == 1)) } }
+    lastTruth = truth.map { "\($0.bib) \(Int(($0.rt * 100).rounded())) \($0.started) \($0.finished)" }.sorted()
+    lastProto = store.items.filter { $0.seconds != nil }.map { "\($0.athlete ?? -1) \(Int((($0.seconds ?? 0) * 100).rounded()))" }.sorted()
+    lastFlags = store.items.filter { $0.bibCheck != nil }.map { "\($0.athlete ?? -1) \(Int((($0.seconds ?? 0) * 100).rounded()))" }.sorted()
     if c.fixedRt > 0 {   // у всех одинаковое время: сверяем только число записей и номера
         let recs = store.items.filter { $0.seconds != nil }; let fin = truth.filter { $0.started && $0.finished }
         var st = Stat(); st.riders = truth.count; st.inv = invBad; st.finished = fin.count
@@ -112,7 +124,10 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
         if !recs.contains(where: { $0.athlete == x.bib }), recs.first?.athlete == nil, !recs.isEmpty { st.noBib += 1; continue }
         if recs.isEmpty { st.missing += 1; if examples.count < 12 { examples.append("seed \(seed): нет результата № \(x.bib) \(x.rt)") }; continue }
         if recs.count > sameTime { st.dups += 1; if examples.count < 12 { examples.append("seed \(seed): дубль \(x.rt): " + recs.map { "\($0.athlete ?? -1) \($0.text)" }.joined(separator: ", ")) } }
-        let r = recs.first { $0.athlete == x.bib } ?? recs[0]
+        // Одинаковое время у нескольких: этому спортсмену — его запись, иначе любая запись этой группы, не занятая
+        // другим спортсменом с тем же временем (раньше бралась первая — и чужая чистая запись соседа считалась ошибкой).
+        let groupBibs = Set(truth.filter { $0.finished && abs($0.rt - x.rt) < 0.005 }.map(\.bib))
+        let r = recs.first { $0.athlete == x.bib } ?? recs.first { !groupBibs.contains($0.athlete ?? -1) } ?? recs[0]
         if r.athlete == x.bib { if r.bibCheck == nil { st.ok += 1 } else { st.flaggedOk += 1 } }
         else if r.bibCheck == nil { st.silentWrong += 1; if examples.count < 12 { examples.append("seed \(seed): \(x.rt) у № \(x.bib) записан № \(r.athlete ?? -1) без пометки") } }
         else { st.flaggedWrong += 1; if ProcessInfo.processInfo.environment["FW"] != nil, examples.count < 12 { examples.append("seed \(seed): \(x.rt) у № \(x.bib) записан № \(r.athlete ?? -1) [\(r.bibCheck ?? "")] dnf-соседи: " + truth.filter { $0.dnf }.map { "\($0.bib)" }.joined(separator: ",")) } }
@@ -150,13 +165,76 @@ let scen: [(String, Cfg)] = [("без помех", Cfg()), ("у телефона
     ("телефон: обгоны 20–150 с", cfg { $0.noPult = true; $0.rtMin = 20; $0.rtMax = 150 }), ("телефон: сдвиг часов", cfg { $0.noPult = true; $0.clockJump = 2 }),
     ("телефон: поток байтов", cfg { $0.noPult = true; $0.bytes = 0.0003; $0.jitter = 8 })]
 let only = args.count > 3 ? args[3] : ""
-for (k, (name, c)) in scen.enumerated() where only.isEmpty || name.contains(only) {
-    var tot = Stat()
-    for i in 0..<N { let st = scenario(seed: 1000 + i * 17 + k * 101, c, minutes: mins)
-        tot.riders += st.riders; tot.finished += st.finished; tot.ok += st.ok; tot.silentWrong += st.silentWrong; tot.flaggedWrong += st.flaggedWrong
-        tot.flaggedOk += st.flaggedOk; tot.missing += st.missing; tot.dups += st.dups; tot.noStartLine += st.noStartLine; tot.noBib += st.noBib; tot.inv += st.inv }
+func report(_ name: String, _ tot: Stat) -> Bool {
     let bad = tot.silentWrong + tot.missing + tot.dups + tot.noStartLine + tot.inv
     print(String(format: "%@ %-28@ финишей %4d  верно %4d (с пометкой %d)  чужой без пометки %d  чужой с пометкой %d  нет результата %d  без номера %d  дубли %d  ушли без «Start» %d  инварианты %d",
                  bad == 0 ? "ok" : "!!", name as NSString, tot.finished, tot.ok + tot.flaggedOk, tot.flaggedOk, tot.silentWrong, tot.flaggedWrong, tot.missing, tot.noBib, tot.dups, tot.noStartLine, tot.inv))
+    return bad == 0
+}
+func add(_ tot: inout Stat, _ st: Stat) {
+    tot.riders += st.riders; tot.finished += st.finished; tot.ok += st.ok; tot.silentWrong += st.silentWrong; tot.flaggedWrong += st.flaggedWrong
+    tot.flaggedOk += st.flaggedOk; tot.missing += st.missing; tot.dups += st.dups; tot.noStartLine += st.noStartLine; tot.noBib += st.noBib; tot.inv += st.inv
+}
+// Рой: в каждой конфигурации — случайная смесь помех со случайной силой (swarm testing): сочетания, которых нет в списке.
+struct Rng { var s: UInt64
+    mutating func next() -> UInt64 { s = s &* 6364136223846793005 &+ 1442695040888963407; return s >> 11 }
+    mutating func p(_ x: Double) -> Bool { Double(next() % 10000) / 10000 < x }
+    mutating func i(_ a: Int, _ b: Int) -> Int { a + Int(next() % UInt64(b - a + 1)) } }
+func swarm(_ k: Int, phone: Bool) -> (String, Cfg) {
+    var r = Rng(s: UInt64(k + 1) &* 0x9E3779B97F4A7C15 &+ (phone ? 7777 : 0)); _ = r.next()
+    var c = Cfg(); var parts: [String] = []; c.noPult = phone
+    if r.p(0.4) { c.stall = r.i(20, 80); parts.append("Wi-Fi/\(c.stall)") }
+    if !phone, r.p(0.4) { c.radio = r.i(25, 80); parts.append("радио/\(c.radio)") }
+    if r.p(0.3) { c.reboot = r.i(150, 400); parts.append("мост/\(c.reboot)") }
+    if r.p(0.35) { c.dnf = r.i(4, 9); parts.append("сходы") }
+    if !phone, r.p(0.3) { c.pultReboot = r.i(150, 400); parts.append("пульт/\(c.pultReboot)") }
+    if r.p(0.4) { c.interval = r.i(3, 12); parts.append("инт \(c.interval)") }
+    if r.p(0.25) { c.variant = .turn; parts.append("последоват.") }
+    if r.p(0.3) { c.appRestart = r.i(60, 200); parts.append("перезапуск") }
+    if !phone, r.p(0.25) { c.dup = true; parts.append("события×2") }
+    if r.p(0.2) { c.dupStart = true; parts.append("Start×2") }
+    if r.p(0.35) { c.jitter = r.i(6, 15); parts.append("рывки") }
+    if c.jitter > 0, r.p(0.3) { c.noStamps = true; parts.append("без @ts") }
+    if r.p(0.2) { c.bytes = 0.0003; parts.append("байты") }
+    if r.p(0.3) { c.rtMin = r.i(5, 40); c.rtMax = c.rtMin + r.i(10, 120); parts.append("заезд \(c.rtMin)–\(c.rtMax)") }
+    if r.p(0.15) { c.bibBase = 500; parts.append("501+") }
+    if r.p(0.15) { c.resFmt = 1; parts.append("Res:") }
+    if r.p(0.15) { c.reloadLog = true; parts.append("@log 0") }
+    if c.stall > 0, r.p(0.25) { c.restartOnAuth = true; parts.append("перезапуск при входе") }
+    if r.p(0.15) { c.shift = 15_552_000; parts.append("полгода") }
+    return ((phone ? "рой Т" : "рой П") + String(format: "%02d", k) + ": " + (parts.isEmpty ? "без помех" : parts.joined(separator: ", ")), c)
+}
+if only.hasPrefix("рой") {
+    let phone = only.contains("Т"); let from = args.count > 4 ? Int(args[4])! : 0; let cnt = args.count > 5 ? Int(args[5])! : 20
+    for k in from..<(from + cnt) { let (name, c) = swarm(k, phone: phone); var tot = Stat()
+        for i in 0..<N { add(&tot, scenario(seed: 50000 + k * 211 + i * 13 + (phone ? 7 : 0), c, minutes: mins)) }
+        _ = report(name, tot) }
+} else if only == "метаморф" {
+    // Метаморфная проверка: помеха только на стороне телефона (мир тот же) не должна менять протокол — те же номера
+    // с тем же временем. Если мир всё же разошёлся (истина другая) — сравнение не делается, это не нарушение.
+    let bases: [(String, Cfg)] = [("пульт", Cfg()), ("пульт + Wi-Fi", cfg { $0.stall = 40 }), ("телефон", cfg { $0.noPult = true }),
+                                  ("телефон + Wi-Fi", cfg { $0.noPult = true; $0.stall = 40 }), ("последовательный", cfg { $0.variant = .turn })]
+    let perts: [(String, (inout Cfg) -> Void)] = [("перезапуск приложения", { $0.appRestart = 60 }), ("события пульта ×2", { $0.dup = true }),
+                                                  ("строка старта ×2", { $0.dupStart = true }), ("поток кусками", { $0.bytes = 0.0001 }), ("@log 0 в конце", { $0.reloadLog = true })]
+    var runs = 0
+    for (bn, bc) in bases { for (k, (pn, pf)) in perts.enumerated() where (bn.hasPrefix("пульт") || bn.hasPrefix("послед")) || k != 1 {
+        var pc = bc; pf(&pc); var same = 0, diverged = 0, diff = 0, flagDiff = 0
+        for i in 0..<N { let seed = 70000 + i * 31
+            _ = scenario(seed: seed, bc, minutes: mins); let p0 = lastProto, t0 = lastTruth, f0 = lastFlags
+            _ = scenario(seed: seed, pc, minutes: mins)
+            if lastTruth != t0 { diverged += 1; continue }
+            if lastProto != p0 { diff += 1; if examples.count < 12 { examples.append("метаморф \(bn) + \(pn), seed \(seed): было \(Set(p0).subtracting(lastProto).sorted().prefix(4)), стало \(Set(lastProto).subtracting(p0).sorted().prefix(4))") } }
+            else { same += 1 }
+            if lastFlags != f0 { flagDiff += 1 } }
+        runs += 1
+        print(String(format: "%@ метаморф %-40@ совпало %d  протокол изменился %d  мир разошёлся %d  пометки «Проверить» сменились %d", diff == 0 ? "ok" : "!!", "\(bn) + \(pn)" as NSString, same, diff, diverged, flagDiff))
+    } }
+    print("метаморфных пар: \(runs)")
+} else {
+for (k, (name, c)) in scen.enumerated() where only.isEmpty || name.contains(only) {
+    var tot = Stat()
+    for i in 0..<N { add(&tot, scenario(seed: 1000 + i * 17 + k * 101, c, minutes: mins)) }
+    _ = report(name, tot)
+}
 }
 for e in examples { print("  " + e) }

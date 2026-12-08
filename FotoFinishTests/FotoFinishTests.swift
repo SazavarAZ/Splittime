@@ -2888,6 +2888,42 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(clock.crossing(line: "Start 8: 26/11/26  00-00-05", receivedAt: r8), r8)
     }
 
+    // MARK: 100 прогонов, рой помех (08.12)
+
+    /// Строка без отметки моста, пришедшая пачкой: точное совпадение со стартом соседа — номер под сомнением.
+    func testUnsureLineFlagsLateRival() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "un-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = .ski
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        s.started(503, at: t0, crossed: true)
+        s.started(504, at: t0.addingTimeInterval(2.8), crossed: true)
+        // Финиш № 503 (66,53) пришёл на 2,5 с позже — совпал со стартом № 504 на 0,33 с.
+        let now = t0.addingTimeInterval(66.53 + 2.5)
+        XCTAssertEqual(s.finisherMatch(runTime: 66.53, at: now).bib, 504)
+        XCTAssertFalse(s.finisherMatch(runTime: 66.53, at: now).ambiguous)            // строка с отметкой моста — верим
+        XCTAssertTrue(s.finisherMatch(runTime: 66.53, at: now, unsure: true).ambiguous) // без отметки и пачкой — сомнение
+        XCTAssertTrue(s.doubtNote(for: 504, runTime: 66.53, at: now, unsure: true).contains("503"))
+    }
+
+    /// Финиш, который по времени лучше подходит уже финишировавшему, — под сомнением (вторая ошибка вслед за первой).
+    func testFinishFitsFinishedRiderIsDoubtful() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "fr-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = .ski
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        s.started(502, at: t0, crossed: true)
+        s.started(503, at: t0.addingTimeInterval(1.7), crossed: true)
+        // Опоздавший финиш № 502 достался № 503 (с пометкой), № 503 снят с трассы.
+        s.finished(503, at: t0.addingTimeInterval(16.6))
+        // Настоящий финиш № 503: по времени ближе к старту № 503, чем к № 502.
+        let now = t0.addingTimeInterval(1.7 + 92.53)
+        let m = s.finisherMatch(runTime: 92.53, at: now)
+        XCTAssertEqual(m.bib, 502)
+        XCTAssertTrue(m.ambiguous)
+        XCTAssertTrue(s.doubtNote(for: 502, runTime: 92.53, at: now).contains("503"))
+        // Обычный случай: свой старт точный — сомнения нет.
+        XCTAssertFalse(s.finisherMatch(runTime: 92.53 + 1.7, at: now).ambiguous)
+    }
+
     func testClockCorrectionClamped() {
         XCTAssertEqual(ClockCorrection.clamped(2_680_000), 20_000)
         XCTAssertEqual(ClockCorrection.clamped(-1e9), -20_000)

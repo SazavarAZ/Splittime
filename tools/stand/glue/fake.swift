@@ -12,6 +12,9 @@ final class FakeLink {
     var lastSensorCommand: (text: String, date: Date)?
     var lineArrivedAt = Date()
     var lineStamped = false
+    var lineUnsure = false
+    var chunkSensorLines = 0
+    var prevSensorLineAt: Date?
     var pult = PultState()
     var lineDelay = BridgeLineDelay()
     var syncedSeq = 0
@@ -53,6 +56,8 @@ final class FakeLink {
         }
         let now = Date(); let d = lineDelay.lineArrived(at: now)
         lineArrivedAt = now.addingTimeInterval(-d)
+        let gap = prevSensorLineAt.map { now.timeIntervalSince($0) } ?? .infinity; prevSensorLineAt = now
+        lineUnsure = !lineDelay.lastStamped && (chunkSensorLines >= 2 || gap < 0.05)   // как BLEManager
         onSensorLine?(line)
     }
 }

@@ -515,10 +515,15 @@ struct BridgeLineDelay {
 
     /// Пришла строка датчика: на сколько секунд она опоздала по пути мост → телефон (0 — нет отметки).
     /// Тем же путём — «@logged» строки, которая вживую не дошла: её отметка так и лежит неиспользованной.
+    /// У последней строки была отметка моста: её момент прихода на мост известен.
+    private(set) var lastStamped = false
+
     mutating func lineArrived(at now: Date) -> TimeInterval {
+        lastStamped = false
         guard let p = pending else { return 0 }
         pending = nil
         guard now.timeIntervalSince(p.at) < Self.pendingLife else { return 0 }   // отметка не от этой строки
+        lastStamped = true
         let offset = now.timeIntervalSince1970 - Double(p.ms) / 1000
         samples.removeAll { now.timeIntervalSince($0.at) > Self.window }
         if let m = samples.map({ $0.offset }).min(), abs(offset - m) > 3600 { samples.removeAll() }
