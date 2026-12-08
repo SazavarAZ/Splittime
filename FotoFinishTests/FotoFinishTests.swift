@@ -2467,10 +2467,21 @@ final class ScoreboardTests: XCTestCase {
         d.stamp(ms: 40_000, at: t0.addingTimeInterval(30.3)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(30.3)), 0.1, accuracy: 1e-6)
         d.stamp(ms: 70_000, at: t0.addingTimeInterval(64.7)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(64.7)), 4.5, accuracy: 1e-6)
         d.stamp(ms: 80_000, at: t0.addingTimeInterval(70.15)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(70.15)), 0, accuracy: 1e-6)
-        // Отметка не от этой строки (пришла давно) — не учитывается.
-        d.stamp(ms: 90_000, at: t0.addingTimeInterval(80)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(82)), 0)
+        // Телефон 2 с разбирал пачку журнала между отметкой и строкой — отметка всё равно её (аудит «после обрыва»):
+        // строка пришла на мост на 1,85 с раньше, чем её разобрал телефон. Раньше при паузе больше 1 с — 0.
+        d.stamp(ms: 90_000, at: t0.addingTimeInterval(80)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(82)), 1.85, accuracy: 1e-6)
+        // Отметка, пролежавшая больше минуты, — не от этой строки.
+        d.stamp(ms: 95_000, at: t0.addingTimeInterval(85)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(146)), 0)
         // Мост перезапустился (часы с нуля) — история сброшена, задержка не выдумывается.
         d.stamp(ms: 1_000, at: t0.addingTimeInterval(100)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(100)), 0)
+    }
+
+    /// Аудит «после обрыва», 08.12.2026: пульт присылает, кто у него на трассе («K»).
+    func testPultCourseEvent() {
+        XCTAssertEqual(PultEvent.parse("K 7:12 12:5"), .course([PultQueueItem(bib: 7, seconds: 12), PultQueueItem(bib: 12, seconds: 5)]))
+        XCTAssertEqual(PultEvent.parse("K"), .course([]))
+        XCTAssertEqual(PultEvent.parse("K x:1 7:-1 0:3 5"), .course([]))
+        XCTAssertEqual(BLEManager.pultCourseCommand([(bib: 7, seconds: 12)]), "@pult O 7:12")
     }
 
     /// № 999 — номер пробного заезда: «следующий номер» его не предлагает (08.12.2026).

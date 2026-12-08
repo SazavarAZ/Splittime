@@ -593,25 +593,46 @@ final class BLEManager: NSObject, ObservableObject {
     func pultCorrectFinish(was: Int, now: Int) {
         guard pult.online, !isBridgeObserver, now > 0 else { return }
         send("@pult W \(was) \(now)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self, let course = self.pultCourse?() else { return }
-            self.send(Self.pultCourseCommand(course))
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.pushPultCourse() }
     }
 
+    /// Список «на трассе» пульту уходит только после того, как пульт прислал свой («K», пульт 2.2) и телефон
+    /// добавил к себе тех, кого не знал: раньше телефон, пропустивший старты (финишный iPad без связи), слал
+    /// свой пустой или неполный список первым и стирал трассу пульта (аудит «после обрыва», 08.12.2026).
+    /// Старый пульт «K» не шлёт — тогда через 3 с уходит список телефона, если он не пустой.
     private func pultPushIntervals() {
         guard !isBridgeObserver else { return }   // интервалы и «на трассе» пульту задаёт только ведущий
         var cmds = ["@pult Z \(pultDefaultInterval)"]
         cmds += pultIntervals.sorted { $0.key < $1.key }.map { "@pult I \($0.key) \($0.value)" }
-        if let course = pultCourse?() { cmds.append(Self.pultCourseCommand(course)) }
-        cmds.append("@pult R")   // и попросить очередь
+        cmds.append("@pult R")   // попросить очередь и список «на трассе»
         sendSequence(cmds, interval: 0.3)
+        let asked = Date()
+        pultCourseAskedAt = asked
+        pultCoursePush?.cancel()
+        pultCoursePush = nil
+        let wait = 0.3 * Double(cmds.count) + 3
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.pultCourseAskedAt == asked, self.pultCoursePush == nil || self.pultCoursePush?.isCancelled == true
+            else { return }   // «K» пришёл — список отдаётся после него
+            self.pultCourseAskedAt = nil
+            self.pushPultCourse()
+        }
+    }
+
+    private var pultCourseAskedAt: Date?
+    private var pultCoursePush: DispatchWorkItem?
+
+    /// Отдать пульту «на трассе» по данным телефона. Пустой список не шлём: трассу пульта очищает только «Сброс».
+    func pushPultCourse() {
+        guard pult.online, !isBridgeObserver, let course = pultCourse?(), !course.isEmpty else { return }
+        send(Self.pultCourseCommand(course))
     }
 
     /// Запись из журнала моста. Возвращает true, если она добавлена в протокол как результат.
     var onBridgeRecord: ((BridgeRecord) -> Bool)?
     /// Строка, только что полученная в реальном времени, записана в журнал моста под этим номером.
-    var onBridgeLogged: ((Int, String?) -> Void)?
+    /// Третий параметр — когда строка пришла на мост (по отметке «@ts», если живая строка не дошла и отметка цела).
+    var onBridgeLogged: ((Int, String?, Date) -> Void)?
 
     /// Последняя запись журнала, которая уже есть у приложения (свой счётчик для каждого моста).
     private var syncedSeq: Int {
@@ -1727,7 +1748,10 @@ final class BLEManager: NSObject, ObservableObject {
             if onBridgeRecord?(rec) == true { bridgeLog.imported += 1 }
         case .logged(let seq, let text):
             bridgeLog.lastSeq = max(bridgeLog.lastSeq, seq)
-            onBridgeLogged?(seq, text)
+            // Живая строка не дошла — её отметка «@ts» не использована: момент прихода на мост берём по ней.
+            let now = Date()
+            let late = text == nil ? 0 : lineDelay.lineArrived(at: now)
+            onBridgeLogged?(seq, text, now.addingTimeInterval(-late))
             if bridgeLog.syncing {
                 break
             } else if seq == syncedSeq + 1 || (text == nil && seq > syncedSeq) || syncedSeq == 0 {
@@ -1785,6 +1809,18 @@ final class BLEManager: NSObject, ObservableObject {
                 }
             }
             onPultEvent?(event)
+            // Пульт прислал свой список, телефон добавил к себе недостающих — теперь общий список пульту.
+            // Больше 20 на трассе — пульт шлёт несколько «K»: отдаём список через 0,6 с после последнего.
+            if case .course = event, pultCourseAskedAt != nil {
+                pultCoursePush?.cancel()
+                let push = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pultCourseAskedAt = nil
+                    self.pushPultCourse()
+                }
+                pultCoursePush = push
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: push)
+            }
         case .wifiInfo(let info):
             addLog(.info, "мост: Wi-Fi " + info)
         case .logInfo(let last, let used, let total, let id):

@@ -433,6 +433,50 @@ final class ModeEdgeTests: XCTestCase {
         XCTAssertNil(s.lateRival(of: 2, runTime: 30.0, at: t0.addingTimeInterval(35)))
     }
 
+    /// Аудит «после обрыва», 08.12.2026: лыжи вёл пульт, телефон был без связи — старт из журнала заводит
+    /// спортсмена с номером из записи, и финиш из журнала находит его по времени (раньше — без номера).
+    func testJournalStartAddsMissedRider() {
+        let s = session()
+        s.variant = .ski
+        let t0 = Date().addingTimeInterval(-120)
+        s.lateSensorStart(number: nil, at: t0, journalBib: 12)
+        XCTAssertEqual(s.onCourse.map(\.bib), [12])
+        XCTAssertEqual(s.onCourse.first?.crossedAt, t0)
+        let m = s.finisherMatch(runTime: 30.0, at: t0.addingTimeInterval(30.3))
+        XCTAssertEqual(m.bib, 12)
+        XCTAssertTrue(m.byTime)
+        // Повтор того же старта и номер, который уже на трассе, — второй записи нет.
+        s.lateSensorStart(number: nil, at: t0.addingTimeInterval(1), journalBib: 12)
+        XCTAssertEqual(s.onCourse.count, 1)
+        // Есть взведённый, ещё не стартовавший, — отмечается он, номер журнала не заводится.
+        s.started(20, at: t0.addingTimeInterval(9))
+        s.lateSensorStart(number: nil, at: t0.addingTimeInterval(10), journalBib: 19)
+        XCTAssertEqual(s.onCourse.map(\.bib), [12, 20])
+        XCTAssertNotNil(s.onCourse.last?.crossedAt)
+        // Старт раньше уже стоящих — встаёт по порядку пересечения.
+        s.lateSensorStart(number: nil, at: t0.addingTimeInterval(-5), journalBib: 7)
+        XCTAssertEqual(s.onCourse.map(\.bib), [7, 12, 20])
+        // Последовательный старт: номер из строки датчика, взведённого нет — тоже заводится.
+        let t = session()
+        t.variant = .turn
+        t.lateSensorStart(number: 5, at: t0)
+        XCTAssertEqual(t.onCourse.map(\.bib), [5])
+    }
+
+    /// Аудит «после обрыва», 08.12.2026: список пульта добавляет тех, кого телефон не знал,
+    /// но не возвращает на трассу финишировавших после своего старта.
+    func testMergePultCourse() {
+        let s = session()
+        s.variant = .ski
+        let now = Date()
+        s.started(5, at: now.addingTimeInterval(-10), crossed: true)
+        let added = s.mergePultCourse([(bib: 5, seconds: 10), (bib: 8, seconds: 20), (bib: 9, seconds: 40)], now: now) { bib, _ in bib == 9 }
+        XCTAssertEqual(added, 1)
+        XCTAssertEqual(s.onCourse.map(\.bib), [8, 5])
+        XCTAssertEqual(s.mergePultCourse([], now: now) { _, _ in false }, 0)
+        XCTAssertEqual(s.onCourse.count, 2)
+    }
+
     /// Старты через 3 с, финиш 4,0 с на пятой секунде: оба старта подходят — пометка «под сомнением».
     func testCloseStartsAreAmbiguous() {
         let s = session()

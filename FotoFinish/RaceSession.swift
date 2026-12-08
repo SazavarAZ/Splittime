@@ -169,18 +169,55 @@ final class RaceSession: ObservableObject {
     /// Без него спортсмен так и оставался «ждёт старта»: его финиш не находил старта по времени
     /// и доставался следующему, а дальше сдвиг тянулся цепочкой (прогон 26–27.11: 21 из 581).
     /// Взведённых позже этого старта не трогаем, «следующий номер» не меняем.
-    func lateSensorStart(number: Int?, at date: Date) {
+    ///
+    /// `journalBib` — номер из записи журнала (последний «#n», который мост отправил датчику). Если взведённого
+    /// нет — телефон был без связи, а лыжи вёл пульт (его события мост отдаёт только подключённым телефонам), —
+    /// этот номер заводится на трассе со временем пересечения, и финиш из журнала находит его по времени.
+    /// Раньше такой финиш приходил без номера (аудит «после обрыва», 08.12.2026).
+    func lateSensorStart(number: Int?, at date: Date, journalBib: Int? = nil) {
         if variant == .turn, let number {
             // Последовательный старт: номер — из строки датчика; спортсмена взвели раньше, он на своём месте.
-            guard let i = onCourse.firstIndex(where: { $0.bib == number && $0.crossedAt == nil }) else { return }
-            onCourse[i].crossedAt = date
+            if let i = onCourse.firstIndex(where: { $0.bib == number && $0.crossedAt == nil }) {
+                onCourse[i].crossedAt = date
+            } else {
+                addMissedStart(number, at: date)
+            }
             return
         }
         // Старт — последнего взведённого до этого момента (с запасом на точность часов датчика).
         let slack: TimeInterval = 2
-        guard let i = onCourse.lastIndex(where: { $0.crossedAt == nil && $0.startedAt <= date.addingTimeInterval(slack) })
-        else { return }
-        markCrossed(i, at: date)
+        if let i = onCourse.lastIndex(where: { $0.crossedAt == nil && $0.startedAt <= date.addingTimeInterval(slack) }) {
+            markCrossed(i, at: date)
+        } else if let journalBib {
+            addMissedStart(journalBib, at: date)
+        }
+    }
+
+    /// Пульт прислал, кто у него на трассе («K», после обрыва связи телефона). Добавляем тех, кого телефон не знал,
+    /// кроме уже финишировавших или сошедших после этого старта (`hasResult`): финиш, который телефон записал,
+    /// пока пульт был без связи, не должен вернуть спортсмена на трассу. Возвращает, сколько добавлено.
+    @discardableResult
+    func mergePultCourse(_ list: [(bib: Int, seconds: Int)], now: Date = Date(),
+                         hasResult: (Int, Date) -> Bool) -> Int {
+        var added = 0
+        for item in list where !onCourse.contains(where: { $0.bib == item.bib }) {
+            let at = now.addingTimeInterval(-Double(item.seconds))
+            guard !hasResult(item.bib, at.addingTimeInterval(-2)) else { continue }
+            let before = onCourse.count
+            addMissedStart(item.bib, at: at)
+            if onCourse.count > before { added += 1 }
+        }
+        return added
+    }
+
+    /// Старт, о котором телефон не знал, — на трассу по порядку пересечения. «Следующий номер» не меняем.
+    /// Шорт-трек (круги) и параллельный (дорожки) так не заводим; кто уже на трассе — не трогаем.
+    private func addMissedStart(_ bib: Int, at date: Date) {
+        guard bib > 0, variant != .shortTrack, variant != .parallel,
+              !onCourse.contains(where: { $0.bib == bib }) else { return }
+        let starter = Starter(bib: bib, startedAt: date, crossedAt: date)
+        let i = onCourse.firstIndex { ($0.crossedAt ?? $0.startedAt) > date } ?? onCourse.endIndex
+        onCourse.insert(starter, at: i)
     }
 
     /// Кому принадлежит следующий результат: первому из тех, чей старт подтвердил датчик.

@@ -137,7 +137,7 @@ QueueHandle_t rxQueue;
 // Сообщения уходят строго по порядку: следующее — после подтверждения предыдущего
 // (иначе запоздавший «S» придёт в приложение после «F» того же спортсмена).
 struct Pending { bool used; uint16_t seq; uint32_t order; uint8_t len; uint8_t data[240]; uint8_t tries; uint32_t last; };
-static const int PMAX = 32;            // неподтверждённых сообщений; события ждут моста сколько угодно
+static const int PMAX = 96;            // неподтверждённых сообщений; события ждут моста сколько угодно (было 32)
 Pending pending[PMAX];
 uint32_t txOrder = 0;
 static const uint8_t MAX_TRIES = 40;   // ≈12 с повторов, потом — «НЕ ДОСТАВЛЕНО»
@@ -306,10 +306,30 @@ void setChannel(uint8_t ch) {
 }
 
 // Надёжная отправка: мост подтверждает каждое сообщение («K»+номер), без подтверждения — повтор.
+// Очередь полна (мост долго недоступен): освободить место. Сначала — самую старую команду датчику (она всё равно
+// устарела), потом — самое старое служебное событие (очередь, обратный отсчёт, версия). Старт, финиш, сход и
+// сброс трассы (S, F, N, C) не выбрасываются никогда. Раньше при полной очереди пропадали новые старт и финиш
+// (аудит «после обрыва», 08.12.2026).
+int freePendingSlot() {
+  int cmd = -1, minor = -1;
+  for (int i = 0; i < PMAX; i++) {
+    if (!pending[i].used) return i;
+    if (pending[i].len < 7) continue;
+    char kind = pending[i].data[5], ev = pending[i].data[6];
+    if (kind == 'C') { if (cmd < 0 || pending[i].order < pending[cmd].order) cmd = i; }
+    else if (kind == 'E' && ev != 'S' && ev != 'F' && ev != 'N' && ev != 'C') {
+      if (minor < 0 || pending[i].order < pending[minor].order) minor = i;
+    }
+  }
+  int victim = cmd >= 0 ? cmd : minor;
+  if (victim >= 0) pending[victim].used = false;
+  return victim;
+}
+
 bool sendReliable(const String& payload) {
   if (!haveBridge) return false;
-  for (int i = 0; i < PMAX; i++) {
-    if (pending[i].used) continue;
+  int i = freePendingSlot();
+  if (i >= 0) {
     char head[6];
     snprintf(head, sizeof(head), "D%04X", txSeq);
     String msg = String(head) + payload;
@@ -325,7 +345,7 @@ bool sendReliable(const String& payload) {
     resendLoop();   // если очередь была пуста — уходит сразу
     return true;
   }
-  flash("ОЧЕРЕДЬ РАДИО ПОЛНА", 2000, true);
+  flash("ОЧЕРЕДЬ РАДИО ПОЛНА", 2000, true);   // только старты и финиши — 96 штук без моста
   beep(300);
   return false;   // мост долго не отвечает
 }
@@ -792,7 +812,20 @@ void handleAppCommand(String cmd) {
     holdSensor((uint32_t)constrain(a.toInt() > 0 ? a.toInt() : 3, 1, 10) * 1000UL);
   } else if (k == 'R') {
     for (int i = 0; i < qn; i++) sendEvent("Q " + String(queueArr[i].bib) + " " + String(queueArr[i].sec));
+    // 2.2: и кто на трассе — «K 7:12 12:5» (сек с пересечения), по 20 в сообщении; пустая — «K».
+    // Телефон добавит к себе тех, кого пропустил, и только потом пришлёт общий список (аудит 08.12.2026).
+    uint32_t nowMs = millis();
+    String line = "K";
+    int inLine = 0;
+    for (int i = 0; i < cn; i++) {
+      line += " " + String(course[i].bib) + ":" + String((nowMs - course[i].t0) / 1000UL);
+      if (++inLine == 20) { sendEvent(line); line = "K"; inLine = 0; }
+    }
+    if (inLine > 0 || cn == 0) sendEvent(line);
   } else if (k == 'O') {      // «O 7:12 12:5» — кто на трассе по данным приложения (после потери связи)
+    // Пустой список не принимаем: трассу очищает только «Сброс» («C»). Раньше телефон, пропустивший старты,
+    // пустой командой стирал трассу пульта (аудит «после обрыва», 08.12.2026).
+    if (a.indexOf(':') < 0) return;
     cn = 0;
     uint32_t now = millis();
     int pos = 0;

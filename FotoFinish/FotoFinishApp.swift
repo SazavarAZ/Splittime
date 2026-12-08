@@ -136,10 +136,13 @@ struct FotoFinishApp: App {
         // Записи журнала моста: результаты, пропущенные без связи, или вся история.
         // Старт из журнала моста: живая строка «Start …» не дошла (обрыв связи). Только свежие —
         // старый старт из истории не должен отмечать тех, кто едет сейчас. true — это строка старта.
-        let journalStart: (String, Date) -> Bool = { [weak race] text, at in
+        // `bib` — номер из записи журнала («@rec»): если телефон не знал об этом старте (лыжи вёл пульт, телефон был
+        // без связи), спортсмен с этим номером заводится на трассе. № 999 — пробный заезд, не заводим.
+        let journalStart: (String, Date, Int?) -> Bool = { [weak race] text, at, bib in
             guard let session = race, case .start(let number) = SensorReply.parse(text) else { return false }
             guard Date().timeIntervalSince(at) < 600, session.takeStartLine(text) else { return true }
-            session.lateSensorStart(number: number, at: SensorStartClock.shared.crossing(line: text, receivedAt: at))
+            session.lateSensorStart(number: number, at: SensorStartClock.shared.crossing(line: text, receivedAt: at),
+                                    journalBib: bib == TrialRun.bib ? nil : bib)
             return true
         }
 
@@ -149,7 +152,7 @@ struct FotoFinishApp: App {
             // № 999 в журнале — номер пробного заезда (мост пишет последний «#n»). Пробные заезды приложение помнит
             // только до перезапуска, и «Загрузить всю историю с моста» вносила их в протокол как «№ 999» (08.12.2026).
             if rec.athlete == TrialRun.bib { return false }
-            if rec.isNew, let date = rec.date, journalStart(rec.text, date) { return false }
+            if rec.isNew, let date = rec.date, journalStart(rec.text, date, rec.athlete) { return false }
             guard let results = store, let session = race,
                   !results.hasBridgeSeq(rec.seq, text: rec.text), ResultDetector.looksLikeTime(rec.text) else { return false }
             let when = rec.date ?? Date()
@@ -217,7 +220,7 @@ struct FotoFinishApp: App {
 
         // Мост записал строку в журнал: «@logged N строка». Сверяем с принятым вживую;
         // если живая строка не дошла (разорвалась в эфире) — финиш берётся из уведомления моста.
-        manager.onBridgeLogged = { [weak store] seq, text in
+        manager.onBridgeLogged = { [weak store] seq, text, arrived in
             guard let store else { return }
             let now = Date()
             pendingLog.removeAll { now.timeIntervalSince($0.at) > 120 }
@@ -228,13 +231,13 @@ struct FotoFinishApp: App {
             }
             if case .split = SensorReply.parse(text) { return }
             if TrialRun.shared.covers(text: text, at: now) { return }
-            if journalStart(text, now) { return }
+            if journalStart(text, arrived, nil) { return }
             guard ResultDetector.looksLikeTime(text) else { return }
             if store.attachBridgeSeq(seq, text: text, near: now) {
                 pendingLog.removeAll { item in store.items.first { $0.id == item.id }?.bridgeSeq != nil }
                 return
             }
-            _ = importRecord(BridgeRecord(seq: seq, date: now, athlete: nil, text: text, isNew: true))
+            _ = importRecord(BridgeRecord(seq: seq, date: arrived, athlete: nil, text: text, isNew: true))
         }
 
         // Проверка радио делает сброс датчика — во время забега её не запускаем.
@@ -444,7 +447,7 @@ struct FotoFinishApp: App {
             // События пульта (старты, финиши, сходы) мост шлёт всем телефонам; обрабатывает их только
             // ведущий. Наблюдатель иначе завёл бы свою «На трассе» и вторую запись финиша.
             if manager?.isBridgeObserver == true {
-                switch event { case .started, .finished, .dnf, .courseReset: return; default: break }
+                switch event { case .started, .finished, .dnf, .courseReset, .course: return; default: break }
             }
             switch event {
             case .started(let bib, _):
@@ -458,6 +461,12 @@ struct FotoFinishApp: App {
                 results.addManual("DNF", athlete: bib, mode: session.variant.title)
             case .courseReset:
                 session.clearCourse()
+            case .course(let list):
+                // Пульт вёл старты, пока телефон был без связи: добавить к себе тех, кого не знали
+                // (кроме финишировавших и сошедших после своего старта).
+                session.mergePultCourse(list.map { (bib: $0.bib, seconds: $0.seconds) }) { bib, since in
+                    results.items.prefix(200).contains { $0.athlete == bib && $0.date >= since }
+                }
             case .finished(let bib, let result):
                 // Финиш пробного заезда, который пульт сообщил своим событием, — не в протокол (аудит 07.12.2026).
                 if TrialRun.shared.coversPult(bib: bib, result: result) { return }

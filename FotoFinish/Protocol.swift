@@ -504,11 +504,17 @@ struct BridgeLineDelay {
         pending = (ms, now)
     }
 
+    /// Отметка относится к следующей строке датчика, сколько бы телефон ни был занят между ними: мост шлёт их
+    /// одной записью, а каждую строку — со своей отметкой. Раньше срок был 1 с, и пачка журнала, занявшая телефон
+    /// дольше, выбрасывала отметку живого финиша (аудит «после обрыва», 08.12.2026).
+    static let pendingLife: TimeInterval = 60
+
     /// Пришла строка датчика: на сколько секунд она опоздала по пути мост → телефон (0 — нет отметки).
+    /// Тем же путём — «@logged» строки, которая вживую не дошла: её отметка так и лежит неиспользованной.
     mutating func lineArrived(at now: Date) -> TimeInterval {
         guard let p = pending else { return 0 }
         pending = nil
-        guard now.timeIntervalSince(p.at) < 1 else { return 0 }   // отметка не от этой строки
+        guard now.timeIntervalSince(p.at) < Self.pendingLife else { return 0 }   // отметка не от этой строки
         let offset = now.timeIntervalSince1970 - Double(p.ms) / 1000
         samples.removeAll { now.timeIntervalSince($0.at) > Self.window }
         if let m = samples.map({ $0.offset }).min(), abs(offset - m) > 3600 { samples.removeAll() }
@@ -627,6 +633,7 @@ enum PultEvent: Equatable {
     case courseReset                             // C — на пульте нажат «Сброс»: трасса очищена
     case command(String)                         // cmd #T — пульт отправил команду датчику
     case version(String)                         // V 2.1 06.12.2026 — версия прошивки пульта
+    case course([PultQueueItem])                 // K 7:12 12:5 — кто на трассе у пульта, сек с пересечения (2.2)
     case other(String)
 
     static func parse(_ payload: String) -> PultEvent {
@@ -649,6 +656,12 @@ enum PultEvent: Equatable {
         case "C": return .courseReset
         case "cmd": return .command(p.dropFirst().joined(separator: " "))
         case "V": if p.count > 1 { return .version(p.dropFirst().joined(separator: " ")) }
+        case "K":
+            return .course(p.dropFirst().compactMap { item in
+                let kv = item.split(separator: ":")
+                guard kv.count == 2, let b = Int(kv[0]), b > 0, let sec = Int(kv[1]), sec >= 0 else { return nil }
+                return PultQueueItem(bib: b, seconds: sec)
+            })
         default: break
         }
         return .other(payload)
@@ -722,6 +735,8 @@ struct PultState: Equatable {
         case .courseReset: onCourse.removeAll(); waitingGate = nil; return "сброс на пульте: трасса очищена"
         case .command(let c): return "пульт → датчик: \(c)"
         case .version(let v): known = true; firmware = v; return "прошивка пульта \(v)"
+        case .course(let list):
+            return list.isEmpty ? "пульт: на трассе никого" : "пульт: на трассе " + list.map { String(format: "%03d", $0.bib) }.joined(separator: ", ")
         case .other(let t): return t
         }
     }
