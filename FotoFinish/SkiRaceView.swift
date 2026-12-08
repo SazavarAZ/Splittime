@@ -438,7 +438,7 @@ struct SkiRaceView: View {
                             rolePicker
                             Toggle(isOn: $gloves) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Режим судьи (в перчатках)").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                                    Text("Режим «В перчатках»").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                                     Text("Крупные кнопки; на экране только номер, СТАРТ, «На трассе» и последнее время. Остальное — под кнопкой «Ещё».")
                                         .font(.caption).foregroundStyle(Theme.secondary)
                                 }
@@ -1314,7 +1314,7 @@ struct SkiRaceView: View {
             if variant != .ski && variant != .turn { ModeSetupCard(variant: variant) }
             rolePicker
             Button { gloves = false; moreInGloves = false } label: {
-                Label("Выключить режим судьи", systemImage: "hand.raised.slash")
+                Label("Выключить «В перчатках»", systemImage: "hand.raised.slash")
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 56)
                     .background(RoundedRectangle(cornerRadius: 16).fill(Theme.card))
                     .foregroundStyle(Theme.accent)

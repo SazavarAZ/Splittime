@@ -276,7 +276,7 @@ struct SettingsView: View {
                 ForEach(Appearance.allCases) { Text($0.title).tag($0.rawValue) }
             }
             .pickerStyle(.segmented)
-            Toggle("Режим судьи (в перчатках)", isOn: $gloves)
+            Toggle("Режим «В перчатках»", isOn: $gloves)
             Toggle("Кнопки громкости: «+» СТАРТ, «−» сошёл", isOn: $volumeKeys)
         } header: {
             Text("Оформление")
