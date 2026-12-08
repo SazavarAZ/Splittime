@@ -607,24 +607,8 @@ struct RosterEditView: View {
                     }
                 }
             }
+            // Добавить — вверху экрана, над списком: в длинном списке кнопки внизу приходилось долго искать (08.12.2026).
             Section {
-                ForEach(current?.athletes ?? []) { a in
-                    Button { form = FormItem(athlete: a, originalBib: a.bib) } label: {
-                        HStack(spacing: 12) {
-                            Text(String(format: "%03d", a.bib))
-                                .font(.body.monospacedDigit().weight(.bold))
-                                .foregroundStyle(Theme.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(a.name).foregroundStyle(Theme.text)
-                                Text(a.details).font(.caption).foregroundStyle(Color.secondary)
-                            }
-                        }
-                    }
-                }
-                .onDelete { idx in
-                    let bibs = idx.compactMap { current?.athletes[$0].bib }
-                    roster.update(rosterID) { r in bibs.forEach { r.remove($0) } }
-                }
                 Button {
                     let next = (current?.athletes.map(\.bib).max() ?? 0) + 1
                     form = FormItem(athlete: Athlete(bib: next, lastName: "", firstName: "", birthYear: 0, gender: .male),
@@ -643,6 +627,25 @@ struct RosterEditView: View {
                         r.athletes.removeAll()
                         list.forEach { r.upsert($0) }
                     }
+                }
+            }
+            Section {
+                ForEach(current?.athletes ?? []) { a in
+                    Button { form = FormItem(athlete: a, originalBib: a.bib) } label: {
+                        HStack(spacing: 12) {
+                            Text(String(format: "%03d", a.bib))
+                                .font(.body.monospacedDigit().weight(.bold))
+                                .foregroundStyle(Theme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(a.name).foregroundStyle(Theme.text)
+                                Text(a.details).font(.caption).foregroundStyle(Color.secondary)
+                            }
+                        }
+                    }
+                }
+                .onDelete { idx in
+                    let bibs = idx.compactMap { current?.athletes[$0].bib }
+                    roster.update(rosterID) { r in bibs.forEach { r.remove($0) } }
                 }
             } header: {
                 Text("Спортсмены · \(current?.athletes.count ?? 0)")

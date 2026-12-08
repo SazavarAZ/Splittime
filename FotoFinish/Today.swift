@@ -448,9 +448,20 @@ struct AthletesTab: View {
                 let years = knownYears(roster, results)
                 let benchmarks = AthleteBenchmark.all()
                 let days = SeasonSeries.perDay(results.items)
+                // Добавить спортсмена и отметить, кто сегодня, — вверху, над списком (раньше было в самом низу, 08.12.2026).
+                Section {
+                    if roster.source == .temporary {
+                        NavigationLink { TodayRosterView() } label: {
+                            Label("Кто сегодня участвует · новый спортсмен", systemImage: "checklist")
+                        }
+                    }
+                    NavigationLink { RosterListsScreen() } label: {
+                        Label("Списки спортсменов и данные", systemImage: "person.3")
+                    }
+                }
                 Section {
                     if rows.isEmpty {
-                        Text(search.isEmpty ? "В списке на сегодня пока никого. «Кто сегодня участвует» — ниже." : "Никого не нашлось.")
+                        Text(search.isEmpty ? "В списке на сегодня пока никого. «Кто сегодня участвует» — выше." : "Никого не нашлось.")
                             .foregroundStyle(Theme.secondary)
                     }
                     ForEach(rows) { a in
@@ -477,16 +488,6 @@ struct AthletesTab: View {
                     Text("\(roster.activeTitle)")
                 } footer: {
                     Text("График — отставание от ориентира в те же дни, %: ниже — ближе. Ориентира выбирает тренер в карточке (ровесник или чуть старше); без выбора — ровесник с наибольшим числом общих тренировок. Время разных тренировок не сравнивается.")
-                }
-                Section {
-                    if roster.source == .temporary {
-                        NavigationLink { TodayRosterView() } label: {
-                            Label("Кто сегодня участвует", systemImage: "checklist")
-                        }
-                    }
-                    NavigationLink { RosterListsScreen() } label: {
-                        Label("Списки спортсменов и данные", systemImage: "person.3")
-                    }
                 }
             }
             .searchable(text: $search, prompt: "Фамилия или номер")
