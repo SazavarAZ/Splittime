@@ -528,6 +528,9 @@ final class BLEManager: NSObject, ObservableObject {
     static let pultResyncHold: TimeInterval = 5
     /// Пульт хоть раз подключался к мосту. Пока нет — раздел «Выносной пульт» в настройках скрыт.
     static let pultSeenKey = "pult.seen"
+    /// Пульт есть у этого моста или когда-то подключался: только тогда показываем пульт в интерфейсе
+    /// (настройки, «Ещё», плитка «Тренировки», строка готовности). Пульт пока не сделан (08.12.2026).
+    var pultInUse: Bool { pult.known || UserDefaults.standard.bool(forKey: Self.pultSeenKey) }
 
     /// Последнее предупреждение моста («@warn …») — карточка на экране тренировки, пока её не скроют.
     @Published var bridgeWarning: (text: String, at: Date)?

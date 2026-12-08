@@ -218,7 +218,7 @@ enum Readiness {
             let pultState: ReadinessCheck.State = p.online ? .ok : .bad
             list.append(ReadinessCheck(id: "pult", icon: "keyboard", title: "Выносной пульт", detail: pultDetail,
                                        state: pultState, actionTitle: "Обновить", action: { ble.pultRefresh() }))
-        } else if ble.isBridge {
+        } else if ble.isBridge, ble.pultInUse {
             list.append(.init(id: "pult", icon: "keyboard", title: "Выносной пульт", detail: "Не найден. Если пульт не нужен — не важно",
                               state: .unknown, actionTitle: "Обновить", action: { ble.pultRefresh() }))
         }

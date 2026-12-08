@@ -216,7 +216,7 @@ struct StatusStrip: View {
                     health(bridgeBatteryIcon, bridgeBatteryText, bridgeBatteryDot)
                     health("sensor.tag.radiowaves.forward.fill", sensorText, sensorHealth)
                     health("antenna.radiowaves.left.and.right", radioText, radioDot)
-                    health("keyboard", "Пульт", pult)
+                    if ble.pultInUse { health("keyboard", "Пульт", pult) }
                     Spacer(minLength: 4)
                     Text(ble.demoMode ? "Демо" : bad > 0 ? "Не готово: \(bad)" : warn > 0 ? "Проверить: \(warn)" : "Готово")
                         .font(.footnote.weight(.bold))

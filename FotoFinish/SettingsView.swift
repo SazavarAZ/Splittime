@@ -176,10 +176,12 @@ struct SettingsView: View {
             Section {
                 NavigationLink { ReadinessScreen() } label: {
                     MomentRow(icon: "checkmark.shield.fill", title: "Готовность системы",
-                              subtitle: "Мост, датчики, табло, радио, пульт, заряд — зелёное, жёлтое, красное")
+                              subtitle: "Мост, датчики, табло, радио, заряд — зелёное, жёлтое, красное")
                 }
-                NavigationLink { PultView() } label: {
-                    MomentRow(icon: "keyboard", title: "Выносной пульт", subtitle: "Очередь, интервалы, связь")
+                if ble.pultInUse {
+                    NavigationLink { PultView() } label: {
+                        MomentRow(icon: "keyboard", title: "Выносной пульт", subtitle: "Очередь, интервалы, связь")
+                    }
                 }
                 ForEach(SettingsTopic.during) { t in topicLink(t) }
             } header: {

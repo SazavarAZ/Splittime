@@ -155,9 +155,11 @@ struct TrainingSettingsView: View {
                         TodayTile(title: "Голос", value: voice ? "включён" : "выключен",
                                   icon: voice ? "speaker.wave.2.fill" : "speaker.slash.fill", on: voice)
                     }
-                    Button { tile = .pult } label: {
-                        TodayTile(title: "Пульт", value: ble.pult.online ? "на связи" : "нет связи",
-                                  icon: "keyboard", on: ble.pult.online)
+                    if ble.pultInUse {
+                        Button { tile = .pult } label: {
+                            TodayTile(title: "Пульт", value: ble.pult.online ? "на связи" : "нет связи",
+                                      icon: "keyboard", on: ble.pult.online)
+                        }
                     }
                     Button { tile = .video } label: {
                         TodayTile(title: "Видео", value: "трассы", icon: "video.fill")
@@ -593,6 +595,7 @@ struct AthleteCardView: View {
 /// Вкладка «Ещё»: всё, что не нужно на склоне каждую минуту. Инструкции — в «?».
 struct MoreTab: View {
     @EnvironmentObject var hub: HubController
+    @EnvironmentObject var ble: BLEManager
     @EnvironmentObject var roster: RosterStore
     @ObservedObject private var live = LiveServer.shared
     @State private var showStats = false
@@ -616,7 +619,9 @@ struct MoreTab: View {
                         Button { hub.todayOpen = true } label: { tile("flag.checkered", "Тренировка и соревнование", "настройки, старт-лист") }
                         NavigationLink { TrialRunView() } label: { tile("figure.skiing.downhill", "Пробный заезд", "калитка → финиш") }
                         NavigationLink { ReadinessScreen() } label: { tile("checkmark.shield.fill", "Готовность", "мост, датчики, заряд") }
-                        NavigationLink { PultView() } label: { tile("keyboard", "Пульт", "очередь, интервалы") }
+                        if ble.pultInUse {
+                            NavigationLink { PultView() } label: { tile("keyboard", "Пульт", "очередь, интервалы") }
+                        }
                         Button { hub.open(.settings) } label: { tile("gearshape.fill", "Настройки", "до, во время, после") }
                     }
                 }
