@@ -42,6 +42,9 @@ struct StatsView: View {
     @State private var compareRows: [AthleteCompare.Row]?
     /// Статистика показана кнопкой «Показать статистику» (по умолчанию — только список попыток).
     @State private var showStats = false
+    /// Удаление протокола выбранного дня (или тренировки) и одной попытки — только после подтверждения.
+    @State private var confirmDeleteProtocol = false
+    @State private var deleteAttempt: RaceResult?
     @AppStorage(SessionRole.storageKey) private var roleRaw = SessionRole.start.rawValue
     /// Роль «Я смотрю»: только просмотр — без удаления результатов и правки условий.
     private var watching: Bool { roleRaw == SessionRole.watch.rawValue }
@@ -177,6 +180,16 @@ struct StatsView: View {
                                 .font(.subheadline.weight(.semibold))
                         }
                     }
+                    // Ненужный протокол (пробный день, демо, ошибочная тренировка) — удалить целиком, с подтверждением.
+                    if remote == nil && !watching && stats.attempts > 0 {
+                        Button(role: .destructive) { confirmDeleteProtocol = true } label: {
+                            Label("Удалить этот протокол", systemImage: "trash")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .padding(.top, 8)
+                    }
                 }
                 .padding()
             }
@@ -218,6 +231,24 @@ struct StatsView: View {
                 }
             }
             .sheet(item: $share) { ShareSheet(items: $0.items) }
+            .confirmationDialog("Удалить протокол «\(periodText)\(mode.map { " · " + $0 } ?? "")»?",
+                                isPresented: $confirmDeleteProtocol, titleVisibility: .visible) {
+                Button("Удалить \(filtered.count) \(Self.resultsWord(filtered.count)) — насовсем", role: .destructive) {
+                    deleteProtocol()
+                }
+            } message: {
+                Text("Результаты пропадут из протокола, табло и статистики, восстановить их нельзя. Если протокол может понадобиться — сначала выгрузите его (значок вверху справа).")
+            }
+            .confirmationDialog(deleteAttempt.map { "Удалить попытку \($0.athleteLabel) · \($0.seconds.map { TimeParser.format($0) } ?? $0.text)?" } ?? "",
+                                isPresented: Binding(get: { deleteAttempt != nil }, set: { if !$0 { deleteAttempt = nil } }),
+                                titleVisibility: .visible) {
+                Button("Удалить попытку", role: .destructive) {
+                    if let r = deleteAttempt { results.delete(ids: [r.id]) }
+                    deleteAttempt = nil
+                }
+            } message: {
+                Text("Восстановить её будет нельзя.")
+            }
             .sheet(isPresented: Binding(get: { compareRows != nil }, set: { if !$0 { compareRows = nil } })) {
                 AthleteCompareView(rows: compareRows ?? [])
             }
@@ -446,9 +477,32 @@ struct StatsView: View {
                         Text(r.seconds.map { TimeParser.format($0) } ?? r.text).foregroundStyle(Theme.text)
                     }
                     .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+                    .contentShape(Rectangle())
+                    // Долгое нажатие на попытку — удалить её (с подтверждением).
+                    .contextMenu {
+                        if remote == nil && !watching {
+                            Button(role: .destructive) { deleteAttempt = r } label: { Label("Удалить попытку", systemImage: "trash") }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// Удалить показанный протокол: результаты выбранного дня (или тренировки) и вида. Затем показать
+    /// последний оставшийся день, чтобы экран не оставался пустым.
+    private func deleteProtocol() {
+        results.delete(ids: Set(filtered.map(\.id)))
+        if !current {
+            day = TrainingStats.trainingDays(results.items).first
+        }
+    }
+
+    static func resultsWord(_ n: Int) -> String {
+        let m10 = n % 10, m100 = n % 100
+        if m10 == 1 && m100 != 11 { return "результат" }
+        if (2...4).contains(m10) && !(12...14).contains(m100) { return "результата" }
+        return "результатов"
     }
 
     private func summary(_ s: TrainingStats) -> some View {

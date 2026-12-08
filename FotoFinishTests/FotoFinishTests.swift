@@ -177,6 +177,24 @@ final class ResultsTests: XCTestCase {
         XCTAssertEqual(reloaded.items, store.items)
     }
 
+    /// Вкладка «Протокол»: удалить протокол дня или одну попытку — только эти записи, остальные на месте.
+    func testDeleteByIDs() {
+        let store = ResultsStore(fileURL: url)
+        let now = Date()
+        let a = store.consider("31.20", athlete: 3, mode: "Classic", lastCommand: nil, now: now)!
+        let b = store.consider("32.40", athlete: 7, mode: "Classic", lastCommand: nil, now: now.addingTimeInterval(60))!
+        store.consider("33.10", athlete: 9, mode: "Classic", lastCommand: nil, now: now.addingTimeInterval(120))
+        store.delete(ids: [a.id, b.id])
+        XCTAssertEqual(store.items.map(\.athlete), [9])
+        store.delete(ids: [])
+        XCTAssertEqual(ResultsStore(fileURL: url).items.count, 1)
+        XCTAssertEqual(StatsView.resultsWord(1), "результат")
+        XCTAssertEqual(StatsView.resultsWord(3), "результата")
+        XCTAssertEqual(StatsView.resultsWord(11), "результатов")
+        XCTAssertEqual(StatsView.resultsWord(22), "результата")
+        XCTAssertEqual(StatsView.resultsWord(25), "результатов")
+    }
+
     func testCSV() {
         let store = ResultsStore(fileURL: url)
         store.consider("00:12.345", athlete: 7, mode: "Classic · hand", lastCommand: nil)

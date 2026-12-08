@@ -743,6 +743,14 @@ final class ResultsStore: ObservableObject {
         pruneVideos()
     }
 
+    /// Удалить результаты с этими номерами записей (протокол дня во вкладке «Протокол», одна попытка).
+    func delete(ids: Set<RaceResult.ID>) {
+        guard !ids.isEmpty else { return }
+        items.removeAll { ids.contains($0.id) }
+        save()
+        pruneVideos()
+    }
+
     func clear() {
         items.removeAll()
         save()
