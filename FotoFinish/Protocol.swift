@@ -532,7 +532,7 @@ enum TimeParser {
         pattern: #"\d+(?::\d+){0,2}[.,]\d+|\d+(?::\d+){1,2}"#)
 
     static func seconds(from line: String) -> Double? {
-        if case .finish(let s) = SensorReply.parse(line) { return s }
+        if case .finish(let s) = SensorReply.parse(line) { return s.isFinite && s < Self.maxSeconds ? s : nil }
         let range = NSRange(line.startIndex..., in: line)
         guard let m = pattern.firstMatch(in: line, range: range),
               let r = Range(m.range, in: line) else { return nil }
@@ -542,8 +542,16 @@ enum TimeParser {
             guard let v = Double(p) else { return nil }
             total = total * 60 + v
         }
-        return total
+        // Мусор в эфире («99999999999999999999:00.50») проходил как время и ронял приложение при показе
+        // (переполнение целого) — перекрёстный анализ 08.12.2026. Заезд дольше суток — не время.
+        return total.isFinite && total < Self.maxSeconds ? total : nil
     }
+
+    /// Больше суток время заезда не бывает.
+    static let maxSeconds: Double = 86_400
+
+    /// Показ не падает ни на каком числе: всё вне 0…сутки прижимается к границе.
+    private static func safe(_ s: Double) -> Double { s.isFinite ? min(max(0, s), maxSeconds) : 0 }
 
     /// Запас при отбрасывании до сотых — только от ошибок вычислений с двоичными дробями (31,48 хранится как
     /// 31,4799999…), в сотых долях секунды. Было 0,001 сотой (0,00001 с): время с поправкой хода часов у самой границы
@@ -553,7 +561,7 @@ enum TimeParser {
 
     /// Точное значение — для хранения и правки вручную: 12.345 → «12.345», 62.5 → «1:02.500».
     static func precise(_ s: Double) -> String {
-        let ms = Int((s * 1000).rounded())
+        let ms = Int((safe(s) * 1000).rounded())
         let minutes = ms / 60000
         let rest = Double(ms % 60000) / 1000
         return minutes > 0 ? String(format: "%d:%06.3f", minutes, rest) : String(format: "%.3f", rest)
@@ -562,7 +570,7 @@ enum TimeParser {
     /// Для экрана и протоколов — сотые, как их отдаёт датчик: 31.48 → «31.48», 62.5 → «1:02.50».
     /// Тысячные (бывают только у времени, введённого вручную) отбрасываются без округления, как в FIS.
     static func format(_ s: Double) -> String {
-        let cs = Int((max(0, s) * 100 + Self.slackCS).rounded(.down))
+        let cs = Int((safe(s) * 100 + Self.slackCS).rounded(.down))
         let minutes = cs / 6000
         let rest = cs % 6000
         return minutes > 0 ? String(format: "%d:%02d.%02d", minutes, rest / 100, rest % 100)
@@ -596,14 +604,15 @@ enum ResultDetector {
         // с уже записанным результатом (`ResultsStore.checkNumLine`). Аудит 07.12.2026.
         if line.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("NUM") { return false }
         switch SensorReply.parse(line) {
-        case .finish: return true
+        case .finish(let s): return s.isFinite && s < TimeParser.maxSeconds
         case .other: break
         default: return false   // старт, отрезок, настройки, «Ok», «Vbat=…» — не результат
         }
         let upper = line.uppercased()
         if line.hasPrefix("@") || upper.hasPrefix("ERR") || upper.hasPrefix("TEST") { return false }
         let range = NSRange(line.startIndex..., in: line)
-        return timePattern.firstMatch(in: line, range: range) != nil
+        // Похоже на время, но число абсурдное (мусор в эфире, больше суток) — не результат.
+        return timePattern.firstMatch(in: line, range: range) != nil && TimeParser.seconds(from: line) != nil
     }
 
     /// Команды, на которые датчик отвечает числами, но это не результат.

@@ -522,7 +522,7 @@ void loadStartList(const String& a) {
   rest.trim();
   bool replace = rest.startsWith("r");
   if (!replace && !rest.startsWith("a")) return;
-  if (replace && cdState != CD_IDLE) { flash("ИДЁТ ОТСЧЁТ - СПИСОК НЕ ЗАМЕНЁН", 2500, true); beep(300); return; }
+  if (replace && cdState != CD_IDLE) { flash("ИДЁТ ОТСЧЁТ - НЕ ЗАМЕНЁН", 2500, true); beep(300); return; }
   // Приложение при замене само очищает у себя копию очереди и потом спрашивает её («R»): по «X» на каждый
   // убранный номер очередь радио переполнилась бы.
   if (replace) qn = 0;
@@ -851,6 +851,9 @@ void handleAppCommand(String cmd) {
   } else if (k == 'H') {      // «H 3» — приложение настраивает датчик (режим, время): N секунд не взводить старт
     holdSensor((uint32_t)constrain(a.toInt() > 0 ? a.toInt() : 3, 1, 10) * 1000UL);
   } else if (k == 'R') {
+    // Версию — и на запрос: телефон, подключившийся позже пульта, иначе её не знал и слал стартовый список
+    // по одному номеру, как старому пульту (перекрёстный анализ 08.12.2026).
+    sendEvent("V " + String(FW_VERSION) + " " + FW_DATE);
     for (int i = 0; i < qn; i++) sendEvent("Q " + String(queueArr[i].bib) + " " + String(queueArr[i].sec));
     // 2.2: и кто на трассе — «K 7:12 12:5» (сек с пересечения), по 20 в сообщении; пустая — «K».
     // Телефон добавит к себе тех, кого пропустил, и только потом пришлёт общий список (аудит 08.12.2026).
@@ -1152,6 +1155,8 @@ void drawFlash() {
   if (flashInverse) { oled.drawBox(0, 0, 256, 64); oled.setDrawColor(0); }
   oled.setFont(u8g2_font_10x20_t_cyrillic);
   int w = oled.getUTF8Width(flashText.c_str());
+  // Длиннее 25 знаков крупный шрифт не помещается («НЕТ ДАТЧИКА - ОТСЧЁТ ОСТАНОВЛЕН» обрезалось) — мельче.
+  if (w > 256) { oled.setFont(u8g2_font_6x13_t_cyrillic); w = oled.getUTF8Width(flashText.c_str()); }
   oled.drawUTF8(w < 256 ? (256 - w) / 2 : 0, 40, flashText.c_str());
   oled.setDrawColor(1);
 }

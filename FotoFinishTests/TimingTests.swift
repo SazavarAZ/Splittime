@@ -61,6 +61,21 @@ final class TimingTests: XCTestCase {
         XCTAssertTrue(LiveSnapshot.notes(competition: false, ppm: 2680).contains("(−0,27 %), на экране датчика — без неё"))
     }
 
+    /// Перекрёстный анализ 08.12.2026: мусор в эфире с огромным числом не результат и не роняет показ.
+    func testAbsurdTimeIsNotResult() {
+        let junk = "99999999999999999999:00.50"
+        XCTAssertNil(TimeParser.seconds(from: junk))
+        XCTAssertFalse(ResultDetector.looksLikeTime(junk))
+        XCTAssertNil(TimeParser.seconds(from: "Res: 99:99:99:99"))      // больше суток
+        XCTAssertEqual(TimeParser.seconds(from: "Fin: 00-99-99-99")!, 6039.99, accuracy: 1e-9)
+        XCTAssertEqual(TimeParser.format(1e30), TimeParser.format(TimeParser.maxSeconds))
+        XCTAssertEqual(TimeParser.format(.nan), "0.00")
+        XCTAssertEqual(TimeParser.precise(-5), "0.000")
+        XCTAssertEqual(FIS.format(.infinity), "0.00")
+        XCTAssertTrue(ResultDetector.looksLikeTime("Fin: 00-00-31-48"))
+        XCTAssertTrue(ResultDetector.looksLikeTime("1:02.50"))
+    }
+
     /// Аудит 08.12.2026: ссылку на страницу родителей не угадать по имени бакета.
     func testCloudFolderUnguessable() {
         XCTAssertTrue(CloudLive.isGuessable("live"))

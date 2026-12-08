@@ -42,7 +42,7 @@ enum FIS {
 
     /// «31.47», «1:02.50».
     static func format(_ s: Double) -> String {
-        let cs = Int((s * 100 + TimeParser.slackCS).rounded(.down))   // запас — от ошибок сложения сотых
+        let cs = Int((min(max(0, s.isFinite ? s : 0), TimeParser.maxSeconds) * 100 + TimeParser.slackCS).rounded(.down))   // запас — от ошибок сложения сотых
         let m = cs / 6000, rest = cs % 6000
         let sec = String(format: "%d.%02d", rest / 100, rest % 100)
         return m > 0 ? "\(m):" + (rest < 1000 ? "0" : "") + sec : sec
