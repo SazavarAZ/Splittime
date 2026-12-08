@@ -21,7 +21,7 @@ enum SettingsTopic: String, CaseIterable, Identifiable, Hashable {
     /// Что лежит внутри темы — одной строкой под названием.
     var subtitle: String {
         switch self {
-        case .race: return "Режим гонки, списки спортсменов, выносной пульт"
+        case .race: return "Режим гонки, списки спортсменов"
         case .phone: return "На старте или на финише, тема «Снег», перчатки, кнопки громкости"
         case .sound: return "Объявление результата, вызов на старт, сигнал на финише"
         case .data: return "Для родителей, Яндекс Диск, копия данных, логотип"
@@ -145,6 +145,8 @@ struct SettingsView: View {
             } else {
                 topicList
                     .navigationTitle("Настройки")
+                    // Крупный заголовок наезжал на «До тренировки» (проверка экранов в симуляторе, 09.12.2026).
+                    .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarTrailing) { StatusBadge() }
                     }
@@ -440,7 +442,8 @@ struct SettingsView: View {
             }
             SendRow(command: Cmd.sensorId(sensorNum, of: sensorTotal),
                     confirm: "Команда уйдёт в \(sensorRole) и сделает его датчиком № \(sensorNum) из \(sensorTotal)\(sensorNum == 1 ? " (старт)" : sensorNum == sensorTotal ? " (финиш)" : ""). Два датчика с одним номером не работают.") {
-                VStack(alignment: .leading, spacing: 6) {
+                // Шаг 14: два счётчика с шагом 6 наезжали друг на друга (проверка экранов, 09.12.2026).
+                VStack(alignment: .leading, spacing: 14) {
                     Stepper(value: $sensorNum, in: 1...max(1, sensorTotal)) {
                         Text("Номер датчика: **\(sensorNum)**")
                     }
