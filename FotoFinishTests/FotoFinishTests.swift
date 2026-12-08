@@ -2478,6 +2478,17 @@ final class ScoreboardTests: XCTestCase {
 
     /// Стартовый список в пульт (08.12.2026): порядок списка, без повторов, № 999 и тех, кто на трассе;
     /// при добавлении — без стоящих в очереди и не больше, чем поместится; команды по 40 номеров.
+    /// Прогон 08.12 (40 прогонов): версия «2.10» как дробь — 2.1, и новый пульт считался бы старым.
+    func testPultVersionComparedByParts() {
+        XCTAssertTrue(BLEManager.versionAtLeast("2.2 08.12.2026", 2, 2))
+        XCTAssertTrue(BLEManager.versionAtLeast("2.10 01.02.2027", 2, 2))
+        XCTAssertTrue(BLEManager.versionAtLeast("3.0", 2, 2))
+        XCTAssertFalse(BLEManager.versionAtLeast("2.1 20.11.2026", 2, 2))
+        XCTAssertFalse(BLEManager.versionAtLeast("1.9", 2, 2))
+        XCTAssertFalse(BLEManager.versionAtLeast(nil, 2, 2))
+        XCTAssertFalse(BLEManager.versionAtLeast("пульт", 2, 2))
+    }
+
     func testPultStartList() {
         XCTAssertEqual(BLEManager.pultStartList([5, 3, 5, 999, 7, 0, 9], replace: false, queue: [3], onCourse: [7]), [5, 9])
         XCTAssertEqual(BLEManager.pultStartList([5, 3, 7], replace: true, queue: [3], onCourse: [7]), [5, 3])

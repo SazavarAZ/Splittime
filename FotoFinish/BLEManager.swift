@@ -607,9 +607,15 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     /// Пульт понимает «L» (2.2 и новее). Версию пульт сообщает сам («V 2.2 08.12.2026»).
-    var pultTakesList: Bool {
-        guard let v = pult.firmware?.split(separator: " ").first, let n = Double(v) else { return false }
-        return n >= 2.2
+    var pultTakesList: Bool { Self.versionAtLeast(pult.firmware, 2, 2) }
+
+    /// «2.10 08.12.2026» не младше 2.2: версии сравниваются по частям, а не как дробь (2.10 как дробь — 2.1).
+    static func versionAtLeast(_ text: String?, _ major: Int, _ minor: Int) -> Bool {
+        guard let v = text?.split(separator: " ").first else { return false }
+        let parts = v.split(separator: ".").map { Int($0) }
+        guard let a = parts.first ?? nil else { return false }
+        let b = parts.count > 1 ? (parts[1] ?? 0) : 0
+        return a != major ? a > major : b >= minor
     }
 
     /// Стартовый список — в очередь пульта. Старый пульт — по одному номеру, как с клавиатуры, раз в 0,5 с
