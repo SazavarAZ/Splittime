@@ -513,6 +513,42 @@ void enqueue(uint16_t bib) {
   beep(60);
 }
 
+// Стартовый список из приложения («L r|a 12 15 7 …», 2.2): r — заменить очередь, a — добавить в конец.
+// Номера, уже стоящие в очереди или на трассе, пропускаются; очередь сохраняется один раз, а приложению по
+// каждому добавленному номеру уходит «Q», как при наборе с клавиатуры. Заменить очередь во время отсчёта нельзя:
+// стартовал бы не тот, кому идёт отсчёт.
+void loadStartList(const String& a) {
+  String rest = a;
+  rest.trim();
+  bool replace = rest.startsWith("r");
+  if (!replace && !rest.startsWith("a")) return;
+  if (replace && cdState != CD_IDLE) { flash("ИДЁТ ОТСЧЁТ - СПИСОК НЕ ЗАМЕНЁН", 2500, true); beep(300); return; }
+  // Приложение при замене само очищает у себя копию очереди и потом спрашивает её («R»): по «X» на каждый
+  // убранный номер очередь радио переполнилась бы.
+  if (replace) qn = 0;
+  int added = 0, pos = 1;
+  while (pos < (int)rest.length()) {
+    while (pos < (int)rest.length() && rest[pos] == ' ') pos++;
+    int end = rest.indexOf(' ', pos);
+    if (end < 0) end = rest.length();
+    uint16_t bib = rest.substring(pos, end).toInt();
+    pos = end + 1;
+    if (bib == 0 || qn >= QMAX) continue;
+    bool dup = false;
+    for (int i = 0; i < qn && !dup; i++) dup = queueArr[i].bib == bib;
+    for (int i = 0; i < cn && !dup; i++) dup = course[i].bib == bib;
+    if (dup) continue;
+    uint16_t sec = intervalFor(bib);
+    queueArr[qn++] = {bib, sec};
+    sendEvent("Q " + String(bib) + " " + String(sec));
+    added++;
+  }
+  lastEnqueueMs = millis();
+  saveQueue();
+  flash("СПИСОК: +" + String(added) + ", В ОЧЕРЕДИ " + String(qn), 2500);
+  beep(60);
+}
+
 void removeLastQueued() {
   if (qn == 0) return;
   uint16_t bib = queueArr[--qn].bib;
@@ -771,7 +807,8 @@ void handleSensorLine(String line) {
 }
 
 // Команды из приложения через мост: I <номер> <сек>, D <сек>, Z <сек> (всем одинаковый), Q <номер>, X <номер>, C (сброс), R,
-// O <номер>:<сек> … (кто на трассе), H <сек> (датчик настраивается — не взводить), W <был> <стал> (поправка номера финиша)
+// O <номер>:<сек> … (кто на трассе), H <сек> (датчик настраивается — не взводить), W <был> <стал> (поправка номера финиша),
+// L r|a <номера> (стартовый список: заменить очередь / добавить в конец)
 void handleAppCommand(String cmd) {
   cmd.trim();
   if (cmd.length() == 0) return;
@@ -794,6 +831,8 @@ void handleAppCommand(String cmd) {
     flash((k == 'Z' ? "ВСЕМ " : "ПО УМОЛЧ. ") + String(defaultSec) + " С", 1500);
   } else if (k == 'Q') {
     enqueue(a.toInt());
+  } else if (k == 'L') {      // «L r|a 12 15 7 …» — стартовый список из приложения (2.2)
+    loadStartList(a);
   } else if (k == 'X') {
     removeFromQueue(a.toInt());
   } else if (k == 'C') {      // в приложении нажат «Сброс» (#c) — очистить трассу

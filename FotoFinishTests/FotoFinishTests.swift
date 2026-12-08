@@ -2476,6 +2476,22 @@ final class ScoreboardTests: XCTestCase {
         d.stamp(ms: 1_000, at: t0.addingTimeInterval(100)); XCTAssertEqual(d.lineArrived(at: t0.addingTimeInterval(100)), 0)
     }
 
+    /// Стартовый список в пульт (08.12.2026): порядок списка, без повторов, № 999 и тех, кто на трассе;
+    /// при добавлении — без стоящих в очереди и не больше, чем поместится; команды по 40 номеров.
+    func testPultStartList() {
+        XCTAssertEqual(BLEManager.pultStartList([5, 3, 5, 999, 7, 0, 9], replace: false, queue: [3], onCourse: [7]), [5, 9])
+        XCTAssertEqual(BLEManager.pultStartList([5, 3, 7], replace: true, queue: [3], onCourse: [7]), [5, 3])
+        let many = Array(1...100)
+        XCTAssertEqual(BLEManager.pultStartList(many, replace: true, queue: [], onCourse: []).count, 60)
+        XCTAssertEqual(BLEManager.pultStartList(many, replace: false, queue: Array(200..<250), onCourse: []).count, 10)
+        let cmds = BLEManager.pultListCommands(Array(1...45), replace: true)
+        XCTAssertEqual(cmds.count, 2)
+        XCTAssertTrue(cmds[0].hasPrefix("@pult L r 1 2 "))
+        XCTAssertEqual(cmds[1], "@pult L a 41 42 43 44 45")
+        XCTAssertEqual(BLEManager.pultListCommands([4, 8], replace: false), ["@pult L a 4 8"])
+        XCTAssertLessThan(cmds[0].count, 240)
+    }
+
     /// Аудит «после обрыва», 08.12.2026: пульт присылает, кто у него на трассе («K»).
     func testPultCourseEvent() {
         XCTAssertEqual(PultEvent.parse("K 7:12 12:5"), .course([PultQueueItem(bib: 7, seconds: 12), PultQueueItem(bib: 12, seconds: 5)]))
@@ -2553,7 +2569,8 @@ final class ScoreboardTests: XCTestCase {
 
     func testHelpHintsPointToRealSteps() {
         for title in ["Стартовая калитка", "Штатное табло системы", "Главное", "Установите пароль",
-                      "Ведущий телефон", "Оператор и наблюдатели"] {
+                      "Ведущий телефон", "Оператор и наблюдатели", "Стартовый список в пульт",
+                      "Системный пароль владельца"] {
             XCTAssertNotNil(Guides.step(title), title)
         }
     }

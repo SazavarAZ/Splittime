@@ -579,6 +579,70 @@ final class BLEManager: NSObject, ObservableObject {
     }
     func pultClearEvents() { pult.events.removeAll() }
 
+    /// Сколько номеров помещается в очередь пульта.
+    static let pultQueueMax = 60
+    /// Номеров в одной команде «L» (сообщение по радио — до 240 байт).
+    static let pultListChunk = 40
+
+    /// Номера стартового списка для очереди пульта: в порядке списка, без повторов, без № 999 (пробный заезд),
+    /// без тех, кто на трассе, при добавлении — без тех, кто уже в очереди; не больше, чем поместится.
+    static func pultStartList(_ bibs: [Int], replace: Bool, queue: [Int], onCourse: Set<Int>) -> [Int] {
+        var seen = Set(replace ? [] : queue).union(onCourse)
+        var out: [Int] = []
+        let room = pultQueueMax - (replace ? 0 : queue.count)
+        for b in bibs where b > 0 && b != TrialRun.bib && !seen.contains(b) {
+            guard out.count < room else { break }
+            seen.insert(b)
+            out.append(b)
+        }
+        return out
+    }
+
+    /// Команды пульту 2.2: «L r …» (заменить очередь) или «L a …» (в конец), по 40 номеров; продолжение — «L a».
+    static func pultListCommands(_ bibs: [Int], replace: Bool) -> [String] {
+        stride(from: 0, to: bibs.count, by: pultListChunk).enumerated().map { n, start in
+            let part = bibs[start..<min(start + pultListChunk, bibs.count)].map(String.init).joined(separator: " ")
+            return "@pult L \(replace && n == 0 ? "r" : "a") \(part)"
+        }
+    }
+
+    /// Пульт понимает «L» (2.2 и новее). Версию пульт сообщает сам («V 2.2 08.12.2026»).
+    var pultTakesList: Bool {
+        guard let v = pult.firmware?.split(separator: " ").first, let n = Double(v) else { return false }
+        return n >= 2.2
+    }
+
+    /// Стартовый список — в очередь пульта. Старый пульт — по одному номеру, как с клавиатуры, раз в 0,5 с
+    /// (очередь моста к пульту — 16 сообщений). Возвращает, сколько номеров отправлено.
+    @discardableResult
+    func pultSendStartList(_ bibs: [Int], replace: Bool, onCourse: Set<Int>) -> Int {
+        guard pult.online, !isBridgeObserver else { return 0 }
+        let list = Self.pultStartList(bibs, replace: replace, queue: pult.queue.map(\.bib), onCourse: onCourse.union(pult.onCourse))
+        guard !list.isEmpty || replace else { return 0 }
+        if pultTakesList {
+            let cmds = Self.pultListCommands(list, replace: replace)
+            if replace { pult.queue.removeAll() }
+            sendSequence(cmds.isEmpty ? ["@pult L r"] : cmds, interval: 0.4)
+            if replace {
+                // Копию очереди у себя очистили — через пару секунд спросить у пульта, что в ней на самом деле
+                // (во время отсчёта пульт замену не принимает).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4 * Double(max(1, cmds.count)) + 2) { [weak self] in
+                    self?.send("@pult R")
+                }
+            }
+        } else {
+            var cmds: [String] = []
+            if replace {
+                cmds += pult.queue.map { "@pult X \($0.bib)" }
+                pult.queue.removeAll()
+            }
+            cmds += list.map { "@pult Q \($0)" }
+            sendSequence(cmds, interval: 0.5)
+        }
+        addLog(.info, "пульт: стартовый список — \(replace ? "замена очереди" : "в конец очереди"), номеров \(list.count)")
+        return list.count
+    }
+
     /// Отправить пульту общий интервал и свои интервалы номеров.
     /// Кто сейчас на трассе (номер и сколько секунд назад стартовал) — из приложения, для пульта.
     var pultCourse: (() -> [(bib: Int, seconds: Int)])?

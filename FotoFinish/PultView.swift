@@ -4,6 +4,10 @@ import SwiftUI
 /// Пульт работает через мост (ESP-NOW); команды уходят мосту строками «@pult …».
 struct PultView: View {
     @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var roster: RosterStore
+    @EnvironmentObject var session: RaceSession
+    @State private var confirmReplace = false
+    @State private var listSentNote: String?
 
     @State private var allSeconds = 10
     @State private var newBib = ""
@@ -20,6 +24,7 @@ struct PultView: View {
             intervalSection
             perBibSection
             queueSection
+            startListSection
             gateSection
             if !ble.pult.results.isEmpty { resultsSection }
             eventsSection
@@ -166,6 +171,42 @@ struct PultView: View {
             Text("Очередь на пульте")
         } footer: {
             Text("Номера обычно набирают на пульте; отсюда можно добавить или убрать номер.")
+        }
+    }
+
+    // MARK: Стартовый список
+
+    private var startListBibs: [Int] { roster.active.athletes.map(\.bib) }
+    private var onCourseBibs: Set<Int> { Set(session.onCourse.map(\.bib)) }
+
+    private var startListSection: some View {
+        let appendCount = BLEManager.pultStartList(startListBibs, replace: false, queue: ble.pult.queue.map(\.bib),
+                                                   onCourse: onCourseBibs.union(ble.pult.onCourse)).count
+        let replaceCount = BLEManager.pultStartList(startListBibs, replace: true, queue: [],
+                                                    onCourse: onCourseBibs.union(ble.pult.onCourse)).count
+        return Section {
+            Text("Список: \(roster.activeTitle)").font(.subheadline)
+            Button("Добавить в конец очереди (\(appendCount))") {
+                let n = ble.pultSendStartList(startListBibs, replace: false, onCourse: onCourseBibs)
+                listSentNote = "Отправлено номеров: \(n). Пульт пропустит тех, кто уже в очереди или на трассе."
+            }
+            .disabled(!ble.pult.online || appendCount == 0)
+            Button("Заменить очередь списком (\(replaceCount))", role: .destructive) { confirmReplace = true }
+                .disabled(!ble.pult.online || replaceCount == 0 || ble.pult.waitingGate != nil)
+            if let note = listSentNote { Text(note).font(.footnote).foregroundStyle(.secondary) }
+        } header: {
+            HStack { Text("Стартовый список в пульт"); Spacer(); HelpHint(step: "Стартовый список в пульт") }
+        } footer: {
+            Text("Номера из текущего списка спортсменов («Ещё» → «Список спортсменов») — в очередь пульта в порядке списка, до \(BLEManager.pultQueueMax). Кто на трассе, не попадёт; № 999 — пробный заезд, тоже. Заменить очередь во время отсчёта пульт не даст. Пульт до 2.2 получает номера по одному, раз в полсекунды.")
+        }
+        .confirmationDialog("Заменить очередь пульта списком «\(roster.active.title)»?", isPresented: $confirmReplace, titleVisibility: .visible) {
+            Button("Заменить (\(replaceCount))", role: .destructive) {
+                let n = ble.pultSendStartList(startListBibs, replace: true, onCourse: onCourseBibs)
+                listSentNote = "Очередь заменена: номеров \(n)."
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Номера, которые сейчас в очереди пульта, будут убраны.")
         }
     }
 
