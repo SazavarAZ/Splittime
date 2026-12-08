@@ -688,7 +688,9 @@ final class ResultsStore: ObservableObject {
     }
 
     /// Финиш отметил: спортсмен не доехал (упал, сошёл).
-    func remoteDNF(_ bib: Int, mode: String, by: String) {
+    func remoteDNF(_ bib: Int, mode: String, by: String, now: Date = Date()) {
+        // Повтор той же правки (двойное нажатие на финише, повтор запроса по сети) — вторая запись DNF не нужна (аудит 08.12).
+        if items.prefix(50).contains(where: { $0.athlete == bib && $0.text.uppercased() == "DNF" && abs(now.timeIntervalSince($0.date)) < 60 }) { return }
         addManual("DNF", athlete: bib, mode: mode)
         items[0].manual = true
         items[0].manualFrom = "не финишировал"
@@ -840,9 +842,18 @@ final class ResultsStore: ObservableObject {
         for name in old.dropLast(7) { try? fm.removeItem(at: dir.appendingPathComponent(name)) }
     }
 
+    /// Протокол не записался в память телефона (места нет — например, забита видео финиша). Пока так, результаты живут
+    /// только в памяти приложения: при выключении телефона они пропали бы. Раньше ошибка записи проглатывалась молча (аудит 08.12).
+    @Published private(set) var saveError: String?
+
     private func save() {
-        guard let data = try? JSONEncoder().encode(items) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(items)
+            try data.write(to: fileURL, options: .atomic)
+            if saveError != nil { saveError = nil }
+        } catch {
+            saveError = "Протокол не сохраняется в память телефона: \(error.localizedDescription). Освободите место (видео финиша, фото) — пока результаты только в приложении и журнале моста."
+        }
     }
 }
 

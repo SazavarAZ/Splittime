@@ -762,7 +762,7 @@ struct CoachSessionWatchView: View {
             .alert("Другой номер", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
                 TextField("Номер", text: $newBib).keyboardType(.numberPad)
                 Button("Поставить") {
-                    if let r = editing, let b = Int(newBib.trimmingCharacters(in: .whitespaces)) {
+                    if let r = editing, let b = Int(newBib.trimmingCharacters(in: .whitespaces)), (1...998).contains(b) {
                         send(FinishEdit(action: .bib, id: r.id, bib: b, by: ResultsStore.editorName()))
                     }
                     editing = nil

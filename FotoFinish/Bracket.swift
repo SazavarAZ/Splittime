@@ -759,7 +759,8 @@ struct HeatEditor: View {
     private func timeBinding(_ run: Int, _ b: Int) -> Binding<String> {
         Binding(get: { texts["\(run)-\(b)"] ?? "" }, set: { t in
             texts["\(run)-\(b)"] = t
-            setTime(run, b, TimeParser.seconds(from: t) ?? Double(t.replacingOccurrences(of: ",", with: ".")))
+            // «nan», «inf», отрицательное — не время: такие значения ломали сортировку мест (аудит 08.12).
+            setTime(run, b, (TimeParser.seconds(from: t) ?? Double(t.replacingOccurrences(of: ",", with: "."))).flatMap { $0.isFinite && $0 > 0 && $0 < TimeParser.maxSeconds ? $0 : nil })
         })
     }
 

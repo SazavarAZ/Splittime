@@ -960,6 +960,7 @@ struct SkiRaceView: View {
                 if session.gateArmedForNobody || session.strayStart != nil { strayGateCard }
                 if let at = ble.pultStartRefusedAt, Date().timeIntervalSince(at) < 120 { pultRefusalCard }
                 if let w = ble.bridgeWarning, Date().timeIntervalSince(w.at) < 600 { bridgeWarningCard(w.text) }
+                if let e = results.saveError { saveErrorCard(e) }
 
                 // Красная проверка, из-за которой время потеряется, — «СТАРТ» закрыт до «Стартовать всё равно».
                 if readinessBlocked { readinessBlockCard }
@@ -1008,6 +1009,17 @@ struct SkiRaceView: View {
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.wait.opacity(0.12)))
+    }
+
+    /// Протокол не записывается в память телефона — пока это так, выключать телефон нельзя.
+    private func saveErrorCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Протокол не сохраняется", systemImage: "externaldrive.badge.exclamationmark")
+                .font(.headline).foregroundStyle(Theme.worst)
+            Text(text).font(.footnote).foregroundStyle(Theme.secondary)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.worst.opacity(0.12)))
     }
 
     /// Предупреждение моста: журнал не записал результат, связь с датчиком оборвалась, мост перезагружался…

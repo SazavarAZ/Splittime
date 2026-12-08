@@ -2835,4 +2835,38 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(BLEManager.tailFlushDelay(wifi: false), 0.35)
     }
 
+    // MARK: Аудит 08.12 (третьи 100 прогонов)
+
+    /// «Content-Length:» без значения не роняет веб-сервер приложения.
+    func testLiveServerEmptyContentLength() {
+        XCTAssertTrue(LiveServer.isComplete(Data("POST /edit?k=x HTTP/1.1\r\nContent-Length:\r\n\r\n".utf8)))
+        XCTAssertTrue(LiveServer.isComplete(Data("POST /edit HTTP/1.1\r\nContent-Length: -5\r\n\r\n".utf8)))
+        XCTAssertFalse(LiveServer.isComplete(Data("POST /edit HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc".utf8)))
+    }
+
+    /// Протокол не записался (папки нет, места нет) — ошибка видна, а не проглатывается.
+    func testSaveErrorVisible() {
+        let bad = URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/r.json")
+        let st = ResultsStore(fileURL: bad, defaults: UserDefaults(suiteName: "se-\(UUID().uuidString)")!)
+        st.addManual("DNF", athlete: 5, mode: "Лыжи")
+        XCTAssertNotNil(st.saveError)
+    }
+
+    /// Двойное нажатие «сошёл» на финише — одна запись DNF.
+    func testRemoteDNFOnce() {
+        let st = ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("dnf-\(UUID().uuidString).json"),
+                              defaults: UserDefaults(suiteName: "dnf-\(UUID().uuidString)")!)
+        st.remoteDNF(7, mode: "Лыжи", by: "Финиш")
+        st.remoteDNF(7, mode: "Лыжи", by: "Финиш")
+        XCTAssertEqual(st.items.filter { $0.athlete == 7 && $0.text == "DNF" }.count, 1)
+    }
+
+    /// Поправка хода часов — не больше ±2 %, мусор — ноль.
+    func testClockCorrectionClamped() {
+        XCTAssertEqual(ClockCorrection.clamped(2_680_000), 20_000)
+        XCTAssertEqual(ClockCorrection.clamped(-1e9), -20_000)
+        XCTAssertEqual(ClockCorrection.clamped(.nan), 0)
+        XCTAssertEqual(ClockCorrection.clamped(2680), 2680)
+    }
+
 }

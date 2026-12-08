@@ -95,9 +95,12 @@ enum ClockCorrection {
     static let measuredPPM: Double = 2680
 
     static var ppm: Double {
-        get { UserDefaults.standard.double(forKey: key) }
-        set { UserDefaults.standard.set(min(max(newValue, -20000), 20000), forKey: key) }
+        get { clamped(UserDefaults.standard.double(forKey: key)) }
+        set { UserDefaults.standard.set(clamped(newValue), forKey: key) }
     }
+    /// Поправка не больше ±2 % (20 000 ppm): поле ввода раньше принимало любое число — «2680000» давало
+    /// отрицательное время у всех результатов (аудит 08.12).
+    static func clamped(_ v: Double) -> Double { v.isFinite ? min(max(v, -20000), 20000) : 0 }
 
     static var isOn: Bool { ppm != 0 }
 
@@ -149,7 +152,7 @@ struct TimingSettingsSection: View {
                         .keyboardType(.numbersAndPunctuation)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 90)
-                        .onSubmit { if let v = Double(text.replacingOccurrences(of: ",", with: ".")) { ppm = v } ; text = Self.format(ppm) }
+                        .onSubmit { if let v = Double(text.replacingOccurrences(of: ",", with: ".")), v.isFinite { ppm = ClockCorrection.clamped(v) } ; text = Self.format(ppm) }
                     Text("млн⁻¹").foregroundStyle(.secondary)
                 }
                 Text("30,00 с датчика → \(TimeParser.format(ClockCorrection.apply(30, ppm: ppm))) с")

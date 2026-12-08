@@ -464,9 +464,11 @@ final class LiveServer: ObservableObject {
     nonisolated static func isComplete(_ d: Data) -> Bool {
         guard let r = d.range(of: Data("\r\n\r\n".utf8)) else { return false }
         let head = String(data: d[..<r.lowerBound], encoding: .utf8) ?? ""
+        // «Content-Length:» без значения раньше роняло приложение (split отбрасывает пустое — индекс 1 вне массива):
+        // любой телефон в сети моста мог одним запросом закрыть приложение судьи посреди забега (аудит 08.12).
         let len = head.split(separator: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }
-            .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
-        return d.count - r.upperBound >= len
+            .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+        return d.count - r.upperBound >= max(0, len)
     }
 
     nonisolated static func body(of d: Data) -> Data {

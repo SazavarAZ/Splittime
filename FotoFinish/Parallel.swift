@@ -307,7 +307,7 @@ struct ParallelLanesCard: View {
         .alert("Номер: \(heat.name(editLane ?? 0))", isPresented: Binding(get: { editLane != nil }, set: { if !$0 { editLane = nil } })) {
             TextField("Номер", text: $bibText).keyboardType(.numberPad)
             Button("Готово") {
-                if let l = editLane, let n = Int(bibText), let id = heat.setBib(n, lane: l) {
+                if let l = editLane, let n = Int(bibText), (1...998).contains(n), let id = heat.setBib(n, lane: l) {
                     results.setAthlete(min(999, max(0, n)), for: id)
                 }
                 editLane = nil
