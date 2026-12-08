@@ -32,8 +32,23 @@ struct LiveSnapshot: Codable, Equatable {
     private static func bib(_ b: Int?) -> String { b.map { String(format: "%03d", $0) } ?? "—" }
 
     /// Что сейчас на странице: идущее соревнование (и сетка на вылет, если построена) или тренировка.
+    /// Пометки под заголовком страницы родителей (аудит 08.12.2026): результаты на странице — предварительные,
+    /// итог объявляет судья; время датчика с поправкой хода часов расходится с его экраном (30,00 → 29,91).
+    static func notes(competition: Bool, ppm: Double) -> String {
+        var parts = [competition ? "Результаты предварительные — итоги объявит судья" : "Результаты предварительные"]
+        if let p = correctionPercent(ppm) { parts.append("время с поправкой хода часов датчика (\(p) %), на экране датчика — без неё") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Поправка хода часов в процентах со знаком: 2680 ppm → «−0,27». nil — поправки нет.
+    static func correctionPercent(_ ppm: Double) -> String? {
+        guard ppm != 0 else { return nil }
+        return String(format: "%+.2f", -ppm / 10_000).replacingOccurrences(of: ".", with: ",").replacingOccurrences(of: "-", with: "−")
+    }
+
     static func make(items: [RaceResult], boardItems: [RaceResult], competition: Competition?, bracket: Bracket?,
-                     onCourse: [Starter], name: (Int) -> String?, now: Date = Date()) -> LiveSnapshot {
+                     onCourse: [Starter], name: (Int) -> String?, now: Date = Date(),
+                     ppm: Double = ClockCorrection.ppm) -> LiveSnapshot {
         var tables: [Table] = []
         if let b = bracket { tables += bracketTables(b, name: name) }
         if !onCourse.isEmpty {
@@ -50,13 +65,15 @@ struct LiveSnapshot: Codable, Equatable {
             let df = DateFormatter()
             df.locale = Locale(identifier: "ru_RU")
             df.dateFormat = "d MMMM yyyy"
-            return LiveSnapshot(title: c.name, subtitle: "\(df.string(from: c.date)) · попытка \(c.run) из \(c.attempts)",
+            return LiveSnapshot(title: c.name,
+                                subtitle: "\(df.string(from: c.date)) · попытка \(c.run) из \(c.attempts) · " + notes(competition: true, ppm: ppm),
                                 updated: clock(now), tables: tables,
                                 athletes: LiveAthlete.build(current: mine, all: items, onCourse: onCourse, name: name))
         }
         tables += trainingTables(boardItems, now: now)
         return LiveSnapshot(title: bracket != nil ? "Сетка на вылет" : "Тренировка",
-                            subtitle: "Результатов: \(boardItems.count)", updated: clock(now), tables: tables,
+                            subtitle: "Результатов: \(boardItems.count) · " + notes(competition: false, ppm: ppm),
+                            updated: clock(now), tables: tables,
                             athletes: LiveAthlete.build(current: boardItems, all: items, onCourse: onCourse, name: name))
     }
 

@@ -96,6 +96,10 @@ struct FotoFinishApp: App {
         if CoachSessionHost.shared.sharing { CoachSessionHost.shared.enable(true) }
         CoachSessionHost.shared.start()
         // Результаты в интернет: страница в Яндекс Облаке и пост в Telegram-канале (если включены).
+        // Только с ведущего телефона: наблюдатель держит копию без номеров (аудит 08.12.2026).
+        CloudLive.shared.canPublish = { [weak manager] in
+            !(manager?.isBridgeObserver ?? false) && !SessionRole.isWatching
+        }
         CloudLive.shared.start()
         LiveActivityController.shared.configure(results: store, session: race)
         ExternalBoard.shared.configure(results: store, session: race, roster: names)
@@ -205,6 +209,7 @@ struct FotoFinishApp: App {
                     results.flagBib(session.doubtNote(for: fromQueue, runTime: TimeParser.seconds(from: rec.text), at: when), for: saved.id)
                 }
             }
+            if let saved, session.takeStrayFinish(saved.athlete) { results.flagBib(RaceSession.strayNote, for: saved.id) }
             if let saved, let lane = journalLane {
                 lanes?.record(saved, lane: lane)
                 results.setLane(lane, name: lanes?.name(lane), for: saved.id)
@@ -350,6 +355,9 @@ struct FotoFinishApp: App {
             } else if fromQueue == nil, session.variant != .ski, saved.athlete == current {
                 note = RaceSession.currentNote
             }
+            // Калитку пересекли без спортсмена (отменённый старт), пока этот ехал: датчик мог считать от того
+            // пересечения (аудит 08.12.2026).
+            if session.takeStrayFinish(saved.athlete) { note = note.map { $0 + "; " + RaceSession.strayNote } ?? RaceSession.strayNote }
             if let note { results.flagBib(note, for: saved.id) }
             liveFinish(saved)
             if let lane {
@@ -404,9 +412,12 @@ struct FotoFinishApp: App {
             func refreshLane(_ id: UUID) { if let r = results.items.first(where: { $0.id == id }) { lanes?.refresh(r) } }
             switch e.action {
             case .bib:
-                guard let id = e.id, results.remoteSetBib(e.bib, for: id, by: e.by) else { return false }
-                // Настоящий финишировавший больше не «на трассе».
-                if let b = e.bib { session.finished(b) }
+                guard let id = e.id, let before = results.items.first(where: { $0.id == id }),
+                      results.remoteSetBib(e.bib, for: id, by: e.by) else { return false }
+                // Настоящий финишировавший — с трассы (если стартовал раньше этого финиша), ошибочно снятый — обратно.
+                session.bibEdited(from: before.athlete, to: e.bib, finishAt: before.date) { bib, since in
+                    results.items.contains { $0.id != id && $0.athlete == bib && $0.date >= since }
+                }
                 return true
             case .ok:
                 guard let id = e.id else { return false }
@@ -489,6 +500,7 @@ struct FotoFinishApp: App {
                     if match.guessed { note = RaceSession.guessNote }
                 }
                 if let saved = results.addFromPult(result, athlete: athlete, mode: session.variant.title) {
+                    if session.takeStrayFinish(saved.athlete) { note = note.map { $0 + "; " + RaceSession.strayNote } ?? RaceSession.strayNote }
                     if let note { results.flagBib(note, for: saved.id) }
                     // Шорт-трек: финиш — круг, спортсмен остаётся на трассе (как и по строке датчика).
                     if let athlete {

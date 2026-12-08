@@ -115,7 +115,7 @@ struct ModeInfoSheet: View {
                             SectionLabel("Что нужно")
                             Text(variant.equipment).font(.subheadline).foregroundStyle(Theme.text)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Команда датчику: " + ModeSetup.preview(variant).joined(separator: "  "))
+                            Text("Команда датчику: " + ModeSetup.preview(variant, sensorTotal: ble.sensorConfig?.total).joined(separator: "  "))
                                 .font(.caption.monospaced()).foregroundStyle(Theme.secondary)
                         }
                     }
@@ -167,6 +167,7 @@ struct ModeInfoSheet: View {
         // (повторно во время забега их слать не нужно: датчик ответит «Invalid action»).
         let needSetup = variant.rawValue != variantRaw || modeRaw != variant.timerMode.rawValue
             || (variant != .shortTrack && sensorTotal == 1)
+            || (variant != .shortTrack && ble.sensorConfig?.total == 1)
             || (ble.sensorConfig?.mode != nil && ble.sensorConfig?.mode != variant.timerMode.rawValue)
         var didReset = false
         if variant.rawValue != variantRaw {
@@ -178,7 +179,7 @@ struct ModeInfoSheet: View {
         }
         session.variant = variant
         let doSetup: Bool = needSetup && ble.canSendToSensor && !ble.pultHoldsSensor
-        let setup: [String] = doSetup ? ModeSetup.apply(variant) : []
+        let setup: [String] = doSetup ? ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total) : []
         if didReset {
             // После сброса датчик 2–3 с занят: команды режима — через 3 с, «СТАРТ» до тех пор закрыт.
             ble.sendModeAfterReset(setup, mode: doSetup ? variant.timerMode.rawValue : nil)
@@ -208,23 +209,27 @@ enum ModeSetup {
     }
 
     /// Шорт-трек оставил в системе один датчик (#i1-1) — для других режимов номер надо вернуть.
-    static func needsRestore(for variant: RaceVariant) -> Bool {
-        variant != .shortTrack && (UserDefaults.standard.object(forKey: SettingKey.sensorTotal) as? Int ?? 2) == 1
+    /// `sensorTotal` — что сообщил сам датчик (?z). Настройки приложения меняются сразу, а команды уходят через
+    /// 3 с: если датчик их не принял (канал у пульта, обрыв), он остался «№ 1 из 1», а приложение считало номер
+    /// возвращённым и больше его не слало — лыжи после шорт-трека ломались (аудит 08.12.2026).
+    static func needsRestore(for variant: RaceVariant, sensorTotal: Int? = nil) -> Bool {
+        variant != .shortTrack
+            && ((UserDefaults.standard.object(forKey: SettingKey.sensorTotal) as? Int ?? 2) == 1 || sensorTotal == 1)
     }
 
     /// Что уйдёт на датчик при настройке режима (без изменения настроек) — для подписи.
-    static func preview(_ variant: RaceVariant) -> [String] {
+    static func preview(_ variant: RaceVariant, sensorTotal: Int? = nil) -> [String] {
         var list = commands(for: variant)
-        if needsRestore(for: variant) { list.insert(Cmd.sensorId(restoreID.num, of: restoreID.total), at: 0) }
+        if needsRestore(for: variant, sensorTotal: sensorTotal) { list.insert(Cmd.sensorId(restoreID.num, of: restoreID.total), at: 0) }
         return list
     }
 
     /// Настроить режим: запоминает режим и номер датчика в настройках и возвращает команды для датчика.
     /// На шорт-трек: запоминает прежний номер (например, № 1 из 2) и ставит № 1 из 1.
     /// С шорт-трека на другой режим: возвращает прежний номер (по умолчанию № 1 из 2).
-    static func apply(_ variant: RaceVariant) -> [String] {
+    static func apply(_ variant: RaceVariant, sensorTotal: Int? = nil) -> [String] {
         let d = UserDefaults.standard
-        let list = preview(variant)
+        let list = preview(variant, sensorTotal: sensorTotal)
         let num = d.object(forKey: SettingKey.sensorNum) as? Int ?? 1
         let total = d.object(forKey: SettingKey.sensorTotal) as? Int ?? 2
         if variant == .shortTrack {
@@ -371,13 +376,13 @@ struct ModeSetupCard: View {
                 if variant == .shortTrack {
                     Text("Для шорт-трека датчик в системе один: будет отправлено #i1-1. При переходе на другой режим приложение само вернёт прежний номер датчика (по умолчанию № 1 из 2).")
                         .font(.caption).foregroundStyle(Theme.accent)
-                } else if sensorTotal == 1 {
+                } else if sensorTotal == 1 || ble.sensorConfig?.total == 1 {
                     Text("После шорт-трека в системе один датчик — при настройке вернётся «№ \(ModeSetup.restoreID.num) из \(ModeSetup.restoreID.total)».")
                         .font(.caption).foregroundStyle(Theme.accent)
                 }
 
                 Button {
-                    ble.sendSequence(ModeSetup.apply(variant))
+                    ble.sendSequence(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total))
                     ble.assumeSensorMode(variant.timerMode.rawValue)
                 } label: {
                     Label("Настроить датчик на этот режим", systemImage: "slider.horizontal.3")
@@ -393,7 +398,7 @@ struct ModeSetupCard: View {
                         .font(.caption).foregroundStyle(Theme.wait)
                 }
 
-                Text(ModeSetup.preview(variant).joined(separator: "  "))
+                Text(ModeSetup.preview(variant, sensorTotal: ble.sensorConfig?.total).joined(separator: "  "))
                     .font(.caption2.monospaced())
                     .foregroundStyle(Theme.secondary)
             }

@@ -28,6 +28,7 @@ struct ResultEditSheet: View {
 
     @EnvironmentObject var results: ResultsStore
     @EnvironmentObject var roster: RosterStore
+    @EnvironmentObject var session: RaceSession
     @Environment(\.dismiss) private var dismiss
 
     enum Status: String, CaseIterable, Identifiable {
@@ -182,7 +183,12 @@ struct ResultEditSheet: View {
         guard !SessionRole.isWatching else { dismiss(); return }
         guard let text = newText else { return }
         if let r = result {
-            results.editResult(r.id, bib: bibText.trimmingCharacters(in: .whitespaces).isEmpty ? nil : bib, text: text)
+            let newBib: Int? = bibText.trimmingCharacters(in: .whitespaces).isEmpty ? nil : bib
+            results.editResult(r.id, bib: newBib, text: text)
+            // Как правка с финиша: настоящий финишировавший — с трассы, ошибочно снятый — обратно (аудит 08.12.2026).
+            session.bibEdited(from: r.athlete, to: newBib, finishAt: r.date) { b, since in
+                results.items.contains { $0.id != r.id && $0.athlete == b && $0.date >= since }
+            }
         } else if let newBib, let competition, let run {
             results.addCompetitionManual(text, athlete: newBib, competition: competition, run: run,
                                          mode: RaceVariant.ski.title)

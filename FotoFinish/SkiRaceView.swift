@@ -957,6 +957,7 @@ struct SkiRaceView: View {
 
                 // Датчик отказался принять старт — показываем сразу здесь, а не в журнале.
                 if let refusal = ble.startRefusal { startRefusalCard(refusal) }
+                if session.gateArmedForNobody || session.strayStart != nil { strayGateCard }
                 if let at = ble.pultStartRefusedAt, Date().timeIntervalSince(at) < 120 { pultRefusalCard }
 
                 // Красная проверка, из-за которой время потеряется, — «СТАРТ» закрыт до «Стартовать всё равно».
@@ -981,6 +982,29 @@ struct SkiRaceView: View {
                 }
             }
         }
+    }
+
+    /// Старт отменён, а калитка взведена (сброс оборвал бы едущих), или её уже пересекли без спортсмена.
+    private var strayGateCard: some View {
+        let stray = session.strayStart
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(stray == nil ? "Калитка взведена без спортсмена" : "Калитка сработала без спортсмена",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.headline).foregroundStyle(Theme.wait)
+            Text(stray == nil
+                 ? "Старт отменён, но сброс датчику не ушёл: на трассе едут. Не пропускайте никого через старт до следующего «СТАРТ». Если калитку всё же пересекут, это пересечение никому не засчитается."
+                 : "Финиши тех, кто был на трассе, помечены «Проверить»: датчик мог считать время от этого пересечения. Когда трасса опустеет, нажмите «Сброс датчика».")
+                .font(.footnote).foregroundStyle(Theme.secondary)
+            HStack(spacing: 10) {
+                if stray != nil, session.onCourse.isEmpty, ble.canSendToSensor, !ble.pultHoldsSensor {
+                    Button("Сброс датчика") { ble.send(Cmd.reset); session.clearStrayStart() }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("Скрыть") { session.clearStrayStart() }.buttonStyle(.bordered)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.wait.opacity(0.12)))
     }
 
     /// Датчик не принял номер или «старт готов» от пульта: пульт считает старт взведённым, а датчик — нет.
@@ -1141,8 +1165,9 @@ struct SkiRaceView: View {
         // команда режима могла до него не дойти (например, мост был подключён к другому датчику).
         let want = variant.timerMode.rawValue
         let sensorMode = ble.sensorConfig?.mode
-        if modeRaw != want || ModeSetup.needsRestore(for: variant) || (sensorMode != nil && sensorMode != want) {
-            setup = ModeSetup.apply(variant)
+        let sensorTotal = ble.sensorConfig?.total
+        if modeRaw != want || ModeSetup.needsRestore(for: variant, sensorTotal: sensorTotal) || (sensorMode != nil && sensorMode != want) {
+            setup = ModeSetup.apply(variant, sensorTotal: sensorTotal)
             ble.assumeSensorMode(want)
         }
         athlete = number
@@ -1166,7 +1191,13 @@ struct SkiRaceView: View {
             zeroed = false
             // Датчик взведён командой #T: если на трассе больше никого — сбрасываем его, чтобы не ждал старта.
             // Пока пульт ведёт старты, сброс не шлём — он снял бы взвод пульта.
-            if ble.canSendToSensor, !ble.demoMode, !ble.pultHoldsSensor, session.onCourse.isEmpty, variant.timerMode != .turn { ble.send(Cmd.reset) }
+            if ble.canSendToSensor, !ble.demoMode, !ble.pultHoldsSensor, session.onCourse.isEmpty, variant.timerMode != .turn {
+                ble.send(Cmd.reset)
+            } else if !ble.demoMode {
+                // Сброс оборвал бы едущих (или старт ведёт пульт): калитка осталась взведённой ни для кого —
+                // её следующее пересечение до нового «СТАРТ» никому не засчитывается (аудит 08.12.2026).
+                session.gateArmedForNobody = true
+            }
         }
         // Стартовавший уходит в конец очереди — по кругу порядок сохраняется.
         if queue.contains(where: { $0.bib == number }) { moveInQueue(number, to: .last) }

@@ -50,11 +50,16 @@ enum Readiness {
         let modeOK: Bool = c.mode == nil || c.mode == want.rawValue
         // Лыжи — только ручной подрежим: в «Авто» датчик сам взводит старт, без «СТАРТ» на телефоне.
         let autoInSki: Bool = variant == .ski && c.isAuto == true
-        let matches: Bool = modeOK && !autoInSki
+        // После шорт-трека датчик мог остаться «№ 1 из 1» (старт и финиш сразу) — другим режимам так нельзя.
+        let leftAlone: Bool = variant != .shortTrack && c.total == 1
+        let matches: Bool = modeOK && !autoInSki && !leftAlone
         let name: String = "«" + variant.title + "»"
         let detail: String
         if matches {
             detail = "Режим датчика подходит для " + name
+        } else if leftAlone, blockedBy == nil {
+            detail = "Датчик остался «старт и финиш» (№ 1 из 1) после шорт-трека — для " + name + " нужен свой номер в системе"
+                + (courseEmpty ? "" : ". Вернуть можно, когда на трассе никого нет")
         } else if let blockedBy {
             detail = "Датчик настроен не для " + name + ". Отсюда не переключить: " + blockedBy
         } else if modeOK && courseEmpty {
@@ -148,7 +153,7 @@ enum Readiness {
                 : SessionRole.isWatching ? "роль «Я смотрю»"
                 : !ble.canSendToSensor ? "команды датчику даёт телефон оператора" : nil
             list.append(sensorModeCheck(c, variant: variant, courseEmpty: courseEmpty, blockedBy: blockedBy) {
-                ble.sendSequence(ModeSetup.apply(variant))
+                ble.sendSequence(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total))
                 ble.assumeSensorMode(variant.timerMode.rawValue)   // и через 3 с перечитать настройки датчика
             })
             // Табло: в датчике должно быть то же, что в настройке, иначе финиш теряется или табло пустое.

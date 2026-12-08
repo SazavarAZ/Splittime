@@ -46,6 +46,32 @@ final class TimingTests: XCTestCase {
         XCTAssertEqual(pult.seconds!, 30, accuracy: 1e-9)
     }
 
+    /// Аудит 08.12.2026: сверка с резервом — по времени с поправкой; родителям и в протоколе — пометка о поправке.
+    func testBackupUsesCorrectedTimeAndNotes() {
+        ClockCorrection.ppm = 20000   // 2 %: 10,00 → 9,80
+        defer { ClockCorrection.ppm = 0 }
+        var r = RaceResult(date: Date(), athlete: 1, mode: "Лыжи", text: "Res: 00:00:10:00")
+        r.backup = 11.6
+        // Без поправки расхождение 1,60 < 1,5 + 0,23 — не заметили бы; с поправкой 1,80 — заметно.
+        XCTAssertTrue(r.backupMismatch)
+        XCTAssertEqual(LiveSnapshot.correctionPercent(2680), "−0,27")
+        XCTAssertNil(LiveSnapshot.correctionPercent(0))
+        XCTAssertEqual(LiveSnapshot.notes(competition: false, ppm: 0), "Результаты предварительные")
+        XCTAssertTrue(LiveSnapshot.notes(competition: true, ppm: 2680).contains("итоги объявит судья"))
+        XCTAssertTrue(LiveSnapshot.notes(competition: false, ppm: 2680).contains("(−0,27 %), на экране датчика — без неё"))
+    }
+
+    /// Аудит 08.12.2026: ссылку на страницу родителей не угадать по имени бакета.
+    func testCloudFolderUnguessable() {
+        XCTAssertTrue(CloudLive.isGuessable("live"))
+        XCTAssertTrue(CloudLive.isGuessable(""))
+        XCTAssertTrue(CloudLive.isGuessable("kids"))
+        let f = CloudLive.randomFolder()
+        XCTAssertFalse(CloudLive.isGuessable(f))
+        XCTAssertEqual(CloudLive.cleanFolder(f), f)
+        XCTAssertNotEqual(f, CloudLive.randomFolder())
+    }
+
     /// Поправка не мешает узнать дубль: сверка идёт по строке датчика.
     func testDuplicateDetectionIgnoresCorrection() {
         ClockCorrection.ppm = ClockCorrection.measuredPPM

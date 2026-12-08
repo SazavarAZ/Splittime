@@ -466,6 +466,76 @@ final class ModeEdgeTests: XCTestCase {
         XCTAssertEqual(t.onCourse.map(\.bib), [5])
     }
 
+    /// Аудит 08.12.2026: правка номера — новый снимается с трассы, только если стартовал до финиша;
+    /// тот, кому финиш достался по ошибке, возвращается со своим стартом.
+    func testBibEditRestoresWronglyFinished() {
+        let s = session()
+        s.variant = .ski
+        let t0 = Date().addingTimeInterval(-100)
+        s.started(5, at: t0, crossed: true)
+        s.started(6, at: t0.addingTimeInterval(10), crossed: true)
+        let finishAt = t0.addingTimeInterval(40)
+        s.finished(5, at: finishAt)            // финиш записан 5-му по ошибке, на самом деле финишировал 6-й
+        XCTAssertEqual(s.onCourse.map(\.bib), [6])
+        s.bibEdited(from: 5, to: 6, finishAt: finishAt) { _, _ in false }
+        XCTAssertEqual(s.onCourse.map(\.bib), [5])
+        XCTAssertEqual(s.onCourse.first?.crossedAt, t0)
+        // Правят старый результат, а спортсмен едет сейчас (стартовал после того финиша) — с трассы не снимаем.
+        s.started(9, at: Date(), crossed: true)
+        s.bibEdited(from: nil, to: 9, finishAt: finishAt) { _, _ in false }
+        XCTAssertTrue(s.onCourse.contains { $0.bib == 9 })
+        // У старого есть другой результат после старта — не возвращаем.
+        let u = session()
+        u.variant = .ski
+        u.started(3, at: t0, crossed: true)
+        u.finished(3, at: finishAt)
+        u.bibEdited(from: 3, to: 4, finishAt: finishAt) { bib, _ in bib == 3 }
+        XCTAssertTrue(u.onCourse.isEmpty)
+    }
+
+    /// Аудит 08.12.2026: старт отменён, калитка осталась взведённой — пересечение никому; финиши тех, кто
+    /// тогда ехал, — «Проверить»; обойдённый следующим «СТАРТ» старт не получает.
+    func testStrayGateCrossing() {
+        let s = session()
+        s.variant = .ski
+        let t0 = Date().addingTimeInterval(-60)
+        s.started(1, at: t0, crossed: true)
+        s.gateArmedForNobody = true
+        s.sensorStarted(at: t0.addingTimeInterval(5))
+        XCTAssertFalse(s.gateArmedForNobody)
+        XCTAssertEqual(s.strayStart?.riders, [1])
+        XCTAssertTrue(s.takeStrayFinish(1))
+        XCTAssertNil(s.strayStart)
+        XCTAssertFalse(s.takeStrayFinish(1))
+        // Новый «СТАРТ» снимает «взведена ни для кого».
+        s.gateArmedForNobody = true
+        s.started(2, at: t0.addingTimeInterval(20))
+        XCTAssertFalse(s.gateArmedForNobody)
+        // Обойдённый (passedOver) — не получает следующий старт.
+        let o = session()
+        o.variant = .ski
+        o.started(7, at: t0)
+        o.started(8, at: t0.addingTimeInterval(5))
+        o.sensorStarted(at: t0.addingTimeInterval(6))          // ушёл 8-й, 7-й обойдён
+        o.sensorStarted(at: t0.addingTimeInterval(30))         // лишнее пересечение
+        XCTAssertNil(o.onCourse.first { $0.bib == 7 }?.crossedAt)
+    }
+
+    /// Аудит 08.12.2026: датчик сам сообщил «№ 1 из 1» после шорт-трека — номер возвращается при настройке,
+    /// даже если в приложении уже записано «из 2»; готовность показывает это.
+    func testSensorLeftAloneAfterShortTrack() {
+        UserDefaults.standard.set(2, forKey: SettingKey.sensorTotal)
+        XCTAssertFalse(ModeSetup.needsRestore(for: .ski))
+        XCTAssertTrue(ModeSetup.needsRestore(for: .ski, sensorTotal: 1))
+        XCTAssertFalse(ModeSetup.needsRestore(for: .shortTrack, sensorTotal: 1))
+        XCTAssertTrue(ModeSetup.preview(.ski, sensorTotal: 1).first?.hasPrefix("#i") == true)
+        var c = SensorConfig(); c.number = 1; c.total = 1; c.mode = TimerMode.classic.rawValue
+        let check = Readiness.sensorModeCheck(c, variant: .ski, courseEmpty: true) {}
+        XCTAssertEqual(check.state, .warn)
+        XCTAssertNotNil(check.action)
+        XCTAssertTrue(check.detail.contains("№ 1 из 1"))
+    }
+
     /// Аудит «после обрыва», 08.12.2026: список пульта добавляет тех, кого телефон не знал,
     /// но не возвращает на трассу финишировавших после своего старта.
     func testMergePultCourse() {

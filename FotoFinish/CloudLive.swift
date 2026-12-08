@@ -121,6 +121,16 @@ enum TelegramText {
 final class CloudLive: ObservableObject {
     static let shared = CloudLive()
 
+    /// Папка ещё не записана: у того, кто уже выкладывал (бакет указан), оставляем прежнюю «live» — ссылка у
+    /// родителей не меняется; новая настройка получает случайную папку.
+    private init() {
+        let d = UserDefaults.standard
+        if d.string(forKey: "cloud.folder") == nil {
+            let configured = !(d.string(forKey: "cloud.bucket") ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+            d.set(configured ? "live" : Self.randomFolder(), forKey: "cloud.folder")
+        }
+    }
+
     // Яндекс Облако
     @AppStorage("cloud.on") var yandexOn = false { willSet { objectWillChange.send() } }
     @AppStorage("cloud.bucket") var bucket = "" { willSet { objectWillChange.send() } }
@@ -149,6 +159,28 @@ final class CloudLive: ObservableObject {
 
     private var timer: Timer?
     private var busy = false
+
+    /// Можно ли этому телефону выкладывать протокол. Наблюдатель на мосту держит копию тренировки без номеров:
+    /// раньше он заливал её родителям поверх протокола ведущего (аудит 08.12.2026). Задаёт приложение.
+    var canPublish: () -> Bool = { true }
+    @Published private(set) var blockedAsObserver = false
+
+    /// Случайное имя папки: ссылку не угадать по имени бакета. Прежнее «live» угадывалось.
+    nonisolated static func randomFolder() -> String {
+        let a = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        return "live-" + String((0..<10).map { _ in a.randomElement()! })
+    }
+    /// Папку легко угадать: «live», пусто или слишком короткое имя.
+    var folderGuessable: Bool { Self.isGuessable(folder) }
+    nonisolated static func isGuessable(_ folder: String) -> Bool {
+        let f = cleanFolder(folder)
+        return f == "live" || f.count < 10
+    }
+    func makeFolderUnguessable() {
+        folder = Self.randomFolder()
+        pagePutFor = nil
+        lastYandex = nil
+    }
 
     var hasYandexKeys: Bool { Keychain.read(Self.keyAccount) != nil && Keychain.read(Self.secretAccount) != nil }
     var hasTelegramToken: Bool { Keychain.read(Self.tokenAccount) != nil }
@@ -196,7 +228,9 @@ final class CloudLive: ObservableObject {
     }
 
     private func tick() async {
-        guard !busy, yandexOn || telegramOn, let snap = LiveServer.shared.snapshot?() else { return }
+        guard !busy, yandexOn || telegramOn else { return }
+        blockedAsObserver = !canPublish()
+        guard !blockedAsObserver, let snap = LiveServer.shared.snapshot?() else { return }
         busy = true
         defer { busy = false }
         if yandexOn, Self.content(snap) != lastYandex { await putYandex(snap) }
@@ -211,6 +245,7 @@ final class CloudLive: ObservableObject {
     // MARK: Яндекс
 
     func publishNow() async {
+        guard canPublish() else { blockedAsObserver = true; return }
         lastYandex = nil
         pagePutFor = nil
         if let s = LiveServer.shared.snapshot?() { await putYandex(s) }
@@ -335,6 +370,7 @@ final class CloudLive: ObservableObject {
     }
 
     func testTelegram() async {
+        guard canPublish() else { blockedAsObserver = true; return }
         lastTelegram = nil
         lastTelegramAt = .distantPast
         guard let s = LiveServer.shared.snapshot?() else { return }
@@ -426,10 +462,23 @@ struct CloudLiveSections: View {
                 Label(s, systemImage: cloud.yandexOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(cloud.yandexOK ? Theme.best : Theme.worst)
             }
+            if cloud.blockedAsObserver {
+                Label("Этот телефон — наблюдатель на мосту: протокол выкладывает ведущий телефон", systemImage: "person.2.fill")
+                    .font(.caption).foregroundStyle(Theme.secondary)
+            }
+            if cloud.folderGuessable {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Ссылку легко угадать: страница открыта всем, кто знает имя бакета", systemImage: "eye.trianglebadge.exclamationmark")
+                        .font(.caption).foregroundStyle(Theme.wait)
+                    Button("Сделать ссылку неугадываемой") { cloud.makeFolderUnguessable() }
+                        .font(.caption)
+                    Text("Ссылка изменится — отправьте родителям новую.").font(.caption2).foregroundStyle(Theme.secondary)
+                }
+            }
             DisclosureGroup("Настройка хранилища") {
                 TextField("Бакет (имя хранилища)", text: $cloud.bucket)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("Папка (латиница, например live)", text: $cloud.folder)
+                TextField("Папка (латиница, цифры, «-»)", text: $cloud.folder)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if cloud.hasYandexKeys {
                     HStack {
@@ -449,7 +498,7 @@ struct CloudLiveSections: View {
         } header: {
             Text("Страница в интернете · Яндекс Облако")
         } footer: {
-            Text("Для любого числа родителей: ссылка или QR-код, страница обновляется сама каждые 5 секунд. Телефон отправляет результаты, пока «СплитТайм SBL» открыт, — нужен мобильный интернет. Ссылка постоянная: одна на все тренировки, можно один раз отправить в чат.")
+            Text("Для любого числа родителей: ссылка или QR-код, страница обновляется сама каждые 5 секунд. Телефон отправляет результаты, пока «СплитТайм SBL» открыт, — нужен мобильный интернет. Ссылка постоянная: одна на все тренировки, можно один раз отправить в чат. Выкладывает только ведущий телефон: наблюдатель на мосту протокол родителям не отправляет. На странице помечено, что результаты предварительные.")
         }
         .alert("Яндекс Облако — один раз", isPresented: $showYandexHelp) {
             Button("Понятно", role: .cancel) {}

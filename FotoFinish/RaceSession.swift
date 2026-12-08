@@ -125,6 +125,7 @@ final class RaceSession: ObservableObject {
 
     /// Спортсмен ушёл со старта. `crossed` — старт уже зафиксирован датчиком (например, через пульт).
     func started(_ bib: Int, at date: Date = Date(), crossed: Bool = false) {
+        gateArmedForNobody = false   // датчик взведён заново — для этого спортсмена
         onCourse.removeAll { $0.bib == bib }
         onCourse.append(Starter(bib: bib, startedAt: date, crossedAt: crossed ? date : nil))
         lastStartAt = date
@@ -136,10 +137,34 @@ final class RaceSession: ObservableObject {
     /// Если раньше взведённый так и не ушёл (судья нажал «СТАРТ» следующему), он остаётся «ждёт старта»
     /// и финиш ему не достанется.
     func sensorStarted(at date: Date = Date()) {
-        guard let i = onCourse.lastIndex(where: { $0.crossedAt == nil }) else { return }
+        // Старт отменили, а калитка осталась взведённой (сброс оборвал бы едущих): пересечение — ничьё.
+        if gateArmedForNobody {
+            gateArmedForNobody = false
+            strayStart = (date, Set(onCourse.filter { $0.crossedAt != nil }.map(\.bib)))
+            return
+        }
+        // Обойдённый следующим «СТАРТ» уже не стартует — старт ему не отдаём (раньше доставался «соседу»).
+        guard let i = onCourse.lastIndex(where: { $0.crossedAt == nil && $0.passedOver != true }) else { return }
         markCrossed(i, at: date)
         lastStartAt = date
     }
+
+    /// Старт отменили за 5 секунд, но сброс датчику не ушёл (на трассе едут другие): калитка взведена ни для кого.
+    /// Следующее её пересечение до нового «СТАРТ» никому не засчитывается (аудит 08.12.2026).
+    @Published var gateArmedForNobody = false
+    /// Калитку пересекли без спортсмена: когда и кто тогда был на трассе. Их финиши — «Проверить»: датчик мог
+    /// посчитать время от этого пересечения. Сбрасывается, когда все они финишировали или трасса очищена.
+    @Published private(set) var strayStart: (at: Date, riders: Set<Int>)?
+    static let strayNote = "калитка сработала без спортсмена (отменённый старт) — проверьте время"
+
+    /// Финиш этого номера — под сомнением из-за пересечения калитки без спортсмена; номер вычёркивается.
+    func takeStrayFinish(_ bib: Int?) -> Bool {
+        guard let bib, var s = strayStart, s.riders.contains(bib) else { return false }
+        s.riders.remove(bib)
+        strayStart = s.riders.isEmpty ? nil : s
+        return true
+    }
+    func clearStrayStart() { strayStart = nil; gateArmedForNobody = false }
 
     /// Старт достался взведённому под номером `i`. Кроме последовательного старта (там датчик держит
     /// несколько стартов сразу), взведённые раньше него и не ушедшие уже не стартуют: «СТАРТ» следующему
@@ -393,9 +418,39 @@ final class RaceSession: ObservableObject {
     }
 
     /// Результат записан — финишировал `bib` (по умолчанию — тот, кому он и полагался).
-    func finished(_ bib: Int? = nil) {
+    func finished(_ bib: Int? = nil, at now: Date = Date()) {
         guard let b = bib ?? nextFinisher else { return }
+        if let s = onCourse.first(where: { $0.bib == b }) {
+            recentlyFinished.removeAll { $0.starter.bib == b || now.timeIntervalSince($0.at) > 1800 }
+            recentlyFinished.append((s, now))
+            if recentlyFinished.count > 40 { recentlyFinished.removeFirst(recentlyFinished.count - 40) }
+        }
         onCourse.removeAll { $0.bib == b }
+    }
+
+    /// Снятые с трассы финишем за последние 30 минут: правка номера может вернуть того, кому финиш достался
+    /// по ошибке (аудит 08.12.2026). Между запусками не хранится.
+    private(set) var recentlyFinished: [(starter: Starter, at: Date)] = []
+
+    /// Номер результата исправили с `old` на `new`; `finishAt` — когда этот финиш записан.
+    /// Новый номер снимается с трассы, только если он стартовал раньше этого финиша: иначе правят старый
+    /// результат, а спортсмен едет сейчас. Старый номер возвращается на трассу со своим стартом, если с трассы
+    /// его снял именно этот финиш (в пределах 2 минут) и у него нет другого результата после старта
+    /// (`hasOtherResult`). Раньше правка с финиша снимала едущего и не возвращала старого.
+    func bibEdited(from old: Int?, to new: Int?, finishAt: Date, hasOtherResult: (Int, Date) -> Bool) {
+        guard old != new, variant != .parallel, variant != .shortTrack else { return }   // круги и дорожки — по-своему
+        if let new, let s = onCourse.first(where: { $0.bib == new }), (s.crossedAt ?? s.startedAt) < finishAt {
+            finished(new, at: Date())
+        }
+        guard let old, !onCourse.contains(where: { $0.bib == old }),
+              let k = recentlyFinished.lastIndex(where: { $0.starter.bib == old && abs($0.at.timeIntervalSince(finishAt)) <= 120 })
+        else { return }
+        let s = recentlyFinished[k].starter
+        let start = s.crossedAt ?? s.startedAt
+        guard start < finishAt, !hasOtherResult(old, start) else { return }
+        recentlyFinished.remove(at: k)
+        let i = onCourse.firstIndex { ($0.crossedAt ?? $0.startedAt) > start } ?? onCourse.endIndex
+        onCourse.insert(s, at: i)
     }
 
     /// Ручной финиш в последовательном старте: датчику ушла команда снять первого (#u), он ответит «DNF».
@@ -411,6 +466,7 @@ final class RaceSession: ObservableObject {
     /// Спортсмен сошёл (DNF) — убираем его с трассы.
     func remove(_ bib: Int) {
         onCourse.removeAll { $0.bib == bib }
+        _ = takeStrayFinish(bib)   // сошёл — его финиша под сомнением уже не будет
     }
 
     /// Отмена ручного финиша или DNF: вернуть спортсмена на прежнее место в списке «На трассе».
@@ -421,5 +477,8 @@ final class RaceSession: ObservableObject {
 
     func clearCourse() {
         onCourse.removeAll()
+        recentlyFinished.removeAll()
+        strayStart = nil
+        gateArmedForNobody = false
     }
 }

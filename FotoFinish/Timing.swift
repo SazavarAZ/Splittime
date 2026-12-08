@@ -123,9 +123,10 @@ extension RaceResult {
         return isSensorTime ? ClockCorrection.apply(s) : s
     }
 
-    /// Резервное время расходится с датчиком больше допуска.
+    /// Резервное время расходится с датчиком больше допуска. Сверяется время с поправкой хода часов —
+    /// то, что видят родители и протокол (раньше — строка датчика без поправки, аудит 08.12.2026).
     var backupMismatch: Bool {
-        guard let b = backup, let s = rawSeconds, isSensorTime else { return false }
+        guard let b = backup, let s = seconds, isSensorTime else { return false }
         return BackupTime.isSuspicious(sensor: s, backup: b)
     }
 }
