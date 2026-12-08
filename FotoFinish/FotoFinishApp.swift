@@ -288,7 +288,7 @@ struct FotoFinishApp: App {
                 // с задержкой (повторы в эфире, переподключение). Часы телефона — только когда строка дошла.
                 // Момент прихода на мост (мост 2.8 присылает отметку): рывок Wi-Fi телефона не сдвигает старт.
                 let received = ble.lineArrivedAt
-                let crossed = SensorStartClock.shared.crossing(line: line, receivedAt: received)
+                let crossed = SensorStartClock.shared.crossing(line: line, receivedAt: received, trusted: ble.lineTrusted)
                 // Строка старта опоздала (мост досылает накопленное после пропадания связи) — финиш, пришедший
                 // с ней одной пачкой, тоже опоздал: его момент считается от старта, а не от прихода.
                 if received.timeIntervalSince(crossed) > SensorStartClock.lateAfter { session.noteLateLine(at: received) }

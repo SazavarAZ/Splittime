@@ -66,14 +66,18 @@ final class SensorStartClock {
     /// Разброс сдвига у строк одной серии (в строке нет долей секунды).
     static let runAgree: TimeInterval = 1.2
     /// Расхождение больше этого — не опоздание строки, а другие часы датчика.
-    static let clockReset: TimeInterval = 300
+    static let clockReset: TimeInterval = 120
 
     /// Когда спортсмен на самом деле стартовал, по часам телефона.
     /// `learn: false` — время прихода оценено не телефоном (запись журнала моста по его часам): такая строка
     /// не входит в оценку сдвига. Раньше одна запись журнала, когда часы моста отставали (команда «@time» дошла
     /// с задержкой), давала неверный сдвиг на 4 с, и все следующие старты считались «опоздавшими» и получали
     /// момент на 4 с раньше — финиш доставался следующему номеру без пометки (сквозной стенд 08.12.2026).
-    func crossing(line: String, receivedAt: Date, learn: Bool = true) -> Date {
+    /// `trusted` — момент прихода строки на мост известен (отметка «@ts» с проверенной опорой): опоздать по Wi-Fi
+    /// она не могла, и одинаковое «опоздание» двух таких строк — сдвиг часов датчика. Без этого нужно три строки
+    /// подряд: две строки, по отдельности задержанные рывками Wi-Fi на похожее время, принимались за сдвиг часов,
+    /// и следующие опоздавшие старты получали момент на секунды раньше (стенд, свойства часов датчика 08.12.2026).
+    func crossing(line: String, receivedAt: Date, learn: Bool = true, trusted: Bool = false) -> Date {
         guard let stamp = Self.stamp(of: line) else { return receivedAt }
         let offset = receivedAt.timeIntervalSince(stamp)
         samples.removeAll { receivedAt.timeIntervalSince($0.at) > Self.window }
@@ -91,14 +95,16 @@ final class SensorStartClock {
             let expected = stamp.addingTimeInterval(median)
             let late = receivedAt.timeIntervalSince(expected)
             if !learn { return late > Self.lateAfter ? expected : receivedAt }
-            if abs(late) > Self.clockReset {
-                // Часы датчика другие (сброшены) — прежняя оценка больше не годится.
+            if abs(late) > Self.clockReset || late < -Self.lateAfter {
+                // Часы датчика другие (сброшены), или строка пришла раньше, чем могла бы по оценке: задержка делает
+                // строки только позже, значит, оценка завышена (часы датчика ушли вперёд или её сбили опоздавшие
+                // строки) — прежняя оценка больше не годится, опора — эта строка (свойства часов датчика, 08.12.2026).
                 samples.removeAll(); lateRun.removeAll()
             } else if late > Self.lateAfter {
                 lateRun.append((receivedAt, offset))
                 let offs = lateRun.map(\.offset)
                 let spread = lateRun.last!.at.timeIntervalSince(lateRun.first!.at)
-                guard lateRun.count >= 2, spread >= Self.runSpread, offs.max()! - offs.min()! <= Self.runAgree else {
+                guard lateRun.count >= (trusted ? 2 : 3), spread >= Self.runSpread, offs.max()! - offs.min()! <= Self.runAgree else {
                     if lateRun.count >= 2, offs.max()! - offs.min()! > Self.runAgree { lateRun = [lateRun.last!] }
                     return expected   // опоздала — не в оценку
                 }

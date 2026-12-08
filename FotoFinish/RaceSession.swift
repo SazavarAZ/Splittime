@@ -399,6 +399,10 @@ final class RaceSession: ObservableObject {
     /// финиш с задержкой 3 с и больше уходил соседу без пометки). В симуляции (8 тысяч финишей) это убрало
     /// чужие номера без пометки при рывках связи и не добавило ни одной лишней пометки.
     /// Шорт-трек — круги, там порядок другой — не проверяем.
+    /// Строка без отметки моста, пришедшая пачкой: опоздание не известно и после обрыва Wi-Fi бывает десятки
+    /// секунд (стенд 08.12.2026: пачка через 10 с — финиш № 1 ушёл № 2 без пометки, окно было 8 с).
+    static let lateLineWindowUnsure: TimeInterval = 60
+
     func lateRival(of bib: Int, runTime: Double?, at now: Date, unsure: Bool = false) -> Int? {
         guard variant != .shortTrack, let runTime, runTime > 0,
               let mine = onCourse.first(where: { $0.bib == bib })?.crossedAt else { return nil }
@@ -407,7 +411,7 @@ final class RaceSession: ObservableObject {
         return onCourse
             .compactMap { s -> (bib: Int, at: Date)? in
                 guard s.bib != bib, let at = s.crossedAt, at < mine,
-                      expected.timeIntervalSince(at) <= Self.lateLineWindow else { return nil }
+                      expected.timeIntervalSince(at) <= (unsure ? Self.lateLineWindowUnsure : Self.lateLineWindow) else { return nil }
                 return (s.bib, at)
             }
             .max { $0.at < $1.at }?.bib

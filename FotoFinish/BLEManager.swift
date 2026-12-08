@@ -414,7 +414,7 @@ final class BLEManager: NSObject, ObservableObject {
     private var sensorBatteryTimer: Timer?
     private var lastSensorLineAt = Date.distantPast
     /// Задержка строк датчика по пути мост → телефон (по отметкам «@ts» моста 2.8).
-    private var lineDelay = BridgeLineDelay()
+    private var lineDelay = BridgeLineDelay(defaults: .standard)
     /// Когда текущая строка датчика пришла на мост, по часам телефона: время прихода минус задержка доставки.
     /// Без отметок моста — время прихода на телефон. Читается в `onSensorLine`.
     private(set) var lineArrivedAt = Date()
@@ -423,6 +423,8 @@ final class BLEManager: NSObject, ObservableObject {
     /// совпадение финиша со стартом соседа ничего не доказывает (рой помех 08.12.2026: две строки после рывка —
     /// финиш досрочно стартовавшего уходил следующему номеру без пометки).
     private(set) var lineUnsure = false
+    /// Момент прихода последней строки на мост известен (отметка «@ts» с подтверждённой опорой).
+    var lineTrusted: Bool { lineDelay.lastTrusted }
     private var chunkSensorLines = 0
     private var prevSensorLineAt: Date?
     private var sensorLowWarned = false
@@ -524,6 +526,8 @@ final class BLEManager: NSObject, ObservableObject {
         return false
     }
     static let pultResyncHold: TimeInterval = 5
+    /// Пульт хоть раз подключался к мосту. Пока нет — раздел «Выносной пульт» в настройках скрыт.
+    static let pultSeenKey = "pult.seen"
 
     /// Последнее предупреждение моста («@warn …») — карточка на экране тренировки, пока её не скроют.
     @Published var bridgeWarning: (text: String, at: Date)?
@@ -1925,6 +1929,8 @@ final class BLEManager: NSObject, ObservableObject {
             if case .status(_, let mv?, let ch) = event, mv > 0 { BatteryWatch.shared.pult(millivolts: mv, charging: ch) }
             let wasOnline = pult.online
             if let text = pult.apply(event) {
+                // Пульт хоть раз был на связи — раздел «Выносной пульт» в настройках показывается и дальше.
+                if pult.known, !UserDefaults.standard.bool(forKey: Self.pultSeenKey) { UserDefaults.standard.set(true, forKey: Self.pultSeenKey) }
                 pult.events.insert(Self.timeStamp() + "  " + text, at: 0)
                 if pult.events.count > 60 { pult.events.removeLast() }
             }
@@ -2012,7 +2018,7 @@ final class BLEManager: NSObject, ObservableObject {
         lineArrivedAt = lastSensorLineAt.addingTimeInterval(-delay)
         let gap = prevSensorLineAt.map { lastSensorLineAt.timeIntervalSince($0) } ?? .infinity
         prevSensorLineAt = lastSensorLineAt
-        lineUnsure = !lineDelay.lastStamped && (chunkSensorLines >= 2 || gap < Self.burstGap)
+        lineUnsure = !lineDelay.lastTrusted && (chunkSensorLines >= 2 || gap < Self.burstGap)
         if delay >= 1 { addLog(.info, String(format: "строка датчика шла от моста %.1f с — момент взят по отметке моста", delay)) }
         noteSensorReply(line)
         onSensorLine?(line)

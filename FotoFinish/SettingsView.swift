@@ -107,6 +107,7 @@ struct SettingsView: View {
     @AppStorage(SettingKey.group) private var group = 1
     @AppStorage(SettingKey.sensorNum) private var sensorNum = 1
     @AppStorage(SettingKey.sensorTotal) private var sensorTotal = 2
+    @AppStorage(BLEManager.pultSeenKey) private var pultSeen = false
     @AppStorage(SettingKey.mode) private var modeRaw = 0
     @AppStorage(SettingKey.segments) private var segments = 2
     @AppStorage(SettingKey.auto) private var isAuto = false
@@ -230,6 +231,8 @@ struct SettingsView: View {
             Text("Лыжи / сноуборд, по времени, челночный бег, параллельный и последовательный старт, шорт-трек. Выбранный режим работает на вкладке «Тренировка».")
         }
         RosterSettingsSection()
+        // Выносного пульта может и не быть: раздел появляется, когда пульт хоть раз подключился к мосту.
+        if pultSeen || ble.pult.known {
         Section {
             NavigationLink {
                 PultView()
@@ -244,6 +247,7 @@ struct SettingsView: View {
             }
         } footer: {
             Text("Интервалы старта (всем одинаково или по номерам), очередь и события пульта.")
+        }
         }
     }
 

@@ -497,13 +497,37 @@ struct BridgeLineDelay {
     private var lastMs: UInt64?
     private var pending: (ms: UInt64, at: Date)?
     static let window: TimeInterval = 1800
+
+    /// Где хранить опорный сдвиг между запусками (nil — не хранить). Раньше после перезапуска приложения оценка
+    /// начиналась заново, и если первой пришла пачка строк, задержанных рывком Wi-Fi, опора бралась с неё: задержка
+    /// считалась нулевой, финиш искал старт на 9 с позже и доставался следующему номеру без пометки (стенд,
+    /// «всё сразу» 3 часа, 08.12.2026).
+    private let defaults: UserDefaults?
+    private enum Keys { static let base = "bridgeDelay.base", ms = "bridgeDelay.lastMs", at = "bridgeDelay.at", ok = "bridgeDelay.confirmed" }
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        guard let d = defaults, let at = d.object(forKey: Keys.at) as? Date, Date().timeIntervalSince(at) < Self.window,
+              let base = d.object(forKey: Keys.base) as? Double, let ms = d.object(forKey: Keys.ms) as? Double else { return }
+        // Подтверждённая опора восстанавливается подтверждённой (двумя одинаковыми отметками), иначе — одной.
+        samples = d.bool(forKey: Keys.ok) ? [(at, base), (at, base)] : [(at, base)]
+        lastMs = UInt64(max(0, ms))
+    }
+
+    /// У последней строки была отметка, и опора подтверждена: хотя бы две строки пришли с одинаковым (в пределах
+    /// `agree`) наименьшим сдвигом — значит, это сдвиг строки без задержки. Пока опора одна, она могла взяться
+    /// с задержанной строки (первая после запуска приложения или перезагрузки моста — из пачки после рывка Wi-Fi).
+    private(set) var lastTrusted = false
+    static let agree: TimeInterval = 0.5
     /// Больше — не верим (сбой часов или отметка не от этой строки).
     static let maxDelay: TimeInterval = 120
 
     /// Пришла отметка моста — относится к следующей строке датчика.
     mutating func stamp(ms: UInt64, at now: Date) {
-        // Мост перезапустился — его часы начались заново. Небольшой откат (строки двух телефонов, повтор) — не перезапуск.
-        if let last = lastMs, ms + 5000 < last { samples.removeAll() }
+        // Мост перезапустился — его часы начались заново. Строки идут одним потоком по порядку, так что откат больше
+        // полсекунды — перезапуск (раньше допуск был 5 с, и две перезагрузки моста подряд оставляли старую опору:
+        // задержка считалась 24 с при настоящих 0,1 с — свойства задержки, 08.12.2026).
+        if let last = lastMs, ms + 500 < last { samples.removeAll(); defaults?.removeObject(forKey: Keys.at) }
         lastMs = ms
         pending = (ms, now)
     }
@@ -520,6 +544,7 @@ struct BridgeLineDelay {
 
     mutating func lineArrived(at now: Date) -> TimeInterval {
         lastStamped = false
+        lastTrusted = false
         guard let p = pending else { return 0 }
         pending = nil
         guard now.timeIntervalSince(p.at) < Self.pendingLife else { return 0 }   // отметка не от этой строки
@@ -530,6 +555,8 @@ struct BridgeLineDelay {
         samples.append((now, offset))
         if samples.count > 300 { samples.removeFirst(samples.count - 300) }
         let base = samples.map { $0.offset }.min() ?? offset
+        lastTrusted = samples.filter { $0.offset - base < Self.agree }.count >= 2
+        if let d = defaults { d.set(base, forKey: Keys.base); d.set(Double(p.ms), forKey: Keys.ms); d.set(now, forKey: Keys.at); d.set(lastTrusted, forKey: Keys.ok) }
         let delay = offset - base
         return delay > Self.maxDelay ? 0 : max(0, delay)
     }

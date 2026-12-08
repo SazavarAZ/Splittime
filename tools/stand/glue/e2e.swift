@@ -23,11 +23,11 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     defer { ud.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: file) }
     var store = ResultsStore(fileURL: file, defaults: ud)
     var session = RaceSession(defaults: ud); session.clearCourse(); session.variant = c.variant
-    var link = FakeLink(); Glue(ble: link, results: store, session: session).wire()
+    var link = FakeLink(); link.lineDelay = BridgeLineDelay(defaults: ud); Glue(ble: link, results: store, session: session).wire()
     // Перезапуск приложения: всё заново из сохранённого (протокол, «на трассе», номер журнала моста).
     func restartApp() { let seq = link.syncedSeq; let pult = link.pult; let out = link.out
         store = ResultsStore(fileURL: file, defaults: ud); session = RaceSession(defaults: ud)
-        link = FakeLink(); link.syncedSeq = seq; link.pult = pult; link.out = out; Glue(ble: link, results: store, session: session).wire(); link.send("@log \(seq)") }
+        link = FakeLink(); link.lineDelay = BridgeLineDelay(defaults: ud); link.syncedSeq = seq; link.pult = pult; link.out = out; Glue(ble: link, results: store, session: session).wire(); link.send("@log \(seq)") }
     SensorStartClock.shared.reset()
     var needAuth = true
     var invBad = 0
@@ -68,7 +68,7 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     for _ in 0..<40 { for c in link.out { cmd("P " + c) }; link.out.removeAll(); cmd("T 100"); pump() }
     var listQ: [Int] = []
     // Старт с телефона (пульта нет): судья раз в интервал нажимает «Старт» — #n, через 0,4 с #T, как SkiRaceView.start().
-    var phoneNext = 1, phoneAt: UInt32 = t + 3000, phoneSync: UInt32 = 0
+    var phoneNext = 1, phoneAt: UInt32 = t + 3000, phoneSync: UInt32 = 0, phoneWaitSince: UInt32 = 0, phoneRepress = 0
     if !c.noPult { link.send("@pult Z \(c.interval)") }
     if c.noPult {} else if BLEManager.versionAtLeast(link.pult.firmware, 2, 2) { link.send("@pult L a " + (1...40).map { String($0 + c.bibBase) }.joined(separator: " ")) } else { listQ = (1...40).map { $0 + c.bibBase } }
     var rr = UInt64(seed) &* 0x9E3779B97F4A7C15
@@ -77,7 +77,15 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
         if c.appRestart > 0, (rr >> 33) % UInt64(c.appRestart * 10) == 0 { restartApp() }
         if c.noPult {
             if phoneSync != 0, t >= phoneSync { link.send(Cmd.sync); phoneSync = 0 }
-            if t >= phoneAt, phoneNext <= 40, phoneSync == 0, !session.hasWaitingStarter, !session.gateArmedForNobody {
+            // Судья видит, что вызванный 45 с так и не ушёл (команда до датчика не дошла — мост перезагружался):
+            // снимает его и нажимает «СТАРТ» ему же ещё раз.
+            if session.hasWaitingStarter, phoneSync == 0 {
+                if phoneWaitSince == 0 { phoneWaitSince = t }
+                else if t - phoneWaitSince > 45_000, let w = session.onCourse.first(where: { $0.crossedAt == nil })?.bib {
+                    session.remove(w); link.send(Cmd.athlete(w)); session.started(w); phoneSync = t + 400; phoneWaitSince = 0; phoneRepress += 1
+                }
+            } else { phoneWaitSince = 0 }
+            if t >= phoneAt, phoneNext <= max(40, minutes * 5), phoneNext + c.bibBase <= 998, phoneSync == 0, !session.hasWaitingStarter, !session.gateArmedForNobody {
                 let b = phoneNext + c.bibBase; phoneNext += 1
                 link.send(Cmd.athlete(b)); session.started(b); phoneSync = t + 400
                 phoneAt = t + UInt32(c.interval * 1000)
@@ -93,6 +101,9 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
         }
         for c in link.out { cmd("P " + c); if ProcessInfo.processInfo.environment["TRACE"] == "\(seed)" { print("            → ", c) } }; link.out.removeAll()
         cmd("T 100"); pump()
+    }
+    if ProcessInfo.processInfo.environment["STUCK"] != nil {
+        print("  [seed \(seed)] повторных «СТАРТ» \(phoneRepress), вызвано \(phoneNext - 1), на трассе \(session.onCourse.map { "\($0.bib)\($0.crossedAt == nil ? "?" : "")" }), ждёт старта \(session.hasWaitingStarter), взвод ни для кого \(session.gateArmedForNobody)")
     }
     cmd("H"); for _ in 0..<1500 { for c in link.out { cmd("P " + c) }; link.out.removeAll(); cmd("T 100"); pump() }
     if c.reloadLog {
@@ -165,7 +176,17 @@ let scen: [(String, Cfg)] = [("без помех", Cfg()), ("у телефона
     ("телефон: частые старты", cfg { $0.noPult = true; $0.interval = 4 }), ("телефон: последовательный", cfg { $0.noPult = true; $0.variant = .turn }),
     ("телефон: перезапуск приложения", cfg { $0.noPult = true; $0.appRestart = 90 }), ("телефон: мост перезагружается", cfg { $0.noPult = true; $0.reboot = 200 }),
     ("телефон: обгоны 20–150 с", cfg { $0.noPult = true; $0.rtMin = 20; $0.rtMax = 150 }), ("телефон: сдвиг часов", cfg { $0.noPult = true; $0.clockJump = 2 }),
-    ("телефон: поток байтов", cfg { $0.noPult = true; $0.bytes = 0.0003; $0.jitter = 8 })]
+    ("телефон: поток байтов", cfg { $0.noPult = true; $0.bytes = 0.0003; $0.jitter = 8 }),
+    // 08.12 вечер: пульта нет — старты с телефона во всех сочетаниях
+    ("тел2: номера 951–990", cfg { $0.noPult = true; $0.bibBase = 950; $0.stall = 30 }),
+    ("тел2: мост и приложение перезапускаются", cfg { $0.noPult = true; $0.reboot = 180; $0.appRestart = 70 }),
+    ("тел2: последовательный, рывки без @ts", cfg { $0.noPult = true; $0.variant = .turn; $0.jitter = 10; $0.noStamps = true }),
+    ("тел2: последовательный, сходы, Wi-Fi", cfg { $0.noPult = true; $0.variant = .turn; $0.dnf = 6; $0.stall = 50 }),
+    ("тел2: обгоны, рывки, поток байтов", cfg { $0.noPult = true; $0.rtMin = 15; $0.rtMax = 140; $0.jitter = 9; $0.bytes = 0.0003 }),
+    ("тел2: старты каждые 3 с, Wi-Fi", cfg { $0.noPult = true; $0.interval = 3; $0.stall = 40 }),
+    ("тел2: полгода вперёд и перезапуск", cfg { $0.noPult = true; $0.shift = 15_552_000; $0.appRestart = 60 }),
+    ("тел2: долгие обрывы Wi-Fi", cfg { $0.noPult = true; $0.stall = 85; $0.restartOnAuth = true }),
+    ("тел2: всё сразу без пульта", cfg { $0.noPult = true; $0.stall = 50; $0.reboot = 250; $0.dnf = 5; $0.jitter = 8; $0.appRestart = 120; $0.dupStart = true; $0.reloadLog = true })]
 let only = args.count > 3 ? args[3] : ""
 func report(_ name: String, _ tot: Stat) -> Bool {
     let bad = tot.silentWrong + tot.missing + tot.dups + tot.noStartLine + tot.inv
@@ -211,6 +232,38 @@ if only.hasPrefix("рой") {
     for k in from..<(from + cnt) { let (name, c) = swarm(k, phone: phone); var tot = Stat()
         for i in 0..<N { add(&tot, scenario(seed: 50000 + k * 211 + i * 13 + (phone ? 7 : 0), c, minutes: mins)) }
         _ = report(name, tot) }
+} else if only == "метаморф2" {
+    // Метаморф-2: (а) мост без отметок «@ts» вместо моста с ними — меняться могут только записи с пометкой
+    // «Проверить»: каждая запись без пометки должна быть и в протоколе с отметками; (б) сдвиг даты на полгода —
+    // протокол тот же; (в) номера +500 — протокол тот же со сдвигом номеров.
+    var runs = 0
+    let bases: [(String, Cfg)] = [("телефон", cfg { $0.noPult = true; $0.jitter = 8 }), ("телефон + Wi-Fi", cfg { $0.noPult = true; $0.jitter = 8; $0.stall = 40 }),
+                                  ("последовательный", cfg { $0.noPult = true; $0.variant = .turn; $0.jitter = 8 })]
+    for (bn, bc) in bases {
+        var pc = bc; pc.noStamps = true; var ok = 0, bad = 0, div = 0
+        for i in 0..<N { let seed = 80000 + i * 37
+            _ = scenario(seed: seed, bc, minutes: mins); let p0 = Set(lastProto), t0 = lastTruth
+            _ = scenario(seed: seed, pc, minutes: mins)
+            if lastTruth != t0 { div += 1; continue }
+            let clean = Set(lastProto).subtracting(lastFlags)
+            let extra = clean.subtracting(p0)
+            if extra.isEmpty { ok += 1 } else { bad += 1; if examples.count < 12 { examples.append("метаморф2 \(bn) без @ts, seed \(seed): без пометки и не как с @ts: \(extra.sorted().prefix(4))") } } }
+        runs += 1
+        print(String(format: "%@ метаморф2 %-36@ совпало %d  расхождение без пометки %d  мир разошёлся %d", bad == 0 ? "ok" : "!!", "\(bn): без @ts" as NSString, ok, bad, div))
+    }
+    for (name, f, map) in [("телефон: полгода вперёд", { (c: inout Cfg) in c.shift = 15_552_000 }, { (s: String) in s }),
+                           ("телефон: номера +500", { (c: inout Cfg) in c.bibBase = 500 }, { (s: String) -> String in
+                               let p = s.split(separator: " "); guard let b = Int(p[0]) else { return s }; return "\(b > 0 ? b - 500 : b) \(p[1])" })] {
+        let bc = cfg { $0.noPult = true; $0.stall = 30 }
+        var pc = bc; f(&pc); var ok = 0, bad = 0
+        for i in 0..<N { let seed = 81000 + i * 41
+            _ = scenario(seed: seed, bc, minutes: mins); let p0 = lastProto
+            _ = scenario(seed: seed, pc, minutes: mins)
+            if lastProto.map(map).sorted() == p0 { ok += 1 } else { bad += 1; if examples.count < 12 { examples.append("метаморф2 \(name), seed \(seed): протокол другой") } } }
+        runs += 1
+        print(String(format: "%@ метаморф2 %-36@ совпало %d  протокол другой %d", bad == 0 ? "ok" : "!!", name as NSString, ok, bad))
+    }
+    print("метаморф2 пар: \(runs)")
 } else if only == "метаморф" {
     // Метаморфная проверка: помеха только на стороне телефона (мир тот же) не должна менять протокол — те же номера
     // с тем же временем. Если мир всё же разошёлся (истина другая) — сравнение не делается, это не нарушение.
