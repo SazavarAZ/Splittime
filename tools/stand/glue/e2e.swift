@@ -1,5 +1,4 @@
 import Foundation
-@_silgen_name("vclock_set") func vclockSet(_ t: Double)
 // Сквозная тренировка: настоящие обработчики приложения ⇄ настоящие прошивки моста и пульта (процесс srv).
 var base = 1_800_000_000.0
 struct Stat { var riders = 0, inv = 0, noBib = 0, finished = 0, ok = 0, silentWrong = 0, flaggedWrong = 0, flaggedOk = 0, missing = 0, dups = 0, noStartLine = 0 }
@@ -17,8 +16,11 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     var buf = Data()
     func readLine() -> String { while true { if let i = buf.firstIndex(of: 10) { let l = String(decoding: buf[buf.startIndex..<i], as: UTF8.self); buf.removeSubrange(buf.startIndex...i); return l }; let d = r.availableData; if d.isEmpty { return "E 0" }; buf.append(d) } }
     func cmd(_ s: String) { w.write((s + "\n").data(using: .utf8)!) }
-    let ud = UserDefaults(suiteName: "e-\(UUID().uuidString)")!
+    let suite = "e-\(UUID().uuidString)"
+    let ud = UserDefaults(suiteName: suite)!
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("e-\(UUID().uuidString).json")
+    // На macOS каждое хранилище настроек — файл в ~/Library/Preferences: убрать за собой, иначе тысячи файлов.
+    defer { ud.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: file) }
     var store = ResultsStore(fileURL: file, defaults: ud)
     var session = RaceSession(defaults: ud); session.clearCourse(); session.variant = c.variant
     var link = FakeLink(); Glue(ble: link, results: store, session: session).wire()

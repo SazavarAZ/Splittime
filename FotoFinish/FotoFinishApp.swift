@@ -80,7 +80,10 @@ struct FotoFinishApp: App {
             f.dateFormat = "d MMMM"
             let day = store?.currentDay ?? Date()
             let comp = CompetitionStore.shared.active
-            let items = comp.map { c in store?.items.filter { $0.competition == c.id } ?? [] } ?? (store?.currentItems ?? [])
+            // Копии наблюдателя (без номеров) другим тренерам не отдаём — как и родителям (аудит 08.12.2026).
+            let copy = ResultsStore.observerCopyMode
+            let items = (comp.map { c in store?.items.filter { $0.competition == c.id } ?? [] } ?? (store?.currentItems ?? []))
+                .filter { $0.mode != copy }
             // Параллельный старт: «на трассе» — номера дорожек, у которых ещё нет результата
             // (финиш по сети видит их и может поставить DNF).
             var course = race?.onCourse ?? []
@@ -119,6 +122,13 @@ struct FotoFinishApp: App {
             let pool = LiveActivityController.pool(items: store.items, boardItems: store.boardItems,
                                                    competition: CompetitionStore.shared.active)
             Announcer.shared.result(r, place: LiveActivityController.place(of: r, in: pool)?.place)
+        }
+
+        // Последовательный старт: снятые раньше в приложении (не первыми) стали первыми у датчика — снять их и у
+        // него («#u»); его ответы «DNF» на это — не сходы (аудит 08.12.2026).
+        let dropSensorGhosts: () -> Void = { [weak race, weak manager] in
+            guard let race, let manager, race.variant == .turn, manager.canSendToSensor, !manager.demoMode else { return }
+            for _ in 0..<race.sensorGhostsToDrop() { race.expectSensorDNF(); manager.send(Cmd.dnf) }
         }
 
         // Новый финиш в реальном времени (датчик или пульт): ролик, отсечки, сигнал, голос.
@@ -305,9 +315,10 @@ struct FotoFinishApp: App {
                 return   // ответ на ручной финиш: спортсмен уже записан со временем
             }
             if session.variant == .turn, line.trimmingCharacters(in: .whitespaces).uppercased() == "DNF",
-               let bib = session.nextFinisher {
+               let bib = session.sensorHead ?? session.nextFinisher {
                 session.finished(bib)
                 results.addManual("DNF", athlete: bib, mode: session.variant.title, demo: ble.demoMode)
+                dropSensorGhosts()
                 return
             }
             // Лыжи и последовательный старт: результат — тому, чей старт был «время забега» назад,
@@ -331,8 +342,17 @@ struct FotoFinishApp: App {
             }
             let fromQueue = match?.bib
             // Параллельный старт: номер — с дорожки (по номеру финишного датчика в строке).
-            let lane = session.variant == .parallel ? lanes?.laneFor(line: line) : nil
-            let laneBib = lane.flatMap { lanes?.bib(lane: $0) }
+            // Финиш стартовал до «Старт готов» этого заезда — строка опоздала, он из прошлого заезда: дорожке
+            // нового заезда его не отдаём, номер — с дорожки прошлого (аудит 08.12.2026).
+            let lateHeat: ParallelHeat.Lane? = {
+                guard session.variant == .parallel, let lanes, let runTime,
+                      lanes.belongsToPrevious(start: arrived.addingTimeInterval(-runTime)) else { return nil }
+                return lanes.previousLane(for: line)
+            }()
+            let fromPreviousHeat = session.variant == .parallel && runTime.map { lanes?.belongsToPrevious(start: arrived.addingTimeInterval(-$0)) ?? false } == true
+            let lane = session.variant == .parallel && !fromPreviousHeat ? lanes?.laneFor(line: line) : nil
+            let laneHadResult = lane.map { lanes?.hasResult(lane: $0) ?? false } ?? false
+            let laneBib = fromPreviousHeat ? (lateHeat?.resultID == nil ? lateHeat?.bib : nil) : lane.flatMap { lanes?.bib(lane: $0) }
             // Тренировкой управляет другой телефон (этот — наблюдатель на мосту): номера знает только он.
             // Финиш здесь — копия без номера (к ней цепляется ролик финиша), без голоса и без сдвига номера.
             // Исключение — последовательный старт: номер приходит в строке старта от датчика и здесь верен.
@@ -353,8 +373,12 @@ struct FotoFinishApp: App {
             guard let saved else { return }
             // Номер под сомнением — пометка «Проверить номер» с причиной.
             var note: String?
-            if parallel {
+            if parallel, fromPreviousHeat {
+                note = laneBib == nil ? "финиш прошлого заезда пришёл после «Старт готов», у дорожки уже было время — номер не поставлен"
+                                      : "финиш прошлого заезда пришёл после «Старт готов»"
+            } else if parallel {
                 if laneBib == nil { note = "дорожка не определилась — номер не поставлен" }
+                else if laneHadResult { note = "у дорожки уже есть финиш в этом заезде" }
                 else if (lanes?.lanes.count ?? 0) > 1, lanes?.laneIsFromSensor(line: line) != true {
                     // Номера датчика нет или он чужой (Fin9 при двух дорожках) — дорожка выбрана первой свободной.
                     note = ParallelHeat.sensorNumber(in: line).map { "датчик № \($0) не соответствует дорожкам — выбрана первая свободная" }
@@ -371,6 +395,11 @@ struct FotoFinishApp: App {
             if session.takeStrayFinish(saved.athlete) { note = note.map { $0 + "; " + RaceSession.strayNote } ?? RaceSession.strayNote }
             if let note { results.flagBib(note, for: saved.id) }
             liveFinish(saved)
+            if fromPreviousHeat, let late = lateHeat {
+                if late.resultID == nil { lanes?.recordPrevious(saved, lane: late.id) }
+                results.setLane(late.id, name: lanes?.name(late.id), for: saved.id)
+                return
+            }
             if let lane {
                 lanes?.record(saved, lane: lane)
                 results.setLane(lane, name: lanes?.name(lane), for: saved.id)
@@ -383,7 +412,7 @@ struct FotoFinishApp: App {
                 // Шорт-трек: финиш — это круг. Спортсмен остаётся на трассе, следующий круг — от этого момента
                 // (раньше его снимали, и второй круг уходил на «текущий номер» телефона).
                 if session.variant == .shortTrack { session.lapFinished(fromQueue, at: saved.date) }
-                else { session.finished(fromQueue, at: saved.date) }
+                else { session.finished(fromQueue, at: saved.date); dropSensorGhosts() }
             } else if !parallel, session.variant != .ski, defaults.bool(forKey: SettingKey.autoIncrement) {
                 defaults.set(min(999, current + 1), forKey: SettingKey.athlete)
             }

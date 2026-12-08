@@ -31,7 +31,7 @@ for f,name,a,b in M:
         for sc in ['без помех','у телефона пропадает Wi-Fi','пульт теряет радио','события пульта дважды','перезапуск приложения','последовательный старт','длинные заезды',
                    'рывки Wi-Fi телефона','мост без отметок','строка старта дважды','повторная загрузка','частые старты + радио','мост перезагружается',
                    'долгие пропадания','последовательный + сходы','телефон:']:
-            out+=subprocess.run(f'timeout 900 ./run 4 6 "{sc}"', shell=True, capture_output=True, text=True).stdout
+            out+=subprocess.run(f'python3 ../tmo.py 900 ./run 4 6 "{sc}"', shell=True, capture_output=True, text=True).stdout
             if any(l.startswith('!!') for l in out.splitlines()): break
         bad=[l for l in out.splitlines() if l.startswith('!!')]
         if bad: killed+=1; print('убит   ', name, '←', bad[0][3:60])

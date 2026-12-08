@@ -9,6 +9,7 @@ final class FakeLink {
     var onPultEvent: ((PultEvent) -> Void)?
     var isBridgeObserver = false
     var demoMode = false
+    var canSendToSensor = true
     var lastSensorCommand: (text: String, date: Date)?
     var lineArrivedAt = Date()
     var lineStamped = false

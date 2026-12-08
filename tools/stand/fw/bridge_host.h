@@ -1,4 +1,9 @@
 #pragma once
+#ifdef __clang__
+// Прошивки пишутся под ESP32, где unsigned long — 32 бита; на 64-битном компьютере clang (macOS) считает
+// «{.., millis() ..}» сужением и ошибкой. Для прошивок это не ошибка.
+#pragma clang diagnostic ignored "-Wc++11-narrowing"
+#endif
 #include "host.h"
 #define CONFIG_BT_ENABLED 1
 #define CONFIG_BLUEDROID_ENABLED 1

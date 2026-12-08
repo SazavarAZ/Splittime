@@ -24,7 +24,7 @@ only=sys.argv[1:]; killed=0; tot=0
 subprocess.run('./build.sh e2e.swift', shell=True, capture_output=True)
 b0=''
 for args in ['3 6 "рой П" 0 20', '3 6 "рой Т" 0 10', '6 6 "мост без отметок"']:
-    b0+=subprocess.run(f'timeout 900 ./run {args}', shell=True, capture_output=True, text=True).stdout
+    b0+=subprocess.run(f'python3 ../tmo.py 900 ./run {args}', shell=True, capture_output=True, text=True).stdout
 base=flags(b0); print('без мутаций: пометок', base, '; красных', sum(l.startswith('!!') for l in b0.splitlines()))
 for f,name,a,b in M:
     if only and not any(o in name for o in only): continue
@@ -36,7 +36,7 @@ for f,name,a,b in M:
         if 'СБОРКА НЕ УДАЛАСЬ' in r.stdout: print('не собрался:', name, r.stdout[:300]); continue
         out=''
         for args in ['3 6 "рой П" 0 20', '3 6 "рой Т" 0 10', '6 6 "мост без отметок"']:
-            out+=subprocess.run(f'timeout 900 ./run {args}', shell=True, capture_output=True, text=True).stdout
+            out+=subprocess.run(f'python3 ../tmo.py 900 ./run {args}', shell=True, capture_output=True, text=True).stdout
         bad=[l for l in out.splitlines() if l.startswith('!!')]
         fl=flags(out)
         if bad: killed+=1; print('убит   ', name, '←', bad[0][3:60])

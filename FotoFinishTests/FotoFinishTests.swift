@@ -1031,10 +1031,11 @@ final class NewTrainingTests: XCTestCase {
         store.consider("00:30.000", athlete: 1, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(10))
         store.endTraining(now: t0.addingTimeInterval(20))
         XCTAssertFalse(store.isTrainingActive)
-        // Результат после окончания сохраняется и виден на табло, но в тренировку не входит.
+        // Результат после окончания сохраняется, но ни в тренировку, ни на табло не входит (аудит 08.12.2026).
         store.consider("00:31.000", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(30))
         XCTAssertEqual(store.currentItems.map(\.athlete), [1])
-        XCTAssertEqual(store.items(for: "m").map(\.athlete), [2, 1])
+        XCTAssertEqual(store.items(for: "m").map(\.athlete), [1])
+        XCTAssertEqual(store.boardItems.map(\.athlete), [1])
         XCTAssertEqual(store.items.count, 2)
         XCTAssertEqual(store.afterEndCount, 1)
         // Окончание сохраняется между запусками.
@@ -2888,6 +2889,61 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(clock.crossing(line: "Start 8: 26/11/26  00-00-05", receivedAt: r8), r8)
     }
 
+    // MARK: Аудит Cursor 08.12 (вечер)
+
+    /// Последовательный старт: DNF не первого не снимает у датчика первого — «#u» уйдёт, когда он станет первым.
+    func testTurnDNFOfNotFirstWaitsForSensorHead() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "tq-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = .turn
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        for (i, b) in [1, 2, 3].enumerated() { s.started(b, at: t0.addingTimeInterval(Double(i) * 10), crossed: true) }
+        XCTAssertEqual(s.sensorHead, 1)
+        XCTAssertFalse(s.dropFromSensorQueue(2))   // не первый — у датчика пока остаётся
+        s.remove(2)
+        XCTAssertEqual(s.sensorGhostsToDrop(), 0)  // впереди № 1
+        XCTAssertEqual(s.sensorHead, 1)
+        s.finished(1)
+        XCTAssertEqual(s.sensorHead, 2)            // у датчика первым стал снятый № 2
+        XCTAssertEqual(s.sensorGhostsToDrop(), 1)  // — за него «#u»
+        XCTAssertEqual(s.sensorHead, 3)
+        XCTAssertTrue(s.dropFromSensorQueue(3))    // первый — «#u» сразу
+        // Ответы датчика «DNF» на несколько «#u» подряд — не сходы.
+        s.expectSensorDNF(); s.expectSensorDNF()
+        XCTAssertTrue(s.consumeSensorDNF()); XCTAssertTrue(s.consumeSensorDNF()); XCTAssertFalse(s.consumeSensorDNF())
+    }
+
+    /// Отмена DNF возвращает спортсмена — за него «#u» уже не уйдёт.
+    func testTurnDNFUndoForgetsGhost() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "tu-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = .turn
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        s.started(1, at: t0, crossed: true); s.started(2, at: t0.addingTimeInterval(10), crossed: true)
+        let two = s.onCourse[1]
+        XCTAssertFalse(s.dropFromSensorQueue(2)); s.remove(2)
+        s.restore(two, at: 1)
+        s.finished(1)
+        XCTAssertEqual(s.sensorGhostsToDrop(), 0)
+        XCTAssertEqual(s.nextFinisher, 2)
+    }
+
+    /// Параллель: финиш, стартовавший до «Старт готов» нового заезда, — из прошлого заезда, с его номером.
+    func testParallelLateFinishBelongsToPreviousHeat() {
+        let h = ParallelHeat(defaults: UserDefaults(suiteName: "pl-\(UUID().uuidString)")!)
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        h.markStart(at: t0)
+        XCTAssertFalse(h.belongsToPrevious(start: t0.addingTimeInterval(-30)))   // прошлого заезда ещё не было
+        let first = RaceResult(date: t0.addingTimeInterval(30), athlete: h.bib(lane: 1), mode: "m", text: "30.000")
+        h.record(first, lane: 1)
+        h.nextHeat()                                     // номера сдвинулись, результаты очищены
+        h.markStart(at: t0.addingTimeInterval(60))
+        XCTAssertTrue(h.belongsToPrevious(start: t0))                              // стартовал в прошлом заезде
+        XCTAssertFalse(h.belongsToPrevious(start: t0.addingTimeInterval(60.3)))    // стартовал в этом
+        let late = h.previousLane(for: "00:31.200")      // без номера датчика — первая дорожка прошлого заезда без времени
+        XCTAssertEqual(late?.id, 2)
+        XCTAssertEqual(late?.bib, 2)                     // номер прошлого заезда, а не сдвинутый
+        XCTAssertFalse(h.hasResult(lane: 1))
+    }
+
     // MARK: 100 прогонов, рой помех (08.12)
 
     /// Строка без отметки моста, пришедшая пачкой: точное совпадение со стартом соседа — номер под сомнением.
@@ -2922,6 +2978,27 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertTrue(s.doubtNote(for: 502, runTime: 92.53, at: now).contains("503"))
         // Обычный случай: свой старт точный — сомнения нет.
         XCTAssertFalse(s.finisherMatch(runTime: 92.53 + 1.7, at: now).ambiguous)
+    }
+
+    /// После шорт-трека номер датчика ждёт подтверждения: без ответа «?z» повтор нужен (на пустую трассу).
+    func testSensorIdRestoreWaitsForSensorReply() {
+        let d = UserDefaults.standard
+        let keys = [SettingKey.sensorNum, SettingKey.sensorTotal, ModeSetup.savedNumKey, ModeSetup.savedTotalKey, ModeSetup.restorePendingKey, SettingKey.mode]
+        let saved = keys.map { d.object(forKey: $0) }
+        defer { for (k, v) in zip(keys, saved) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } } }
+        d.set(1, forKey: SettingKey.sensorNum); d.set(2, forKey: SettingKey.sensorTotal)
+        _ = ModeSetup.apply(.shortTrack)
+        XCTAssertFalse(ModeSetup.restorePending)
+        let back = ModeSetup.apply(.ski)
+        XCTAssertEqual(back.first, Cmd.sensorId(1, of: 2))
+        XCTAssertTrue(ModeSetup.restorePending)
+        XCTAssertFalse(ModeSetup.needsRestore(for: .ski))                          // настройки уже «из 2»
+        XCTAssertTrue(ModeSetup.needsRestore(for: .ski, includePending: true))    // но датчик не подтвердил
+        ModeSetup.sensorReported(SensorConfig.parse("z: !=0115_i=2-2_ver=3.3_b=1")!)   // ответил финишный — не тот
+        XCTAssertTrue(ModeSetup.restorePending)
+        ModeSetup.sensorReported(SensorConfig.parse("z: !=0115_i=1-2_ver=3.3_b=1")!)
+        XCTAssertFalse(ModeSetup.restorePending)
+        XCTAssertFalse(ModeSetup.needsRestore(for: .ski, includePending: true))
     }
 
     func testClockCorrectionClamped() {

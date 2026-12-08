@@ -54,6 +54,8 @@ struct SkiRaceView: View {
     /// Роль этого телефона на тренировке: от неё зависит, что показано на рабочем экране.
     @AppStorage("s.role") private var roleRaw = SessionRole.start.rawValue
     private var role: SessionRole { SessionRole(rawValue: roleRaw) ?? .start }
+    /// Номер датчика после шорт-трека отправлен и ещё не подтверждён (см. ModeSetup.restorePending).
+    @AppStorage(ModeSetup.restorePendingKey) private var sensorIdPending = false
     @State private var confirmDeleteInSetup = false
     @State private var setupKind = 0   // 0 — тренировка, 1 — соревнование
     @State private var confirmEndTraining = false
@@ -271,15 +273,19 @@ struct SkiRaceView: View {
                                 isPresented: Binding(get: { dnfCandidate != nil }, set: { if !$0 { dnfCandidate = nil } }),
                                 titleVisibility: .visible) {
                 Button("Записать DNF", role: .destructive) {
-                    if sensorQueue, dnfCandidate?.crossedAt != nil {
-                        // Датчик сам снимет первого на трассе и ответит «DNF» — запись в протокол сделает его ответ.
+                    if sensorQueue, let s = dnfCandidate, s.crossedAt != nil, session.sensorHead == s.bib {
+                        // Он первый в очереди датчика: датчик снимет его и ответит «DNF» — запись в протокол сделает его ответ.
                         ble.send(Cmd.dnf)
                     } else if let s = dnfCandidate {
+                        // Последовательный старт, сходит не первый: «#u» сняло бы у датчика первого. Записываем сами,
+                        // а у датчика он снимется, когда станет первым (аудит 08.12.2026).
+                        if sensorQueue { _ = session.dropFromSensorQueue(s.bib) }
                         let place = session.onCourse.firstIndex(where: { $0.bib == s.bib }) ?? 0
                         if ble.demoMode { ble.demoTakeRun(at: place) }
                         session.remove(s.bib)
                         results.addManual("DNF", athlete: s.bib, mode: variant.title, demo: ble.demoMode)
                         if !ble.demoMode { offerUndoResult("DNF № \(String(format: "%03d", s.bib))", starter: s, place: place) }
+                        dropSensorGhosts()
                     }
                     dnfCandidate = nil
                 }
@@ -961,6 +967,7 @@ struct SkiRaceView: View {
                 if let at = ble.pultStartRefusedAt, Date().timeIntervalSince(at) < 120 { pultRefusalCard }
                 if let w = ble.bridgeWarning, Date().timeIntervalSince(w.at) < 600 { bridgeWarningCard(w.text) }
                 if let e = results.saveError { saveErrorCard(e) }
+                if variant != .shortTrack, sensorIdPending || ble.sensorConfig?.total == 1 { sensorIdCard }
 
                 // Красная проверка, из-за которой время потеряется, — «СТАРТ» закрыт до «Стартовать всё равно».
                 if readinessBlocked { readinessBlockCard }
@@ -1009,6 +1016,35 @@ struct SkiRaceView: View {
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.wait.opacity(0.12)))
+    }
+
+    /// После шорт-трека датчик не подтвердил свой номер в системе (или ответил «№ 1 из 1»): старт с пульта
+    /// пошёл бы одним датчиком, а пульт номер датчика не шлёт (аудит 08.12.2026).
+    private var sensorIdCard: some View {
+        let canSend = ble.canSendToSensor && !ble.pultHoldsSensor && !ble.sensorSwitching && session.onCourse.isEmpty && role != .watch
+        let r = ModeSetup.restoreID
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Номер датчика не подтверждён", systemImage: "sensor").font(.headline).foregroundStyle(Theme.worst)
+            Text(ble.sensorConfig?.total == 1
+                 ? "Датчик остался «старт и финиш» (№ 1 из 1) после шорт-трека. Для «\(variant.title)» нужен № \(r.num) из \(r.total)."
+                 : "После шорт-трека датчику отправлен № \(r.num) из \(r.total), но он ещё не ответил. Если команда не дошла, старт с пульта пойдёт одним датчиком.")
+                .font(.subheadline)
+            if canSend {
+                Button("Вернуть номер датчика") {
+                    ble.sendSequence(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total, includePending: true))
+                    ble.assumeSensorMode(variant.timerMode.rawValue)   // и через 3 с перечитать настройки датчика
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                Text(ble.pultHoldsSensor ? "Сейчас не отправить: пульт ведёт старты. Вернуть можно, когда очередь пульта пуста и на трассе никого."
+                     : "Вернуть можно, когда датчик на связи и на трассе никого нет.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if sensorIdPending { Button("Номер в порядке — скрыть") { sensorIdPending = false }.font(.footnote) }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.card))
     }
 
     /// Протокол не записывается в память телефона — пока это так, выключать телефон нельзя.
@@ -1193,8 +1229,10 @@ struct SkiRaceView: View {
         let want = variant.timerMode.rawValue
         let sensorMode = ble.sensorConfig?.mode
         let sensorTotal = ble.sensorConfig?.total
-        if modeRaw != want || ModeSetup.needsRestore(for: variant, sensorTotal: sensorTotal) || (sensorMode != nil && sensorMode != want) {
-            setup = ModeSetup.apply(variant, sensorTotal: sensorTotal)
+        // Номер датчика после шорт-трека не подтверждён — повторить, только если трасса пуста (смена режима сбрасывает датчик).
+        let pending = ModeSetup.needsRestore(for: variant, sensorTotal: sensorTotal, includePending: true) && session.onCourse.isEmpty
+        if modeRaw != want || ModeSetup.needsRestore(for: variant, sensorTotal: sensorTotal) || pending || (sensorMode != nil && sensorMode != want) {
+            setup = ModeSetup.apply(variant, sensorTotal: sensorTotal, includePending: session.onCourse.isEmpty)
             ble.assumeSensorMode(want)
         }
         athlete = number
@@ -1384,6 +1422,13 @@ struct SkiRaceView: View {
         }
     }
 
+    /// Последовательный старт: снятые раньше в приложении стали первыми у датчика — снять их и у него («#u»),
+    /// его ответы «DNF» на это — не сходы.
+    private func dropSensorGhosts() {
+        guard variant.timerMode == .turn, ble.canSendToSensor, !ble.demoMode else { return }
+        for _ in 0..<session.sensorGhostsToDrop() { session.expectSensorDNF(); ble.send(Cmd.dnf) }
+    }
+
     /// Ручной финиш: время от старта до нажатия — по часам телефона (в протоколе помечается как ручное).
     private func manualFinish(_ s: Starter) {
         let time = Date().timeIntervalSince(s.crossedAt ?? s.startedAt)
@@ -1393,13 +1438,15 @@ struct SkiRaceView: View {
         if ble.canSendToSensor {
             if variant.timerMode == .turn {
                 // Датчик ведёт очередь сам: снимаем у него этого спортсмена, иначе следующий финиш достанется ему.
-                if s.crossedAt != nil { session.expectSensorDNF(); ble.send(Cmd.dnf) }
+                // «#u» снимает у датчика первого — не первого снимем, когда он станет первым (аудит 08.12.2026).
+                if session.dropFromSensorQueue(s.bib) { session.expectSensorDNF(); ble.send(Cmd.dnf) }
             } else if session.onCourse.count <= 1, !ble.pultHoldsSensor {
                 // Секундомер датчика больше не нужен — готов к следующему старту. Пока пульт ведёт старты — без сброса.
                 ble.send(Cmd.reset)
             }
         }
         session.remove(s.bib)
+        dropSensorGhosts()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 

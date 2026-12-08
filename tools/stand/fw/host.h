@@ -1,5 +1,10 @@
 // Заглушки Arduino/ESP32 для сборки прошивок на Linux (стенд проверки).
 #pragma once
+#ifdef __clang__
+// Прошивки пишутся под ESP32, где unsigned long — 32 бита; на 64-битном компьютере clang (macOS) считает
+// «{.., millis() ..}» сужением и ошибкой. Для прошивок это не ошибка.
+#pragma clang diagnostic ignored "-Wc++11-narrowing"
+#endif
 #include <string>
 #include <cstring>
 #include <cstdint>
@@ -77,6 +82,9 @@ public:
 };
 inline String operator+(const String& a, const String& b) { return String(a.s + b.s); }
 inline String operator+(const String& a, const char* b) { return String(a.s + b); }
+// Массив char (поле структуры): clang (macOS) иначе считает «+» неоднозначным.
+template <size_t N> inline String operator+(const String& a, const char (&b)[N]) { std::string r = a.s; r.append(b); return String(r); }
+template <size_t N> inline String operator+(const String& a, char (&b)[N]) { std::string r = a.s; r.append(b); return String(r); }
 inline String operator+(const char* a, const String& b) { return String(std::string(a) + b.s); }
 inline String operator+(const String& a, char b) { return String(a.s + b); }
 inline String operator+(const String& a, int b) { return a + String(b); }

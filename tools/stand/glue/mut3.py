@@ -30,7 +30,7 @@ for f,name,a,b in M:
         out=''
         # Раунд 3: рой случайных смесей помех (пульт и телефон) и мост без отметок — до первого «!!».
         for args in ['3 6 "рой П" 0 40', '3 6 "рой Т" 0 20', '8 6 "мост без отметок"', '8 6 "строка старта дважды"', '8 6 "повторная загрузка"']:
-            out+=subprocess.run(f'timeout 900 ./run {args}', shell=True, capture_output=True, text=True).stdout
+            out+=subprocess.run(f'python3 ../tmo.py 900 ./run {args}', shell=True, capture_output=True, text=True).stdout
             if any(l.startswith('!!') for l in out.splitlines()): break
         bad=[l for l in out.splitlines() if l.startswith('!!')]
         if bad: killed+=1; print('убит   ', name, '←', bad[0][3:60])

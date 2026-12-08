@@ -329,6 +329,7 @@ final class BLEManager: NSObject, ObservableObject {
         switch reply {
         case .config(let c):
             sensorConfig = c
+            ModeSetup.sensorReported(c)
             // Адрес стартового / финишного датчика — для настройки табло на обоих.
             if isBridge, bridgeState.isConnected, let at = sensorLinkedAt,
                Date().timeIntervalSince(at) >= SensorAddresses.settleSeconds {

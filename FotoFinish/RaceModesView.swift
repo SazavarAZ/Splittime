@@ -212,24 +212,42 @@ enum ModeSetup {
     /// `sensorTotal` — что сообщил сам датчик (?z). Настройки приложения меняются сразу, а команды уходят через
     /// 3 с: если датчик их не принял (канал у пульта, обрыв), он остался «№ 1 из 1», а приложение считало номер
     /// возвращённым и больше его не слало — лыжи после шорт-трека ломались (аудит 08.12.2026).
-    static func needsRestore(for variant: RaceVariant, sensorTotal: Int? = nil) -> Bool {
+    /// `includePending` — и тогда, когда номер отправлен, но датчик его ещё не подтвердил (`restorePending`).
+    /// Смена режима сбрасывает датчик, поэтому такой повтор — только когда на трассе никого нет.
+    static func needsRestore(for variant: RaceVariant, sensorTotal: Int? = nil, includePending: Bool = false) -> Bool {
         variant != .shortTrack
-            && ((UserDefaults.standard.object(forKey: SettingKey.sensorTotal) as? Int ?? 2) == 1 || sensorTotal == 1)
+            && ((UserDefaults.standard.object(forKey: SettingKey.sensorTotal) as? Int ?? 2) == 1 || sensorTotal == 1
+                || (includePending && restorePending))
+    }
+
+    /// Номер датчика после шорт-трека отправлен, но датчик ещё не подтвердил его ответом «?z». Настройки приложения
+    /// уже «№ 1 из 2», и раньше повтор считался ненужным: команда терялась (канал у пульта, обрыв) — и утро лыж
+    /// с пульта шло одним датчиком; пульт номер датчика не шлёт (аудит 08.12.2026). Пока флаг стоит, команда
+    /// повторяется при старте с телефона на пустую трассу, а «Тренировка» показывает предупреждение.
+    static let restorePendingKey = "s.sensorIdRestorePending"
+    static var restorePending: Bool { UserDefaults.standard.bool(forKey: restorePendingKey) }
+
+    /// Датчик ответил своими настройками: номер вернулся — ожидание снимается.
+    static func sensorReported(_ c: SensorConfig) {
+        guard restorePending, let t = c.total, t >= 2, c.number == restoreID.num else { return }
+        UserDefaults.standard.removeObject(forKey: restorePendingKey)
     }
 
     /// Что уйдёт на датчик при настройке режима (без изменения настроек) — для подписи.
-    static func preview(_ variant: RaceVariant, sensorTotal: Int? = nil) -> [String] {
+    static func preview(_ variant: RaceVariant, sensorTotal: Int? = nil, includePending: Bool = false) -> [String] {
         var list = commands(for: variant)
-        if needsRestore(for: variant, sensorTotal: sensorTotal) { list.insert(Cmd.sensorId(restoreID.num, of: restoreID.total), at: 0) }
+        if needsRestore(for: variant, sensorTotal: sensorTotal, includePending: includePending) {
+            list.insert(Cmd.sensorId(restoreID.num, of: restoreID.total), at: 0)
+        }
         return list
     }
 
     /// Настроить режим: запоминает режим и номер датчика в настройках и возвращает команды для датчика.
     /// На шорт-трек: запоминает прежний номер (например, № 1 из 2) и ставит № 1 из 1.
     /// С шорт-трека на другой режим: возвращает прежний номер (по умолчанию № 1 из 2).
-    static func apply(_ variant: RaceVariant, sensorTotal: Int? = nil) -> [String] {
+    static func apply(_ variant: RaceVariant, sensorTotal: Int? = nil, includePending: Bool = false) -> [String] {
         let d = UserDefaults.standard
-        let list = preview(variant, sensorTotal: sensorTotal)
+        let list = preview(variant, sensorTotal: sensorTotal, includePending: includePending)
         let num = d.object(forKey: SettingKey.sensorNum) as? Int ?? 1
         let total = d.object(forKey: SettingKey.sensorTotal) as? Int ?? 2
         if variant == .shortTrack {
@@ -239,10 +257,15 @@ enum ModeSetup {
             }
             d.set(1, forKey: SettingKey.sensorNum)
             d.set(1, forKey: SettingKey.sensorTotal)
-        } else if total == 1 {
-            let r = restoreID
-            d.set(r.num, forKey: SettingKey.sensorNum)
-            d.set(r.total, forKey: SettingKey.sensorTotal)
+            d.removeObject(forKey: restorePendingKey)
+        } else {
+            if total == 1 {
+                let r = restoreID
+                d.set(r.num, forKey: SettingKey.sensorNum)
+                d.set(r.total, forKey: SettingKey.sensorTotal)
+            }
+            // Номер датчику ушёл — ждём его подтверждения.
+            if list.first?.hasPrefix("#i") == true { d.set(true, forKey: restorePendingKey) }
         }
         d.set(variant.timerMode.rawValue, forKey: SettingKey.mode)
         return list
@@ -418,7 +441,7 @@ struct ModeControls: View {
             BigButton(title: "Старт готов",
                       subtitle: ble.pultHoldsSensor ? "стартом управляет пульт" : "Sync · #T",
                       systemImage: "flag.checkered", color: Theme.best) {
-                if variant == .parallel { heat.newHeat() }   // новый заезд: дорожки ждут финиш
+                if variant == .parallel { heat.newHeat(); heat.markStart() }   // новый заезд: дорожки ждут финиш
                 ble.send(Cmd.sync)
             }
             // Пульт ведёт старты — «старт готов» с телефона сбил бы его взвод; датчик меняет режим (07.12.2026).

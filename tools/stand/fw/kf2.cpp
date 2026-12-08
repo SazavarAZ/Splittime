@@ -52,10 +52,17 @@ int main(int argc, char** argv) {
         step(getenv("NOGRACE") ? 0 : 3000);   // NOGRACE — питание пропало в любой момент
         std::vector<int> q0; for (int i = 0; i < qn; i++) q0.push_back(queueArr[i].bib);
         std::set<int> c0; for (int i = 0; i < cn; i++) if (course[i].bib) c0.insert(course[i].bib);
-        pultReboot(); step(500); reboots++; rebooted = true;
+        std::string nvsQ; for (auto& [ns, m] : g_nvs) if (m.count("queue")) nvsQ = m["queue"];
+        pultReboot();
+        std::string nvsQ2; for (auto& [ns, m] : g_nvs) if (m.count("queue")) nvsQ2 = m["queue"];
+        if (getenv("H") && (int)std::count(nvsQ.begin(), nvsQ.end(), ';') != (int)q0.size()) printf("   в памяти до: %zu записей, после setup: %zu\n", (size_t)std::count(nvsQ.begin(), nvsQ.end(), ';'), (size_t)std::count(nvsQ2.begin(), nvsQ2.end(), ';'));
+        // Сразу после включения — до того, как мост дошлёт отложенные команды приложения («L r …» заменит очередь законно).
         std::vector<int> q1; for (int i = 0; i < qn; i++) q1.push_back(queueArr[i].bib);
         std::set<int> c1; for (int i = 0; i < cn; i++) if (course[i].bib) c1.insert(course[i].bib);
-        if (q0 != q1 && kinds["очередь после перезагрузки"]++ < 3) { printf("НАРУШЕНИЕ: очередь до перезагрузки %zu, после %zu (t=%u)\n", q0.size(), q1.size(), g_ms); bad++; }
+        step(500); reboots++; rebooted = true;
+        if (q0 != q1 && kinds["очередь после перезагрузки"]++ < 3) { printf("НАРУШЕНИЕ: очередь до перезагрузки %zu, после %zu (t=%u)\n", q0.size(), q1.size(), g_ms); bad++;
+          if (getenv("H")) { for (size_t i = hist.size() > 8 ? hist.size() - 8 : 0; i < hist.size(); i++) printf("   %s\n", hist[i].c_str());
+            std::set<int> a(q0.begin(), q0.end()), b(q1.begin(), q1.end()); for (int x : a) if (!b.count(x)) printf("   пропал № %d\n", x); for (int x : b) if (!a.count(x)) printf("   появился № %d\n", x); } }
         if (c0 != c1 && kinds["трасса после перезагрузки"]++ < 3) { printf("НАРУШЕНИЕ: трасса до перезагрузки %zu, после %zu (t=%u)\n", c0.size(), c1.size(), g_ms); bad++; }
       }
       else { what = "долгая пауза"; step(2000 + R(9000)); }

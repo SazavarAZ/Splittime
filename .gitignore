@@ -10,3 +10,14 @@ build/
 tools/*.log
 # Android — ведётся отдельно
 Android/
+# стенд: собранное (tools/stand/check.sh пересобирает)
+tools/stand/fw/pult.cpp
+tools/stand/fw/bridge.cpp
+tools/stand/fw/bin/
+tools/stand/fw/srv
+tools/stand/glue/gen/
+tools/stand/glue/run
+tools/stand/glue/glue_gen.swift
+tools/stand/glue/bles_gen.swift
+tools/stand/glue/main.swift
+tools/stand/check-log.txt

@@ -56,4 +56,9 @@ final class ParallelHeat {
     func record(_ r: RaceResult, lane: Int) {}
     func laneIsFromSensor(line: String) -> Bool { false }
     var lanes: [Int] = []
+    struct Lane { var id: Int; var bib: Int; var resultID: UUID? }
+    func belongsToPrevious(start: Date) -> Bool { false }
+    func previousLane(for line: String) -> Lane? { nil }
+    func recordPrevious(_ r: RaceResult, lane: Int) {}
+    func hasResult(lane: Int) -> Bool { false }
 }

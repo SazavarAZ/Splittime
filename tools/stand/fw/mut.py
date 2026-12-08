@@ -41,7 +41,7 @@ for name,a,b in M:
     open(SRC,'w').write(orig.replace(a,b,1))
     try:
         subprocess.run('./mk.sh >/dev/null && g++ -std=c++17 -O1 -w -o mpt pt.cpp && g++ -std=c++17 -O1 -w -o mpt2 pt2.cpp && g++ -std=c++17 -O1 -w -o mtw2 tw2.cpp && g++ -std=c++17 -O1 -w -fpermissive -o mtw6 tw6.cpp', shell=True, check=True)
-        out=subprocess.run('timeout 600 ./mpt 41 15; timeout 600 ./mpt2 41 12; timeout 300 ./mtw2 5 12; timeout 600 ./mtw6 5 3 nvs', shell=True, capture_output=True, text=True).stdout
+        out=subprocess.run('python3 ../tmo.py 600 ./mpt 41 15; python3 ../tmo.py 600 ./mpt2 41 12; python3 ../tmo.py 300 ./mtw2 5 12; python3 ../tmo.py 600 ./mtw6 5 3 nvs', shell=True, capture_output=True, text=True).stdout
         caught=[l for l in out.splitlines() if 'нарушений' in l and not l.rstrip().endswith('нарушений 0')]
         if caught: killed+=1; print('убит   ', name, '←', caught[0].split('прогонов')[0].strip())
         else: print('ВЫЖИЛ ', name)

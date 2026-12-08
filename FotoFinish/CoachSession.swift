@@ -243,7 +243,9 @@ final class CoachSessionHost: ObservableObject {
     }
 
     private func tick() async {
-        guard sharing, cloudReady, !busy, let p = payload?() else { return }
+        // В облако — только с ведущего телефона, как страница для родителей: наблюдатель и «Я смотрю» держат
+        // копию без номеров (аудит 08.12.2026).
+        guard sharing, cloudReady, !busy, CloudLive.shared.canPublish(), let p = payload?() else { return }
         let content = p.content
         guard content != lastCloud else { return }
         busy = true

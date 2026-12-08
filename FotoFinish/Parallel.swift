@@ -149,9 +149,48 @@ final class ParallelHeat: ObservableObject {
     /// Новый заезд с теми же номерами: результаты дорожек очищаются (в протоколе они остаются).
     func newHeat() {
         guard lanes.contains(where: { $0.resultID != nil }) else { return }
+        previous = lanes
         clearResults()
         heat += 1
     }
+
+    // MARK: Опоздавший финиш прошлого заезда
+
+    /// Когда нажали «Старт готов» этого заезда (между запусками не хранится).
+    private(set) var heatStartedAt: Date?
+    /// Дорожки прошлого заезда — номера и результаты до «Старт готов» / «Следующий заезд».
+    private(set) var previous: [Lane] = []
+    /// Запас на доставку «Старт готов» до датчика и неточность часов.
+    static let heatSlack: TimeInterval = 1.0
+
+    /// «Старт готов» нажат: финиши, стартовавшие раньше, — из прошлого заезда.
+    func markStart(at now: Date = Date()) { heatStartedAt = now }
+
+    /// Финиш, стартовавший в `start`, — из прошлого заезда (строка опоздала и пришла после «Старт готов»).
+    /// Раньше такой финиш занимал дорожку нового заезда: тем же людям второе время, а после «Следующий заезд» —
+    /// чужим номерам (аудит 08.12.2026).
+    func belongsToPrevious(start: Date) -> Bool {
+        guard let s = heatStartedAt, !previous.isEmpty else { return false }
+        return start < s.addingTimeInterval(-Self.heatSlack)
+    }
+
+    /// Дорожка прошлого заезда для такой строки: по номеру датчика, иначе первая без результата.
+    func previousLane(for line: String) -> Lane? {
+        if let n = Self.sensorNumber(in: line) {
+            let id = allOnFinish ? n : n - 1
+            if let l = previous.first(where: { $0.id == id }) { return l }
+        }
+        return previous.first { $0.resultID == nil }
+    }
+
+    /// Опоздавший финиш записан дорожке прошлого заезда.
+    func recordPrevious(_ result: RaceResult, lane: Int) {
+        guard let i = previous.firstIndex(where: { $0.id == lane }) else { return }
+        previous[i].resultID = result.id
+    }
+
+    /// У дорожки в этом заезде уже есть результат.
+    func hasResult(lane: Int) -> Bool { lanes.first { $0.id == lane }?.resultID != nil }
 
     func clearResults() {
         for i in lanes.indices { lanes[i].resultID = nil; lanes[i].seconds = nil; lanes[i].text = nil }
@@ -159,6 +198,7 @@ final class ParallelHeat: ObservableObject {
 
     /// Следующий заезд: номера сдвигаются на число дорожек (1,2 → 3,4), результаты очищаются.
     func nextHeat() {
+        previous = lanes
         let step = lanes.count
         for i in lanes.indices {
             lanes[i].bib = min(999, lanes[i].bib + step)
@@ -299,7 +339,7 @@ struct ParallelLanesCard: View {
                     .buttonStyle(.bordered)
                 }
                 .font(.subheadline.weight(.semibold))
-                Text("Номер — касанием. Результат пришёл не на ту дорожку — коснитесь времени и выберите дорожку. Цветами — до 4 дорожек. Цвет дорожки меняется касанием по кружку; если цвет занят другой дорожкой, они меняются цветами. «Старт готов» начинает новый заезд с теми же номерами, «Следующий заезд» — со следующими.")
+                Text("Номер — касанием. Результат пришёл не на ту дорожку — коснитесь времени и выберите дорожку. Цветами — до 4 дорожек. Цвет дорожки меняется касанием по кружку; если цвет занят другой дорожкой, они меняются цветами. «Старт готов» начинает новый заезд с теми же номерами, «Следующий заезд» — со следующими. Финиш, стартовавший до «Старт готов» (строка опоздала), уходит прошлому заезду с пометкой.")
                     .font(.caption2)
                     .foregroundStyle(Theme.secondary)
             }

@@ -24,7 +24,7 @@ for f,name,a,b in M:
         if 'СБОРКА НЕ УДАЛАСЬ' in r.stdout: print('не собрался:', name, r.stdout[:300]); continue
         out=''
         for sc in ['без помех','у телефона пропадает Wi-Fi','пульт теряет радио','события пульта дважды','перезапуск приложения','последовательный старт','длинные заезды']:
-            out+=subprocess.run(f'timeout 600 ./run 4 6 "{sc}"', shell=True, capture_output=True, text=True).stdout
+            out+=subprocess.run(f'python3 ../tmo.py 600 ./run 4 6 "{sc}"', shell=True, capture_output=True, text=True).stdout
         bad=[l for l in out.splitlines() if l.startswith('!!')]
         if bad: killed+=1; print('убит   ', name, '←', bad[0][3:60])
         else: print('ВЫЖИЛ ', name)

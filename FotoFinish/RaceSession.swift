@@ -497,14 +497,49 @@ final class RaceSession: ObservableObject {
         onCourse.insert(s, at: i)
     }
 
-    /// Ручной финиш в последовательном старте: датчику ушла команда снять первого (#u), он ответит «DNF».
-    /// Этот ответ — не сход: его надо пропустить (в течение нескольких секунд).
-    private var skipSensorDNFUntil: Date?
-    func expectSensorDNF() { skipSensorDNFUntil = Date().addingTimeInterval(6) }
-    func consumeSensorDNF() -> Bool {
-        guard let until = skipSensorDNFUntil else { return false }
-        skipSensorDNFUntil = nil
-        return Date() < until
+    /// Датчику ушла команда снять первого (#u) не ради схода (ручной финиш, снятый раньше в приложении), он
+    /// ответит «DNF». Этот ответ — не сход: его надо пропустить (в течение нескольких секунд). Команд может быть
+    /// несколько подряд — по одному ожиданию на каждую.
+    private var skipSensorDNF: [Date] = []
+    func expectSensorDNF(now: Date = Date()) { skipSensorDNF.append(now.addingTimeInterval(6)) }
+    func consumeSensorDNF(now: Date = Date()) -> Bool {
+        skipSensorDNF.removeAll { $0 < now }
+        guard !skipSensorDNF.isEmpty else { return false }
+        skipSensorDNF.removeFirst()
+        return true
+    }
+
+    // MARK: Очередь датчика в последовательном старте
+
+    /// Последовательный старт: датчик сам держит очередь стартовавших и снимает по «#u» только первого.
+    /// Спортсмены, снятые в приложении не первыми (DNF, ручной финиш), у датчика ещё в очереди: «#u» за них
+    /// уходит, когда они станут первыми. Раньше «#u» уходил сразу — датчик снимал первого, и DNF записывался
+    /// первому на трассе, а не выбранному в диалоге (аудит 08.12.2026).
+    private(set) var sensorGhosts: [(bib: Int, crossedAt: Date)] = []
+
+    /// Первый в очереди датчика: самый ранний подтверждённый датчиком старт среди едущих и ещё не снятых у датчика.
+    var sensorHead: Int? {
+        let riders = onCourse.compactMap { s in s.crossedAt.map { (s.bib, $0) } }
+        return (riders + sensorGhosts.map { ($0.bib, $0.crossedAt) }).min { $0.1 < $1.1 }?.0
+    }
+
+    /// `bib` снимают в приложении. true — он первый у датчика: «#u» можно слать сейчас. Иначе он остаётся
+    /// у датчика в очереди до своей очереди (`sensorGhostsToDrop`).
+    func dropFromSensorQueue(_ bib: Int) -> Bool {
+        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return false }
+        if sensorHead == bib { return true }
+        sensorGhosts.removeAll { $0.bib == bib }
+        sensorGhosts.append((bib, crossed))
+        return false
+    }
+
+    /// Сколько «#u» послать сейчас: снятые раньше в приложении стали первыми у датчика.
+    func sensorGhostsToDrop() -> Int {
+        var n = 0
+        while let head = sensorHead, let g = sensorGhosts.firstIndex(where: { $0.bib == head }) {
+            sensorGhosts.remove(at: g); n += 1
+        }
+        return n
     }
 
     /// Спортсмен сошёл (DNF) — убираем его с трассы.
@@ -522,12 +557,14 @@ final class RaceSession: ObservableObject {
 
     /// Отмена ручного финиша или DNF: вернуть спортсмена на прежнее место в списке «На трассе».
     func restore(_ s: Starter, at index: Int) {
+        sensorGhosts.removeAll { $0.bib == s.bib }   // вернули на трассу — у датчика он и так в очереди
         onCourse.removeAll { $0.bib == s.bib }
         onCourse.insert(s, at: min(max(0, index), onCourse.count))
     }
 
     func clearCourse() {
         onCourse.removeAll()
+        sensorGhosts.removeAll()
         recentlyFinished.removeAll()
         recentlyRemoved.removeAll()
         strayStart = nil
