@@ -501,11 +501,12 @@ struct FotoFinishApp: App {
                 switch event { case .started, .finished, .dnf, .courseReset, .course: return; default: break }
             }
             switch event {
-            case .started(let bib, _):
+            case .started(let bib, _, let age):
                 // Сообщение пульта могло прийти с опозданием (пульт хранит события, пока мост не на связи):
                 // старт, уже отмеченный датчиком, не перезаписываем — иначе финиш искал бы старт не там.
                 if session.onCourse.contains(where: { $0.bib == bib && $0.crossedAt != nil }) { return }
-                session.started(bib, crossed: true)
+                // Пульт 2.2 сообщает, сколько секунд назад был старт: момент — не приход сообщения (аудит 08.12.2026).
+                session.started(bib, at: Date().addingTimeInterval(-(age ?? 0)), crossed: true)
             case .dnf(let bib):
                 guard session.onCourse.contains(where: { $0.bib == bib }) else { return }
                 session.remove(bib)

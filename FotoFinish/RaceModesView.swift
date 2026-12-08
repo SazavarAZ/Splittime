@@ -461,6 +461,9 @@ struct ModeControls: View {
                     ble.send(Cmd.reset)
                     session.clearCourse()   // датчик забыл всех на трассе — и приложение тоже
                 }
+                // Пульт ведёт старты: сброс снял бы его взвод и очистил его трассу (аудит 08.12.2026).
+                .disabled(ble.pultHoldsSensor)
+                .opacity(ble.pultHoldsSensor ? 0.45 : 1)
                 RoundAction(title: "Лазер", code: "#l", systemImage: "scope", color: .blue) {
                     ble.send(Cmd.laser)
                 }

@@ -2889,6 +2889,30 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(clock.crossing(line: "Start 8: 26/11/26  00-00-05", receivedAt: r8), r8)
     }
 
+    // MARK: Аудит Cursor 08.12 (вечер, пункты 6–10)
+
+    /// Пульт 2.2 сообщает, сколько секунд назад был старт: «S 12 a35» — 3,5 с.
+    func testPultStartAgeParsed() {
+        if case .started(let b, let early, let age) = PultEvent.parse("S 12 a35") {
+            XCTAssertEqual(b, 12); XCTAssertFalse(early); XCTAssertEqual(age ?? -1, 3.5, accuracy: 0.001)
+        } else { XCTFail("не разобрано") }
+        if case .started(_, let early, let age) = PultEvent.parse("S 7 early a7") {
+            XCTAssertTrue(early); XCTAssertEqual(age ?? -1, 0.7, accuracy: 0.001)
+        } else { XCTFail("не разобрано") }
+        if case .started(_, _, let age) = PultEvent.parse("S 7") { XCTAssertNil(age) } else { XCTFail("не разобрано") }
+        if case .started(_, _, let age) = PultEvent.parse("S 7 a999999") { XCTAssertNil(age) } else { XCTFail("не разобрано") }   // больше часа — не верим
+    }
+
+    /// Список «на трассе» пульта («K») — это его трасса: пульт занят, пока там кто-то есть.
+    func testPultCourseListUpdatesCourse() {
+        var p = PultState()
+        _ = p.apply(.resync)
+        _ = p.apply(.course([PultQueueItem(bib: 7, seconds: 12), PultQueueItem(bib: 12, seconds: 5)]))
+        XCTAssertEqual(p.onCourse, [7, 12])
+        _ = p.apply(.course([]))
+        XCTAssertEqual(p.onCourse, [])
+    }
+
     // MARK: Аудит Cursor 08.12 (вечер)
 
     /// Последовательный старт: DNF не первого не снимает у датчика первого — «#u» уйдёт, когда он станет первым.

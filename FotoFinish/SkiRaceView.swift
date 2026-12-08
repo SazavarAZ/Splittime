@@ -1105,7 +1105,7 @@ struct SkiRaceView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     // Сброс отменяет забег на датчике — предлагаем его, только если больше никто не едет.
-                    if session.onCourse.count <= 1 {
+                    if session.onCourse.count <= 1, !ble.pultHoldsSensor {
                         Button("Сброс датчика") {
                             session.remove(w.bib)
                             entry = String(w.bib)
@@ -1470,6 +1470,9 @@ struct SkiRaceView: View {
                         ble.send(Cmd.reset)
                         session.clearCourse()
                     }
+                    // Пульт ведёт старты: сброс снял бы его взвод и очистил его трассу (аудит 08.12.2026).
+                    .disabled(ble.pultHoldsSensor)
+                    .opacity(ble.pultHoldsSensor ? 0.45 : 1)
                     RoundAction(title: "Старт готов", code: "#T", systemImage: "checkmark", color: Theme.best) {
                         ble.send(Cmd.sync)
                     }
@@ -1483,7 +1486,8 @@ struct SkiRaceView: View {
                 }
                 .disabled(!ble.canSendToSensor)
                 .opacity(ble.canSendToSensor ? 1 : 0.45)
-                Text("«Сброс» отменяет результаты на датчике и очищает список «На трассе».")
+                Text(ble.pultHoldsSensor ? "Пульт ведёт старты: «Сброс», «Старт готов» и «Лазер» закрыты. Сбросить можно на пульте — «C», держать 2 с."
+                     : "«Сброс» отменяет результаты на датчике и очищает список «На трассе».")
                     .font(.caption2).foregroundStyle(Theme.secondary)
             }
         }

@@ -138,7 +138,7 @@ QueueHandle_t rxQueue;
 
 // Сообщения уходят строго по порядку: следующее — после подтверждения предыдущего
 // (иначе запоздавший «S» придёт в приложение после «F» того же спортсмена).
-struct Pending { bool used; uint16_t seq; uint32_t order; uint8_t len; uint8_t data[240]; uint8_t tries; uint32_t last; };
+struct Pending { bool used; uint16_t seq; uint32_t order; uint8_t len; uint8_t data[240]; uint8_t tries; uint32_t last; uint32_t born; };
 static const int PMAX = 96;            // неподтверждённых сообщений; события ждут моста сколько угодно (было 32)
 Pending pending[PMAX];
 uint32_t txOrder = 0;
@@ -358,6 +358,7 @@ bool sendReliable(const String& payload) {
     memcpy(pending[i].data, msg.c_str(), msg.length());
     pending[i].tries = 0;
     pending[i].last = 0;
+    pending[i].born = millis();
     resendLoop();   // если очередь была пуста — уходит сразу
     return true;
   }
@@ -400,6 +401,16 @@ void resendLoop() {
   if (m.tries == MAX_TRIES && keep) { flash("НЕТ МОСТА - СОБЫТИЯ ХРАНЮ", 2500, true); beep(300); }
   if (m.tries < 250) m.tries++;
   m.last = now;
+  // Старт («E» + «S …»): дописать, сколько десятых секунды назад он был. Пульт хранит события, пока моста нет,
+  // и приложение брало момент прихода за момент старта — финиш не находил старт в окне 2,5 с (аудит 08.12.2026).
+  // Мост отдаёт приложению первую дошедшую копию — в ней и верный возраст.
+  if (m.len > 7 && m.len < 228 && m.data[5] == 'E' && m.data[6] == 'S' && m.data[7] == ' ') {
+    uint8_t buf[240];
+    memcpy(buf, m.data, m.len);
+    int n = m.len + snprintf((char*)buf + m.len, sizeof(buf) - m.len, " a%lu", (unsigned long)((now - m.born) / 100UL));
+    esp_now_send(bridgeMac, buf, n);
+    return;
+  }
   esp_now_send(bridgeMac, m.data, m.len);
 }
 

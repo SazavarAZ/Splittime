@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
   V.cur = "пульт: старт и финиш не выбрасываются при полной очереди радио";
   for (int r = 0; r < N; r++) { V.run(); boot(); step(2500); B.up = false; step(5000);
     for (int i = 0; i < 70; i++) { B.up = true; B.line(startLine(100 + i)); B.up = false; step(30); typeBib(200 + i % 50); key('A'); }
-    B.up = true; step(60000); std::set<std::string> u; for (auto& e : B.events) if (e[0] == 'S') u.insert(e); int s = (int)u.size();
+    B.up = true; step(60000); std::set<std::string> u; for (auto& e : B.events) if (e[0] == 'S') { std::string k = e; size_t a = k.find(" a"); if (a != std::string::npos) k.erase(a); u.insert(k); } int s = (int)u.size();   // «a<десятые>» — возраст старта, не номер
     if (s != 70) V.bad("дошло стартов " + std::to_string(s) + " из 70"); }
 
   V.cur = "пульт: настройка в окне «СТАРТ!» без защиты приложения — отсчёт заново";

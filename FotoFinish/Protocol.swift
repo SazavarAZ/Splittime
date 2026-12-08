@@ -644,7 +644,8 @@ enum PultEvent: Equatable {
     case queued(bib: Int, seconds: Int)          // Q <номер> <сек>
     case removed(bib: Int)                       // X <номер>
     case countdownDone(bib: Int)                 // G <номер> — прозвучал «СТАРТ», ждём калитку
-    case started(bib: Int, early: Bool)          // S <номер> [early]
+    /// `age` — сколько секунд назад был старт (пульт 2.2: «a<десятые>»; пульт хранит события, пока моста нет).
+    case started(bib: Int, early: Bool, age: Double? = nil)          // S <номер> [early] [a<десятые>]
     case finished(bib: Int, result: String)      // F <номер> <результат>
     case dnf(bib: Int)                           // N <номер>
     case resync                                  // R — пульт нашёл мост и просит данные
@@ -667,7 +668,10 @@ enum PultEvent: Equatable {
         case "Q": if let b = int(1) { return .queued(bib: b, seconds: int(2) ?? 0) }
         case "X": if let b = int(1) { return .removed(bib: b) }
         case "G": if let b = int(1) { return .countdownDone(bib: b) }
-        case "S": if let b = int(1) { return .started(bib: b, early: p.contains("early")) }
+        case "S": if let b = int(1) {
+            let age = p.dropFirst(2).first { $0.hasPrefix("a") }.flatMap { Double($0.dropFirst()) }.map { $0 / 10 }
+            return .started(bib: b, early: p.contains("early"), age: age.flatMap { (0...3600).contains($0) ? $0 : nil })
+        }
         case "F": if let b = int(1) { return .finished(bib: b, result: p.count > 2 ? p[2...].joined(separator: " ") : "") }
         case "N": if let b = int(1) { return .dnf(bib: b) }
         case "R": return .resync
@@ -740,7 +744,7 @@ struct PultState: Equatable {
             return "№\(b) убран из очереди"
         case .countdownDone(let b):
             waitingGate = b; waitingGateAt = Date(); return "№\(b): сигнал СТАРТ, ждём калитку"
-        case .started(let b, let early):
+        case .started(let b, let early, _):
             queue.removeAll { $0.bib == b }
             if waitingGate == b { waitingGate = nil; waitingGateAt = nil }
             onCourse.removeAll { $0 == b }   // повторный старт того же номера (Classic) — без дубля, как у пульта
@@ -760,6 +764,11 @@ struct PultState: Equatable {
         case .command(let c): return "пульт → датчик: \(c)"
         case .version(let v): known = true; firmware = v; return "прошивка пульта \(v)"
         case .course(let list):
+            // Полный список «на трассе» пульта: он и делает пульт «занятым» (`pultBusy`). Раньше список только
+            // показывался, и после переподключения пульта (особенно в шорт-треке и параллели, где телефон не заводит
+            // этих спортсменов к себе) через 5 с пульт считался свободным — автоматический «#c» снимал его взвод
+            // и очищал его трассу (аудит 08.12.2026).
+            onCourse = list.map(\.bib)
             return list.isEmpty ? "пульт: на трассе никого" : "пульт: на трассе " + list.map { String(format: "%03d", $0.bib) }.joined(separator: ", ")
         case .other(let t): return t
         }

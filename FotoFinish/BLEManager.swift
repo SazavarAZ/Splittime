@@ -202,7 +202,7 @@ final class BLEManager: NSObject, ObservableObject {
 
     /// Остановить тест сбросом и убедиться, что строки теста больше не идут; иначе повторить (до трёх раз).
     private func stopRadioTest() {
-        guard canSendToSensor, !raceInProgress() else { radioStopping = false; return }
+        guard canSendToSensor, !raceInProgress(), !pultBusy else { radioStopping = false; return }
         radioStopping = true
         radioStopTries += 1
         let sentAt = Date()
@@ -1288,6 +1288,15 @@ final class BLEManager: NSObject, ObservableObject {
             return
         }
 
+        // Сброс датчика, пока пульт ведёт старты: снял бы его взвод и очистил его трассу («@pult C» ниже). Ни кнопки,
+        // ни автоматика (часы, сверка, тест радио) его в это время не шлют — последняя защита для всех путей.
+        // Сбросить можно на самом пульте: «C», держать 2 с (аудит 08.12.2026).
+        if !toBridge, text.lowercased() == Cmd.reset, pultHoldsSensor {
+            addLog(.error, "Пульт ведёт старты — сброс датчика не отправлен. Сбросить можно на пульте: «C», держать 2 с")
+            hapticError()
+            return
+        }
+
         // Служебные команды мосту всегда с переводом строки: по Wi-Fi мост делит поток на строки.
         let ending = toBridge && lineEnding == .none ? "\r\n" : lineEnding.suffix
         guard let data = (text + ending).data(using: .utf8) else { return }
@@ -1425,6 +1434,13 @@ final class BLEManager: NSObject, ObservableObject {
             return
         }
         clockDateRefused = false
+        // Пока ждали тест радио, пульт мог начать старты или кто-то уехал: сброс снял бы взвод (аудит 08.12.2026).
+        guard !raceInProgress(), !pultBusy else {
+            clockState = .notSet
+            clockSettling = false
+            addLog(.error, "Время на датчик не ставлю: начались старты — поставьте, когда трасса и очередь пульта пусты")
+            return
+        }
         send(Cmd.reset)
         clockStep(run, after: Self.clockPauseAfterReset) { ble in
             ble.send(Cmd.date(Date()))
@@ -1486,7 +1502,8 @@ final class BLEManager: NSObject, ObservableObject {
     private func finishClockSync(_ run: Int) {
         guard clockRun == run else { return }
         if clockSync == .running { clockSync = .sent }
-        if status.isReady, canSendToSensor, !raceInProgress() { send(Cmd.reset) }
+        // Пульт за эти секунды мог дать старт — тогда сброса нет: он снял бы взвод и очистил трассу пульта.
+        if status.isReady, canSendToSensor, !raceInProgress(), !pultBusy { send(Cmd.reset) }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.clockPauseAfterReset) { [weak self] in
             guard let self, self.clockRun == run else { return }
             self.clockSettling = false
