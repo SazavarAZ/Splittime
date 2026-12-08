@@ -93,6 +93,7 @@ uint16_t defaultSec = DEFAULT_SEC;
 
 bool armed = false;            // датчику отправлено «Старт готов» для текущего стартующего
 uint32_t armAt = 0;            // когда отправить «Старт готов» (#T) — через 0,8 с после номера (#n)
+uint16_t armedFor = 0;         // кому послан номер (#n) последнего взвода
 // Автостарт: номер в очереди + прошёл интервал от предыдущего старта → 5 с отсчёт зуммером → «СТАРТ»,
 // затем спортсмен открывает калитку (датчик в режиме «калитка с фиксацией») → строка «Start».
 enum CdState { CD_IDLE, CD_COUNT, CD_GATE };
@@ -330,7 +331,14 @@ int freePendingSlot() {
     }
   }
   int victim = cmd >= 0 ? cmd : minor;
-  if (victim >= 0) pending[victim].used = false;
+  if (victim >= 0) {
+    // Выброшены номер или «Старт готов» — взвод для текущего стартующего не состоялся: autoStartLoop увидит
+    // чужой «armedFor» и начнёт отсчёт заново, с новым #n. Раньше «Старт готов» вытеснял из полной очереди только что
+    // поставленный номер, и датчик взводился с прежним номером (клавиатура вслепую, прогон 08.12.2026).
+    if (pending[victim].data[5] == 'C' && pending[victim].len >= 8 && pending[victim].data[6] == '#' &&
+        (pending[victim].data[7] == 'n' || pending[victim].data[7] == 'T')) armedFor = 0;
+    pending[victim].used = false;
+  }
   return victim;
 }
 
@@ -358,9 +366,10 @@ bool sendReliable(const String& payload) {
   return false;   // мост долго не отвечает
 }
 
-void sendSensor(const String& cmd) {
-  if (!bridgeOnline) { flash("НЕТ СВЯЗИ С МОСТОМ", 2000, true); beep(400); return; }
-  sendReliable("C" + cmd);
+// false — команда не ушла (моста нет): вызывающий не должен считать датчик взведённым.
+bool sendSensor(const String& cmd) {
+  if (!bridgeOnline) { flash("НЕТ СВЯЗИ С МОСТОМ", 2000, true); beep(400); return false; }
+  return sendReliable("C" + cmd);
 }
 
 void sendEvent(const String& ev) { sendReliable("E" + ev); }
@@ -381,6 +390,9 @@ void resendLoop() {
   if (m.tries > 0 && now - m.last < gap) return;
   if (m.tries >= MAX_TRIES && !keep) {
     m.used = false;
+    // Не дошли номер или «Старт готов» — датчик не взведён для того, кого ждёт отсчёт: следующий отсчёт
+    // пошлёт их снова. Раньше «armed» оставался, и датчик записывал старт с прежним номером (клавиатура вслепую, 08.12.2026).
+    if (m.len >= 8 && m.data[5] == 'C' && m.data[6] == '#' && (m.data[7] == 'n' || m.data[7] == 'T')) { armed = false; armAt = 0; armedFor = 0; }
     flash("НЕ ДОСТАВЛЕНО В ПРИЛОЖЕНИЕ", 2500, true);
     beep(400);
     return;
@@ -614,7 +626,8 @@ void beginCountdown() {
   if (!armed && armAt == 0 && qn > 0) {
     char n[8];
     snprintf(n, sizeof(n), "#n%03u", (unsigned)queueArr[0].bib);
-    sendSensor(n);
+    if (!sendSensor(n)) return;   // номер не ушёл (моста нет) — отсчёт не начинаем, «Старт готов» не шлём
+    armedFor = queueArr[0].bib;
     armAt = millis() + 800;
   }
   cdState = CD_COUNT;
@@ -642,7 +655,11 @@ void pauseAuto() {
 
 // Автостарт и отсчёт: каждые 5 мс из loop()
 void autoStartLoop() {
-  if (armAt && (int32_t)(millis() - armAt) >= 0) { armAt = 0; sendSensor("#T"); armed = true; }
+  // Первый в очереди сменился любым путём (список из приложения, «X», «O», клавиатура), а взвод был для прежнего —
+  // следующему свой #n и «Старт готов». Раньше замена списка приложением оставляла взвод, и датчик записывал
+  // старт с чужим номером (клавиатура вслепую, прогон 08.12.2026).
+  if ((armed || armAt) && (qn == 0 || queueArr[0].bib != armedFor)) firstChanged();
+  if (armAt && (int32_t)(millis() - armAt) >= 0) { armAt = 0; armed = sendSensor("#T"); }
   uint32_t now = millis();
   if (qn == 0) { if (cdState == CD_COUNT) cdState = CD_IDLE; return; }
   // Датчик отвалился от моста (или мост переключён на другой датчик) — отсчёт не начинаем, начатый
@@ -994,13 +1011,23 @@ void onMenuKey(char k) {
       if (sensorSettling()) { flash("ДАТЧИК ЗАНЯТ - 3 С", 1500); menuMode = false; break; }
       // Сначала номер первого в очереди: иначе датчик записал бы «Start» с прежним номером, а следующий отсчёт
       // счёл бы датчик уже взведённым и номер не послал (стенд прошивки 08.12.2026). #T — через 0,8 с, как в отсчёте.
-      if (qn > 0 && !armed) {
-        char n[8];
-        snprintf(n, sizeof(n), "#n%03u", (unsigned)queueArr[0].bib);
-        sendSensor(n);
-        armAt = millis() + 800;
-      } else { sendSensor("#T"); armed = true; }
-      flash("СТАРТ ГОТОВ", 1500); menuMode = false; break;
+      // Команда не ушла (моста нет) — «#T» следом не шлём и «СТАРТ ГОТОВ» не пишем: на экране осталось бы
+      // «СТАРТ ГОТОВ» поверх «НЕТ СВЯЗИ С МОСТОМ», а через 0,8 с, когда мост вернётся, датчик взвёлся бы
+      // с прежним номером (клавиатура вслепую, прогон 08.12.2026).
+      {
+        bool sent;
+        if (qn > 0 && !armed) {
+          char n[8];
+          snprintf(n, sizeof(n), "#n%03u", (unsigned)queueArr[0].bib);
+          sent = sendSensor(n);
+          if (sent) { armedFor = queueArr[0].bib; armAt = millis() + 800; }
+        } else if (qn > 0) sent = sendSensor("#T");
+        // Очередь пуста — взвод ни для кого: «armed» не ставим. Иначе номер, набранный следом, ушёл бы на отсчёт
+        // без «#n» (пульт считал бы датчик уже взведённым для него), и датчик записал бы старт с прежним номером.
+        else sent = sendSensor("#T");
+        if (sent) flash("СТАРТ ГОТОВ", 1500);
+      }
+      menuMode = false; break;
     case '4': brightness = (brightness + 1) % 4; oled.setContrast(40 + brightness * 70); prefs.putUChar("bright", brightness); break;
     case '5':
       if (clearConfirmUntil && (int32_t)(clearConfirmUntil - millis()) > 0) {

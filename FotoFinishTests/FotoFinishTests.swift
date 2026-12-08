@@ -2862,6 +2862,32 @@ final class ScoreboardTests: XCTestCase {
     }
 
     /// Поправка хода часов — не больше ±2 %, мусор — ноль.
+    // Одна неверная оценка (запись журнала по отстающим часам моста) не должна навсегда делать все старты
+    // «опоздавшими»: запись журнала в оценку не входит, а одинаково «опоздавшие» подряд строки — новый сдвиг.
+    func testSensorClockRecoversFromBadSample() {
+        let clock = SensorStartClock()
+        let base = SensorStartClock.stamp(of: "Start 1: 26/11/26  10-00-00")!
+        // Запись журнала: часы моста на 4 с отстают — в оценку не входит.
+        _ = clock.crossing(line: "Start 1: 26/11/26  10-00-00", receivedAt: base.addingTimeInterval(-13 - 4), learn: false)
+        let r2 = base.addingTimeInterval(20 - 13 + 0.3)
+        XCTAssertEqual(clock.crossing(line: "Start 2: 26/11/26  10-00-20", receivedAt: r2), r2)
+        // Часы датчика сдвинулись на 6 с: первый такой старт ещё считается опоздавшим…
+        let r3 = base.addingTimeInterval(40 - 13 + 0.3 + 6)
+        XCTAssertNotEqual(clock.crossing(line: "Start 3: 26/11/26  10-00-40", receivedAt: r3), r3)
+        // …второй, пришедший отдельно и с тем же сдвигом, — новый сдвиг, а не опоздание.
+        let r4 = base.addingTimeInterval(60 - 13 + 0.5 + 6)
+        XCTAssertEqual(clock.crossing(line: "Start 4: 26/11/26  10-01-00", receivedAt: r4), r4)
+        let r5 = base.addingTimeInterval(80 - 13 + 0.4 + 6)
+        XCTAssertEqual(clock.crossing(line: "Start 5: 26/11/26  10-01-20", receivedAt: r5), r5)
+        // Пачка после обрыва (две строки одновременно) — по-прежнему опоздание.
+        let burst = base.addingTimeInterval(120 - 13 + 6)
+        XCTAssertEqual(clock.crossing(line: "Start 6: 26/11/26  10-01-40", receivedAt: burst).timeIntervalSince(r5), 20, accuracy: 1.2)
+        XCTAssertEqual(clock.crossing(line: "Start 7: 26/11/26  10-01-50", receivedAt: burst.addingTimeInterval(0.01)).timeIntervalSince(r5), 30, accuracy: 1.2)
+        // Часы датчика сброшены (батарея) — разница в часы: сразу новая оценка.
+        let r8 = base.addingTimeInterval(150)
+        XCTAssertEqual(clock.crossing(line: "Start 8: 26/11/26  00-00-05", receivedAt: r8), r8)
+    }
+
     func testClockCorrectionClamped() {
         XCTAssertEqual(ClockCorrection.clamped(2_680_000), 20_000)
         XCTAssertEqual(ClockCorrection.clamped(-1e9), -20_000)

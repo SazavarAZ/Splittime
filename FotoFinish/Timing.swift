@@ -58,11 +58,26 @@ final class SensorStartClock {
         return Calendar.current.date(from: c)
     }
 
+    /// Опоздавшие подряд строки: если они опаздывают одинаково и пришли не одной пачкой, опоздания нет —
+    /// сдвинулись часы датчика (сброс после замены батареи, установка времени) или прежняя оценка была неверной.
+    private var lateRun: [(at: Date, offset: TimeInterval)] = []
+    /// Строки, пришедшие с разницей больше чем столько, — не одна пачка после обрыва.
+    static let runSpread: TimeInterval = 3
+    /// Разброс сдвига у строк одной серии (в строке нет долей секунды).
+    static let runAgree: TimeInterval = 1.2
+    /// Расхождение больше этого — не опоздание строки, а другие часы датчика.
+    static let clockReset: TimeInterval = 300
+
     /// Когда спортсмен на самом деле стартовал, по часам телефона.
-    func crossing(line: String, receivedAt: Date) -> Date {
+    /// `learn: false` — время прихода оценено не телефоном (запись журнала моста по его часам): такая строка
+    /// не входит в оценку сдвига. Раньше одна запись журнала, когда часы моста отставали (команда «@time» дошла
+    /// с задержкой), давала неверный сдвиг на 4 с, и все следующие старты считались «опоздавшими» и получали
+    /// момент на 4 с раньше — финиш доставался следующему номеру без пометки (сквозной стенд 08.12.2026).
+    func crossing(line: String, receivedAt: Date, learn: Bool = true) -> Date {
         guard let stamp = Self.stamp(of: line) else { return receivedAt }
         let offset = receivedAt.timeIntervalSince(stamp)
         samples.removeAll { receivedAt.timeIntervalSince($0.at) > Self.window }
+        lateRun.removeAll { receivedAt.timeIntervalSince($0.at) > Self.window }
         var median: TimeInterval?
         if !samples.isEmpty {
             let sorted = samples.map(\.offset).sorted()
@@ -74,7 +89,29 @@ final class SensorStartClock {
         if let median {
             // Когда такая строка пришла бы при обычной доставке.
             let expected = stamp.addingTimeInterval(median)
-            if receivedAt.timeIntervalSince(expected) > Self.lateAfter { return expected }   // опоздала — не в оценку
+            let late = receivedAt.timeIntervalSince(expected)
+            if !learn { return late > Self.lateAfter ? expected : receivedAt }
+            if abs(late) > Self.clockReset {
+                // Часы датчика другие (сброшены) — прежняя оценка больше не годится.
+                samples.removeAll(); lateRun.removeAll()
+            } else if late > Self.lateAfter {
+                lateRun.append((receivedAt, offset))
+                let offs = lateRun.map(\.offset)
+                let spread = lateRun.last!.at.timeIntervalSince(lateRun.first!.at)
+                guard lateRun.count >= 2, spread >= Self.runSpread, offs.max()! - offs.min()! <= Self.runAgree else {
+                    if lateRun.count >= 2, offs.max()! - offs.min()! > Self.runAgree { lateRun = [lateRun.last!] }
+                    return expected   // опоздала — не в оценку
+                }
+                // Несколько стартов подряд «опаздывают» одинаково — это новый сдвиг часов, а не опоздание.
+                samples = lateRun; lateRun.removeAll()
+                let sorted = samples.map(\.offset).sorted()
+                lastMedian = (receivedAt, sorted[sorted.count / 2])
+                return receivedAt
+            } else {
+                lateRun.removeAll()
+            }
+        } else if !learn {
+            return receivedAt
         }
         samples.append((receivedAt, offset))
         if samples.count > 6 { samples.removeFirst(samples.count - 6) }
@@ -83,7 +120,7 @@ final class SensorStartClock {
         return receivedAt
     }
 
-    func reset() { samples.removeAll(); lastMedian = nil }
+    func reset() { samples.removeAll(); lastMedian = nil; lateRun.removeAll() }
 }
 
 /// Поправка хода часов датчика. Замер 26.11.2026: датчик «Фото-финиш.рф» 3.3 считает

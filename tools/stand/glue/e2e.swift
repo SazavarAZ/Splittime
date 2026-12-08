@@ -4,12 +4,12 @@ import Foundation
 var base = 1_800_000_000.0
 struct Stat { var riders = 0, inv = 0, noBib = 0, finished = 0, ok = 0, silentWrong = 0, flaggedWrong = 0, flaggedOk = 0, missing = 0, dups = 0, noStartLine = 0 }
 var examples: [String] = []
-struct Cfg { var stall = 0, radio = 0, reboot = 0, dnf = 0, rtMin = 25, rtMax = 75, pultReboot = 0, sensorLoss = 0, interval = 8; var variant = RaceVariant.ski; var appRestart = 0; var dup = false; var shift = 0.0; var jitter = 0; var noStamps = false; var dupStart = false; var bytes = 0.0; var clockJump = 0.0; var invariants = true; var resFmt = 0; var fixedRt = 0; var reloadLog = false; var restartOnAuth = false; var bibBase = 0 }
+struct Cfg { var stall = 0, radio = 0, reboot = 0, dnf = 0, rtMin = 25, rtMax = 75, pultReboot = 0, sensorLoss = 0, interval = 8; var variant = RaceVariant.ski; var appRestart = 0; var dup = false; var shift = 0.0; var jitter = 0; var noStamps = false; var dupStart = false; var bytes = 0.0; var clockJump = 0.0; var invariants = true; var resFmt = 0; var fixedRt = 0; var reloadLog = false; var restartOnAuth = false; var bibBase = 0; var noPult = false }
 func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     let stall = c.stall, radio = c.radio, reboot = c.reboot, dnf = c.dnf
     base = 1_800_000_000.0 + c.shift
     let p = Process(); p.executableURL = URL(fileURLWithPath: "../fw/" + (ProcessInfo.processInfo.environment["SRV"] ?? "srv"))
-    p.arguments = ["\(seed)", "\(stall)", "\(radio)", "\(reboot)", "\(dnf)", "\(c.rtMin)", "\(c.rtMax)", "\(c.pultReboot)", "\(c.sensorLoss)", "\(c.jitter)", "\(c.resFmt)", "\(c.fixedRt)"]
+    p.arguments = ["\(seed)", "\(stall)", "\(radio)", "\(reboot)", "\(dnf)", "\(c.rtMin)", "\(c.rtMax)", "\(c.pultReboot)", "\(c.sensorLoss)", "\(c.jitter)", "\(c.resFmt)", "\(c.fixedRt)", "\(c.noPult ? 1 : 0)"]
     let inP = Pipe(), outP = Pipe(); p.standardInput = inP; p.standardOutput = outP
     try! p.run()
     let w = inP.fileHandleForWriting; let r = outP.fileHandleForReading
@@ -55,13 +55,23 @@ func scenario(seed: Int, _ c: Cfg, minutes: Int) -> Stat {
     pump()
     // Как приложение: пульт 2.2 получает список одной командой «L», старый — по одному номеру «Q» раз в 0,5 с.
     for _ in 0..<40 { for c in link.out { cmd("P " + c) }; link.out.removeAll(); cmd("T 100"); pump() }
-    link.send("@pult Z \(c.interval)")
     var listQ: [Int] = []
-    if BLEManager.versionAtLeast(link.pult.firmware, 2, 2) { link.send("@pult L a " + (1...40).map { String($0 + c.bibBase) }.joined(separator: " ")) } else { listQ = (1...40).map { $0 + c.bibBase } }
+    // Старт с телефона (пульта нет): судья раз в интервал нажимает «Старт» — #n, через 0,4 с #T, как SkiRaceView.start().
+    var phoneNext = 1, phoneAt: UInt32 = t + 3000, phoneSync: UInt32 = 0
+    if !c.noPult { link.send("@pult Z \(c.interval)") }
+    if c.noPult {} else if BLEManager.versionAtLeast(link.pult.firmware, 2, 2) { link.send("@pult L a " + (1...40).map { String($0 + c.bibBase) }.joined(separator: " ")) } else { listQ = (1...40).map { $0 + c.bibBase } }
     var rr = UInt64(seed) &* 0x9E3779B97F4A7C15
     for _ in 0..<(minutes * 60 * 10) {
         rr = rr &* 6364136223846793005 &+ 1442695040888963407
         if c.appRestart > 0, (rr >> 33) % UInt64(c.appRestart * 10) == 0 { restartApp() }
+        if c.noPult {
+            if phoneSync != 0, t >= phoneSync { link.send(Cmd.sync); phoneSync = 0 }
+            if t >= phoneAt, phoneNext <= 40, phoneSync == 0, !session.hasWaitingStarter, !session.gateArmedForNobody {
+                let b = phoneNext + c.bibBase; phoneNext += 1
+                link.send(Cmd.athlete(b)); session.started(b); phoneSync = t + 400
+                phoneAt = t + UInt32(c.interval * 1000)
+            }
+        }
         if !listQ.isEmpty, rr % 5 == 0 { link.send("@pult Q \(listQ.removeFirst())") }
         if c.clockJump != 0, (rr >> 40) % 1500 == 0 { base += (rr >> 20) % 2 == 0 ? c.clockJump : -c.clockJump }
         if c.invariants {
@@ -132,7 +142,13 @@ let scen: [(String, Cfg)] = [("без помех", Cfg()), ("у телефона
     ("[до правки] поток байтов: обрыв строки паузой 5 %", cfg { $0.bytes = 0.05 }), ("поток байтов: паузы > 3 с (после правки)", cfg { $0.bytes = 0.0003; $0.jitter = 8 }), ("[до правки] поток байтов + рывки Wi-Fi", cfg { $0.bytes = 0.02; $0.jitter = 8 }), ("рывки Wi-Fi телефона", cfg { $0.jitter = 8 }),
     ("мост без отметок @ts + рывки Wi-Fi", cfg { $0.jitter = 8; $0.noStamps = true }), ("строка старта дважды", cfg { $0.dupStart = true }),
     ("частые старты + радио", cfg { $0.interval = 3; $0.radio = 40 }), ("долгие пропадания Wi-Fi + сходы", cfg { $0.stall = 20; $0.dnf = 5 }),
-    ("пульт перезагружается + радио", cfg { $0.pultReboot = 200; $0.radio = 50 }), ("последовательный + сходы + рывки", cfg { $0.variant = .turn; $0.dnf = 5; $0.jitter = 10 }), ("последовательный + радио + Wi-Fi", cfg { $0.variant = .turn; $0.radio = 50; $0.stall = 50 })]
+    ("пульт перезагружается + радио", cfg { $0.pultReboot = 200; $0.radio = 50 }), ("последовательный + сходы + рывки", cfg { $0.variant = .turn; $0.dnf = 5; $0.jitter = 10 }), ("последовательный + радио + Wi-Fi", cfg { $0.variant = .turn; $0.radio = 50; $0.stall = 50 }),
+    ("телефон: без помех", cfg { $0.noPult = true }), ("телефон: Wi-Fi", cfg { $0.noPult = true; $0.stall = 40 }),
+    ("телефон: рывки без @ts", cfg { $0.noPult = true; $0.jitter = 8; $0.noStamps = true }), ("телефон: сходы", cfg { $0.noPult = true; $0.dnf = 5 }),
+    ("телефон: частые старты", cfg { $0.noPult = true; $0.interval = 4 }), ("телефон: последовательный", cfg { $0.noPult = true; $0.variant = .turn }),
+    ("телефон: перезапуск приложения", cfg { $0.noPult = true; $0.appRestart = 90 }), ("телефон: мост перезагружается", cfg { $0.noPult = true; $0.reboot = 200 }),
+    ("телефон: обгоны 20–150 с", cfg { $0.noPult = true; $0.rtMin = 20; $0.rtMax = 150 }), ("телефон: сдвиг часов", cfg { $0.noPult = true; $0.clockJump = 2 }),
+    ("телефон: поток байтов", cfg { $0.noPult = true; $0.bytes = 0.0003; $0.jitter = 8 })]
 let only = args.count > 3 ? args[3] : ""
 for (k, (name, c)) in scen.enumerated() where only.isEmpty || name.contains(only) {
     var tot = Stat()

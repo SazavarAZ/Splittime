@@ -19,14 +19,18 @@ int main(int argc, char** argv) {
   uint32_t jitterUntil = 0;
   int resFmt = argc > 11 ? atoi(argv[11]) : 0;     // 1 — датчик 3.3 пишет «Res: 00:00:31:48»
   int fixedRt = argc > 12 ? atoi(argv[12]) : 0;    // >0 — у всех одинаковое время заезда (сотые)
+  int noPult = argc > 13 ? atoi(argv[13]) : 0;     // 1 — старты с телефона (#n, #T), пульта нет
   g_resFmt = resFmt;
-  bootWorld(); phones.clear();
+  bootWorld(true, !noPult); phones.clear();
   Phone* ph = new Phone(); ph->pings = true; phones.push_back(ph); ph->connect(0x0204A8C0);
   std::vector<Rider> riders; std::map<int, uint32_t> gateAt; std::map<int, uint32_t> wentAt; size_t seenG = 0;
   uint32_t stallUntil = 0, radioUntil = 0, reconnectAt = 0; uint32_t lastSec = g_ms / 1000;
-  std::string cmd; bool noNew = false;
+  std::string cmd; bool noNew = false; int called = 0;
   while (std::getline(std::cin, cmd)) {
-    if (cmd.rfind("P ", 0) == 0) { if (ph->c && ph->c->open) ph->send(cmd.substr(2)); continue; }
+    if (cmd.rfind("P ", 0) == 0) {
+      // старт с телефона: судья вызывает спортсмена, чей номер нажал, — он и стоит в калитке, дошла команда до датчика или нет
+      if (noPult && cmd.rfind("P #n", 0) == 0) called = atoi(cmd.c_str() + 4);
+      if (ph->c && ph->c->open) ph->send(cmd.substr(2)); continue; }
     if (cmd == "Q") {
       for (auto& r : riders) printf("R %d %u %u %d %d %d\n", r.bib, r.cross, r.rtCs, r.dnf, r.started, r.finished);
       printf("E %u\n", g_ms); fflush(stdout); continue;
@@ -38,6 +42,10 @@ int main(int argc, char** argv) {
       tick();
       // спортсмены: сигнал СТАРТ пульта → через 0,3–2,5 с открывают калитку
       g_dev = &pd;
+      // старт с телефона: датчик взвели (#T) — спортсмен уходит через 1–6 с
+      static bool prevArmed = false;
+      if (noPult && !noNew && SB.armed && !prevArmed && called > 0 && !gateAt.count(called) && !wentAt.count(called)) gateAt[called] = g_ms + 1000 + R(5000);
+      prevArmed = SB.armed;
       // новый сигнал «СТАРТ» (переход отсчёт → ждём калитку) — спортсмен уходит один раз на сигнал
       static int prevCd = 0;
       if (!noNew && pfw::cdState == pfw::CD_GATE && prevCd != pfw::CD_GATE && pfw::qn > 0) gateAt[pfw::queueArr[0].bib] = g_ms + 300 + R(2200);

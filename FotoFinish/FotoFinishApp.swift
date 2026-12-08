@@ -150,7 +150,7 @@ struct FotoFinishApp: App {
         let journalStart: (String, Date, Int?) -> Bool = { [weak race] text, at, bib in
             guard let session = race, case .start(let number) = SensorReply.parse(text) else { return false }
             guard Date().timeIntervalSince(at) < 600, session.takeStartLine(text) else { return true }
-            session.lateSensorStart(number: number, at: SensorStartClock.shared.crossing(line: text, receivedAt: at),
+            session.lateSensorStart(number: number, at: SensorStartClock.shared.crossing(line: text, receivedAt: at, learn: false),
                                     journalBib: bib == TrialRun.bib ? nil : bib)
             return true
         }

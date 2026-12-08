@@ -17,7 +17,7 @@ struct Sensor {
   int num = 0; bool armed = false; uint32_t busyUntil = 0; std::vector<std::string> cmds;
   bool needArm = true;   // калитка: старт только во взведённом состоянии
   void cmd(const std::string& c) {
-    cmds.push_back(c);
+    cmds.push_back(c); if (getenv("SC") && g_ms > (uint32_t)atoi(getenv("SC")) && g_ms < (uint32_t)atoi(getenv("SC")) + 15000) printf("      датчик t=%u %s\n", g_ms, c.c_str());
     if (c.rfind("#n", 0) == 0) num = atoi(c.c_str() + 2);
     else if (c == "#T") { if (!busyUntil || (int32_t)(g_ms - busyUntil) >= 0) armed = true; }
     else if (c == "#c") { armed = false; busyUntil = (g_ms + 3000) | 1; }
@@ -42,6 +42,7 @@ struct Bridge {
   void app(const std::string& c) { send('U', c); }
   void onAir(const uint8_t* mac, const uint8_t* d, size_t n) {
     std::string s((const char*)d, n);
+    if (getenv("SC") && g_ms > (uint32_t)atoi(getenv("SC")) && g_ms < (uint32_t)atoi(getenv("SC")) + 5000 && s[0] != 'P' && s[0] != 'H') printf("      эфир t=%u up=%d %s%s\n", g_ms, up, s.c_str(), s[0] == 'D' && s.size() >= 6 && seen.count((uint16_t)strtoul(s.substr(1, 4).c_str(), nullptr, 16)) ? " (повтор)" : "");
     if (!up || (drop > 0 && RD(0, 1) < drop)) return;
     if (s[0] == 'H') { toPult("h"); return; }
     if (s[0] == 'P') { toPult(std::string("p") + (sensorOn ? "1" : "0") + "," + (phoneOn ? "1" : "0")); return; }
@@ -69,7 +70,7 @@ static int readHook(int p) {
 static void boot(bool wipe = true) {
   if (wipe) { g_nvs.clear(); }
   // сбросить глобальные переменные прошивки к начальным
-  qn = cn = rn = ivn = 0; defaultSec = DEFAULT_SEC; armed = false; armAt = 0; cdState = CD_IDLE; cdEnd = gateSince = lastStartMs = lastEnqueueMs = 0;
+  qn = cn = rn = ivn = 0; defaultSec = DEFAULT_SEC; armed = false; armAt = 0; armedFor = 0; cdState = CD_IDLE; cdEnd = gateSince = lastStartMs = lastEnqueueMs = 0;
   autoPaused = false; lastBeepSec = -1; lastSplit = ""; bestTxt = ""; bestCs = 0xFFFFFFFF; screen = SCR_START; menuMode = false; menuEdit = 0;
   clearConfirmUntil = settleUntil = 0; entryLen = 0; entry[0] = 0; flashText = ""; flashUntil = 0; buzzUntil = 0;
   haveBridge = false; bridgeOnline = false; lastPong = lastPing = lastHello = helloStart = 0; sensorConnected = phoneConnected = false;
