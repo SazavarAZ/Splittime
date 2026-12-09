@@ -441,7 +441,7 @@ struct ModeControls: View {
             BigButton(title: "Старт готов",
                       subtitle: ble.pultHoldsSensor ? "стартом управляет пульт" : "Sync · #T",
                       systemImage: "flag.checkered", color: Theme.best) {
-                if variant == .parallel { heat.newHeat(); heat.markStart() }   // новый заезд: дорожки ждут финиш
+                if variant == .parallel { heat.newHeat(); heat.markStart(demo: ble.demoMode) }   // новый заезд: дорожки ждут финиш
                 ble.send(Cmd.sync)
             }
             // Пульт ведёт старты — «старт готов» с телефона сбил бы его взвод; датчик меняет режим (07.12.2026).

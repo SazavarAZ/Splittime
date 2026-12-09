@@ -33,6 +33,9 @@ struct StatsView: View {
     /// Только текущая тренировка (с момента «Новая тренировка»).
     @State private var current = false
     @State private var didSetDefault = false
+    /// День, выбранный сам при открытии (сегодня было пусто): когда пойдёт тренировка, вкладка «Протокол» перейдёт
+    /// на «Текущую» — если тренер сам период не менял (проверка 09.12.2026: вкладка залипала на прошлом дне).
+    @State private var autoDay: Date?
     @State private var mode: String?         // nil — все виды гонки
     @State private var share: ShareItem?
     /// Рейтинг спортсменов: по лучшей попытке или по сумме двух лучших.
@@ -192,6 +195,21 @@ struct StatsView: View {
     }
 
     /// Выбрать день: показана будет последняя тренировка дня (время разных тренировок не смешивается).
+    /// Вкладка «Протокол» открылась на прошлом дне, потому что сегодня было пусто: началась тренировка или пошли
+    /// сегодняшние заезды — показать «Текущую».
+    private func followTraining() {
+        guard let a = autoDay, !current else { return }
+        guard day == a else { autoDay = nil; return }   // тренер сам выбрал другой период
+        let started = results.trainingStart != .distantPast
+        let hasCurrent = started ? !results.currentItems.isEmpty || results.isTrainingActive : !results.boardItems.isEmpty
+        guard hasCurrent else { return }
+        autoDay = nil
+        current = true
+        day = nil
+        part = nil
+        ensureSingleMode()
+    }
+
     private func select(day d: Date) {
         current = false
         day = d
@@ -609,7 +627,8 @@ struct StatsView: View {
             ensureSingleMode()
         }
         // Пришёл результат другого вида или выбран другой период — снова один вид (места не смешиваются).
-        .onReceive(results.$items) { _ in DispatchQueue.main.async { ensureSingleMode() } }
+        .onReceive(results.$items) { _ in DispatchQueue.main.async { ensureSingleMode(); followTraining() } }
+        .onChange(of: results.trainingStart) { _ in DispatchQueue.main.async { followTraining() } }
         .onChange(of: day) { _ in ensureSingleMode() }
         .onChange(of: current) { _ in ensureSingleMode() }
         .onChange(of: part) { _ in ensureSingleMode() }
@@ -624,6 +643,7 @@ struct StatsView: View {
                 current = true
             } else if day == nil, let latest = TrainingStats.trainingDays(results.items).first {
                 select(day: latest)
+                if initialCurrent { autoDay = latest }
             }
             ensureSingleMode()
         }
@@ -684,7 +704,7 @@ struct StatsView: View {
     /// Удалить показанный протокол (см. `deletable`). Затем показать последний оставшийся день,
     /// чтобы экран не оставался пустым.
     private func deleteProtocol() {
-        results.delete(ids: Set(deletable.map(\.id)))
+        results.delete(ids: Set(deletable.map(\.id)), recheck: !current)
         if !current {
             if let d = TrainingStats.trainingDays(results.items).first { select(day: d) } else { day = nil; part = nil }
         }

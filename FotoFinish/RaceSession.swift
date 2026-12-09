@@ -528,12 +528,34 @@ final class RaceSession: ObservableObject {
     /// уходит, когда они станут первыми. Раньше «#u» уходил сразу — датчик снимал первого, и DNF записывался
     /// первому на трассе, а не выбранному в диалоге (аудит 08.12.2026).
     /// `byPult` — сошёл с пульта: «#u» за него пошлёт сам пульт (2.3), телефон только ждёт ответ датчика «DNF».
-    private(set) var sensorGhosts: [(bib: Int, crossedAt: Date, byPult: Bool)] = []
+    /// `until` — снятый на наблюдателе: у датчика его снимет ведущий («#u»), ответ «DNF» — его, а не едущего.
+    /// Ждём до `until`: ведущий мог снять всех сбросом, и тогда ответа не будет (проверка 09.12.2026).
+    private(set) var sensorGhosts: [(bib: Int, crossedAt: Date, byPult: Bool, until: Date?)] = []
+    static let leaderGhostWait: TimeInterval = 15 * 60
 
     /// Первый в очереди датчика: самый ранний подтверждённый датчиком старт среди едущих и ещё не снятых у датчика.
-    var sensorHead: Int? {
+    var sensorHead: Int? { sensorHead(now: Date()) }
+    func sensorHead(now: Date) -> Int? {
         let riders = onCourse.compactMap { s in s.crossedAt.map { (s.bib, $0) } }
-        return (riders + sensorGhosts.map { ($0.bib, $0.crossedAt) }).min { $0.1 < $1.1 }?.0
+        let ghosts = sensorGhosts.filter { $0.until.map { $0 > now } ?? true }
+        return (riders + ghosts.map { ($0.bib, $0.crossedAt) }).min { $0.1 < $1.1 }?.0
+    }
+
+    /// Наблюдатель на мосту снимает спортсмена у себя (забытый, «Не стартовал», ручной финиш): датчику он не шлёт,
+    /// а ответ датчика «DNF» на «снять» ведущего за этого спортсмена — не сход едущего (проверка 09.12.2026).
+    func leaveToLeader(_ bib: Int, now: Date = Date()) {
+        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return }
+        sensorGhosts.removeAll { $0.bib == bib }
+        sensorGhosts.append((bib, crossed, false, now.addingTimeInterval(Self.leaderGhostWait)))
+    }
+
+    /// Датчик ответил «DNF», а первым у него — уже снятый в приложении (ответ на чужое «#u»): ответ его, он
+    /// уходит из очереди, никому не записывается. true — ответ поглощён.
+    func consumeHeadGhost(now: Date = Date()) -> Bool {
+        sensorGhosts.removeAll { $0.until.map { $0 <= now } ?? false }
+        guard let head = sensorHead(now: now), let g = sensorGhosts.firstIndex(where: { $0.bib == head }) else { return false }
+        sensorGhosts.remove(at: g)
+        return true
     }
 
     /// `bib` снимают в приложении. true — он первый у датчика: «#u» можно слать сейчас. Иначе он остаётся
@@ -542,7 +564,7 @@ final class RaceSession: ObservableObject {
         guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return false }
         if sensorHead == bib { return true }
         sensorGhosts.removeAll { $0.bib == bib }
-        sensorGhosts.append((bib, crossed, byPult))
+        sensorGhosts.append((bib, crossed, byPult, nil))
         return false
     }
 
@@ -550,7 +572,7 @@ final class RaceSession: ObservableObject {
     func keepSensorGhost(_ bib: Int) {
         guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return }
         sensorGhosts.removeAll { $0.bib == bib }
-        sensorGhosts.append((bib, crossed, false))
+        sensorGhosts.append((bib, crossed, false, nil))
     }
 
     /// Сколько «#u» послать сейчас: снятые раньше в приложении стали первыми у датчика. За сошедших с пульта «#u»
@@ -559,7 +581,9 @@ final class RaceSession: ObservableObject {
     /// (за них шлёт пульт) это не держит.
     func sensorGhostsToDrop(canSend: Bool = true, now: Date = Date()) -> Int {
         var n = 0
-        while let head = sensorHead, let g = sensorGhosts.firstIndex(where: { $0.bib == head }) {
+        sensorGhosts.removeAll { $0.until.map { $0 <= now } ?? false }
+        while let head = sensorHead(now: now), let g = sensorGhosts.firstIndex(where: { $0.bib == head }) {
+            if sensorGhosts[g].until != nil { break }   // его снимет ведущий
             if sensorGhosts[g].byPult { expectPultDNF(now: now) }
             else if canSend { n += 1 }
             else { break }

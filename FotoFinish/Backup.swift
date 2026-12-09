@@ -22,9 +22,10 @@ struct BackupBundle: Codable {
     var legacyDays: Set<String> {
         if let l = legacyConditionDays { return Set(l) }
         let days = (conditions ?? [:]).keys.filter { !$0.contains("|") }
-        // Нет границ — или есть, но ни одного ключа по тренировке (первая сборка 09.12.2026, условия только
-        // «на день», и они подставлялись к тренировкам) — все записи «на день» прежние.
-        guard trainings != nil, (conditions ?? [:]).keys.contains(where: { $0.contains("|") }) else { return Set(days) }
+        // Нет границ тренировок (сборки до 09.12.2026) — все записи «на день» прежние. С границами — прежние только
+        // до 09.12: позже запись «на день» — «до первой тренировки дня» и к тренировкам не подставляется (решение «а»;
+        // правило для копий сборки 1732bf4 убрано — она на телефоны не ставилась, проверка 09.12.2026).
+        guard trainings != nil else { return Set(days) }
         return Set(days.filter { $0 < "2026-12-09" })
     }
 

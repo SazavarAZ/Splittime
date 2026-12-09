@@ -163,8 +163,13 @@ final class ParallelHeat: ObservableObject {
     /// Запас на доставку «Старт готов» до датчика и неточность часов.
     static let heatSlack: TimeInterval = 1.0
 
+    /// «Старт готов» нажат в демо-режиме: этот момент — не старт тренировки.
+    private var heatStartDemo = false
     /// «Старт готов» нажат: финиши, стартовавшие раньше, — из прошлого заезда.
-    func markStart(at now: Date = Date()) { heatStartedAt = now }
+    func markStart(at now: Date = Date(), demo: Bool = false) { heatStartedAt = now; heatStartDemo = demo }
+    /// Настоящий «Старт готов» — для 2 часов без заездов. Демо (и после выключения демо) не продлевает и не
+    /// продолжает тренировку (проверка 09.12.2026).
+    var realHeatStart: Date? { heatStartDemo ? nil : heatStartedAt }
 
     /// Финиш, стартовавший в `start`, — из прошлого заезда (строка опоздала и пришла после «Старт готов»).
     /// Раньше такой финиш занимал дорожку нового заезда: тем же людям второе время, а после «Следующий заезд» —

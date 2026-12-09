@@ -49,13 +49,15 @@ struct FotoFinishApp: App {
                     // 30 с, иначе тренировка на эти секунды показана законченной, и «Начать» в них делило её
                     // навсегда (проверка 09.12.2026).
                     IdleTraining.graceUntil = Date().addingTimeInterval(IdleTraining.resumeGrace)
+                    // Пауза уже поставлена — проверка через 31 с не ставит новую (иначе ждали 1–2 мин).
+                    IdleTraining.lastCheck = Date()
                     DispatchQueue.main.asyncAfter(deadline: .now() + IdleTraining.resumeGrace + 1) { endIdleTraining() }
                 }
                 // Пришли результаты (журнал моста после связи) или кто-то стартовал — тренировка, закончившаяся сама,
                 // продолжается сразу, а не на следующей ежеминутной проверке.
                 // После записи: издатель сообщает об изменении до того, как значение записано (проверка 09.12.2026).
                 .onReceive(results.$items) { _ in DispatchQueue.main.async { reopenIfContinued() } }
-                .onReceive(session.$onCourse) { _ in DispatchQueue.main.async { reopenIfContinued() } }
+                .onReceive(session.$onCourse) { _ in DispatchQueue.main.async { courseChanged(); reopenIfContinued() } }
                 // Раз в минуту: тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026).
                 .onReceive(idleTick) { _ in endIdleTraining() }
                 // QR общей сессии, отсканированный камерой iPhone: fotofinish://coach?…
@@ -72,19 +74,23 @@ struct FotoFinishApp: App {
     /// перед перерывом. Финиши пришли поздно (журнал моста после связи), а по времени они в пределах 2 часов от
     /// конца — тренировка сама продолжается, а не делится (вместо ожидания журнала, проверка 09.12.2026).
     private func endIdleTraining(now: Date = Date()) {
-        let starts = session.onCourse.map(\.startedAt) + [parallel.heatStartedAt].compactMap { $0 }
+        let starts = session.onCourse.map(\.startedAt) + [parallel.realHeatStart].compactMap { $0 }
         let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil
-        if allowed { results.reopenIfContinued(starts: starts, now: now) }
+        // Демо-старты тренировку не продолжают (проверка 09.12.2026: она то продолжалась, то кончалась каждую минуту).
+        if allowed { results.reopenIfContinued(starts: ble.demoMode ? [] : starts, now: now) }
         // Проверки долго не было (телефон спал, таймер стоял) — сначала пауза: связь и журнал (проверка 09.12.2026).
         if now.timeIntervalSince(IdleTraining.lastCheck) > 90 { IdleTraining.graceUntil = now.addingTimeInterval(IdleTraining.resumeGrace) }
         IdleTraining.lastCheck = now
         guard results.isTrainingActive, now >= IdleTraining.graceUntil else { return }
-        // Демо-режим при настоящей тренировке: старты демо-«спортсменов» её не продлевают.
+        // Демо-режим при настоящей тренировке: старты демо-«спортсменов» её не продлевают. Тренировка из одного демо
+        // держится демо-стартами, но отметку «шла до…» они не поднимают — иначе демо потом продлевало бы настоящую.
+        // Без демо старты поднимают отметку и до первого результата (проверка 09.12.2026: датчик не работал, всех
+        // убрали с трассы — тренировка кончалась в момент начала).
         let real = results.currentItems.contains { !$0.isDemo && $0.imported != true }
         let liveStarts = ble.demoMode && real ? [] : starts
         let activities = ResultsStore.ownActivityDates(results.currentItems) + liveStarts
         let hadRiders = !session.onCourse.isEmpty
-        guard results.endIfIdle(activities: activities, allowed: allowed, now: now, raiseFloor: real) else { return }
+        guard results.endIfIdle(activities: activities, allowed: allowed, now: now, raiseFloor: !ble.demoMode || real) else { return }
         // После перерыва уже снова катаются (пульт, телефон в кармане) — их не трогаем и датчик не сбрасываем: их
         // финиши придут после конца, и плашка предложит начать с них новую тренировку. Забытые до конца — снять.
         let end = results.trainingEnd ?? now
@@ -100,7 +106,20 @@ struct FotoFinishApp: App {
     private func reopenIfContinued() {
         guard !SessionRole.isWatching, CompetitionStore.shared.active == nil, !results.isTrainingActive,
               results.autoEndedAt != nil else { return }
-        results.reopenIfContinued(starts: session.onCourse.map(\.startedAt) + [parallel.heatStartedAt].compactMap { $0 })
+        guard !ble.demoMode else { return }
+        results.reopenIfContinued(starts: session.onCourse.map(\.startedAt) + [parallel.realHeatStart].compactMap { $0 })
+    }
+
+    /// Кого-то убрали с трассы без результата («Не стартовал», «Сброс» датчика, сброс с пульта, смена режима,
+    /// отмена старта) — отметка «шла без перерыва до…» опускается: ложный старт утро с вечером не склеит
+    /// (проверка 09.12.2026). Сравнивается с прошлым списком «На трассе».
+    private func courseChanged() {
+        let now = session.onCourse.map { (bib: $0.bib, at: $0.startedAt) }
+        defer { IdleTraining.course = now }
+        guard let before = IdleTraining.course else { return }
+        let gone = before.filter { b in !now.contains { $0.bib == b.bib && $0.at == b.at } }
+        let noResult = gone.contains { g in !results.items.prefix(400).contains { $0.athlete == g.bib && $0.date >= g.at } }
+        if noResult { results.recheckVerified() }
     }
 
     /// Снять с трассы забытых (стартовали до конца тренировки), не трогая тех, кто катается после перерыва.
@@ -108,11 +127,11 @@ struct FotoFinishApp: App {
     /// следующий финиш достался бы забытому (проверка 09.12.2026).
     private func dropForgottenRiders(startedBefore end: Date, now: Date) {
         let turn = session.variant.timerMode == .turn && !ble.demoMode
-        // Наблюдатель в последовательном старте забытых не снимает сам: ведущий пошлёт датчику «снять», и его ответ
-        // «DNF» снимет их и здесь. Иначе этот «DNF» достался бы едущему (проверка 09.12.2026).
-        if turn, ble.isBridgeObserver { return }
         for s in session.onCourse where s.startedAt <= end {
-            if turn, session.dropFromSensorQueue(s.bib) {
+            // Наблюдатель на мосту датчику не шлёт: снимает у себя, а ответ датчика «DNF» на «снять» ведущего за этого
+            // спортсмена пропустит — он не достанется едущему (проверка 09.12.2026).
+            if turn, ble.isBridgeObserver { session.leaveToLeader(s.bib, now: now) }
+            else if turn, session.dropFromSensorQueue(s.bib) {
                 if ble.canSendToSensor { session.expectSensorDNF(); ble.send(Cmd.dnf) }
                 else if !ble.isBridgeObserver { session.keepSensorGhost(s.bib) }
             }
@@ -400,6 +419,22 @@ struct FotoFinishApp: App {
             if session.variant == .turn, line.trimmingCharacters(in: .whitespaces).uppercased() == "DNF",
                session.consumeSensorDNF() {
                 return   // ответ на ручной финиш: спортсмен уже записан со временем
+            }
+            // Первым у датчика — уже снятый в приложении (наблюдатель снял забытого, ведущий прислал «снять»):
+            // ответ его, едущему он не достаётся (проверка 09.12.2026).
+            if session.variant == .turn, line.trimmingCharacters(in: .whitespaces).uppercased() == "DNF",
+               session.consumeHeadGhost() {
+                dropSensorGhosts()
+                return
+            }
+            // Наблюдатель: ведущий снимает забытого с прошлой тренировки — это не сход, в протокол не пишем
+            // (у ведущего такой записи нет; проверка 09.12.2026).
+            if session.variant == .turn, ble.isBridgeObserver, line.trimmingCharacters(in: .whitespaces).uppercased() == "DNF",
+               let bib = session.sensorHead, let s = session.onCourse.first(where: { $0.bib == bib }),
+               results.startedBeforeCurrentTraining(s.startedAt) {
+                session.remove(bib)
+                dropSensorGhosts()
+                return
             }
             if session.variant == .turn, line.trimmingCharacters(in: .whitespaces).uppercased() == "DNF",
                let bib = session.sensorHead ?? session.nextFinisher {
