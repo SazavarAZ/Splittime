@@ -266,6 +266,72 @@ final class ResultsStore: ObservableObject {
             conditionsByDay = c
         }
         load()
+        loadDeleted()
+    }
+
+    // MARK: Удалённые результаты
+
+    /// Что удалено: номер записи журнала моста (если уже был), исходная строка датчика и момент финиша.
+    /// Удаление раньше не оставляло следа, и проверка «эта запись уже есть» (`hasBridgeSeq`) переставала её находить:
+    /// «Загрузить всю историю с моста» или поздний «@logged» вносили удалённую строку снова, хотя на экране сказано,
+    /// что восстановить нельзя (аудит 09.12.2026).
+    struct DeletedLine: Codable, Equatable {
+        var seq: Int?
+        var text: String
+        var dsqFrom: String?
+        var manualFrom: String?
+        var raw: Double?
+        var date: Date
+    }
+    private(set) var deletedLines: [DeletedLine] = []
+    static let deletedLimit = 5000
+    private var deletedURL: URL { sibling("deleted") }
+
+    private func loadDeleted() {
+        guard let data = try? Data(contentsOf: deletedURL),
+              let list = try? JSONDecoder().decode([DeletedLine].self, from: data) else { return }
+        deletedLines = list
+    }
+
+    private func saveDeleted() {
+        if let data = try? JSONEncoder().encode(deletedLines) { try? data.write(to: deletedURL, options: .atomic) }
+    }
+
+    /// Запомнить удаляемые результаты (демо — нет: их в журнале моста не бывает).
+    private func rememberDeleted(_ removed: [RaceResult]) {
+        let add = removed.filter { !$0.isDemo }.map {
+            DeletedLine(seq: $0.bridgeSeq, text: $0.text.trimmingCharacters(in: .whitespaces),
+                        dsqFrom: $0.dsqFrom, manualFrom: $0.manualFrom, raw: $0.rawSeconds, date: $0.date)
+        }
+        guard !add.isEmpty else { return }
+        deletedLines.append(contentsOf: add)
+        if deletedLines.count > Self.deletedLimit {
+            deletedLines.sort { $0.date > $1.date }
+            deletedLines.removeLast(deletedLines.count - Self.deletedLimit)
+        }
+        saveDeleted()
+    }
+
+    /// Запись журнала моста (или «@logged N строка») — удалённый результат: не вносить снова.
+    /// Совпадение по номеру записи и строке; у результата, удалённого до того, как мост подтвердил запись, номера ещё
+    /// нет — тогда по строке (или времени заезда) и моменту финиша ±2 мин, и номер записи запоминается.
+    func wasDeleted(seq: Int, text: String, near date: Date?) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        func same(_ d: DeletedLine) -> Bool {
+            d.text == t || d.dsqFrom == t || (!t.isEmpty && (d.manualFrom?.hasSuffix(t) ?? false))
+        }
+        if deletedLines.contains(where: { $0.seq == seq && same($0) }) { return true }
+        guard let date else { return false }
+        let sec = TimeParser.seconds(from: t)
+        guard let i = deletedLines.firstIndex(where: { d in
+            guard d.seq == nil, abs(d.date.timeIntervalSince(date)) < 120 else { return false }
+            if same(d) { return true }
+            if let a = sec, let b = d.raw { return abs(a - b) < 0.0005 }
+            return false
+        }) else { return false }
+        deletedLines[i].seq = seq
+        saveDeleted()
+        return true
     }
 
     /// Результаты текущей тренировки.
@@ -277,6 +343,7 @@ final class ResultsStore: ObservableObject {
     /// Начать новую тренировку; при желании — удалить все прошлые результаты.
     func startNewTraining(deletePrevious: Bool, now: Date = Date()) {
         if deletePrevious {
+            rememberDeleted(items)
             items.removeAll()
             save()
         }
@@ -499,6 +566,7 @@ final class ResultsStore: ObservableObject {
 
     /// Удалить результаты с табло насовсем (без сохранения в истории).
     func removeBoardItems(mode: String? = nil) {
+        rememberDeleted(items.filter { $0.date >= trainingStart && (mode == nil || $0.mode == mode) })
         items.removeAll { $0.date >= trainingStart && (mode == nil || $0.mode == mode) }
         save()
         pruneVideos()
@@ -511,6 +579,7 @@ final class ResultsStore: ObservableObject {
     }
 
     func clear(mode: String) {
+        rememberDeleted(items.filter { $0.mode == mode })
         items.removeAll { $0.mode == mode }
         save()
         pruneVideos()
@@ -738,6 +807,7 @@ final class ResultsStore: ObservableObject {
     }
 
     func delete(at offsets: IndexSet) {
+        rememberDeleted(offsets.filter { items.indices.contains($0) }.map { items[$0] })
         items.remove(atOffsets: offsets)
         save()
         pruneVideos()
@@ -746,12 +816,14 @@ final class ResultsStore: ObservableObject {
     /// Удалить результаты с этими номерами записей (протокол дня во вкладке «Протокол», одна попытка).
     func delete(ids: Set<RaceResult.ID>) {
         guard !ids.isEmpty else { return }
+        rememberDeleted(items.filter { ids.contains($0.id) })
         items.removeAll { ids.contains($0.id) }
         save()
         pruneVideos()
     }
 
     func clear() {
+        rememberDeleted(items)
         items.removeAll()
         save()
         pruneVideos()

@@ -233,11 +233,12 @@ struct StatsView: View {
             .sheet(item: $share) { ShareSheet(items: $0.items) }
             .confirmationDialog("Удалить протокол «\(periodText)\(mode.map { " · " + $0 } ?? "")»?",
                                 isPresented: $confirmDeleteProtocol, titleVisibility: .visible) {
-                Button("Удалить \(filtered.count) \(Self.resultsWord(filtered.count)) — насовсем", role: .destructive) {
+                Button("Удалить \(deletable.count) \(Self.resultsWord(deletable.count)) — насовсем", role: .destructive) {
                     deleteProtocol()
                 }
             } message: {
-                Text("Результаты пропадут из протокола, табло и статистики, восстановить их нельзя. Если протокол может понадобиться — сначала выгрузите его (значок вверху справа).")
+                Text((deletable.count > filtered.count ? "Тренировка идёт с прошлого дня — удалятся результаты за все её дни. " : "")
+                     + "Результаты пропадут из протокола, табло и статистики, восстановить их нельзя. Если протокол может понадобиться — сначала выгрузите его (значок вверху справа).")
             }
             .confirmationDialog(deleteAttempt.map { "Удалить попытку \($0.athleteLabel) · \($0.seconds.map { TimeParser.format($0) } ?? $0.text)?" } ?? "",
                                 isPresented: Binding(get: { deleteAttempt != nil }, set: { if !$0 { deleteAttempt = nil } }),
@@ -489,10 +490,20 @@ struct StatsView: View {
         }
     }
 
-    /// Удалить показанный протокол: результаты выбранного дня (или тренировки) и вида. Затем показать
-    /// последний оставшийся день, чтобы экран не оставался пустым.
+    /// Что удалит «Удалить этот протокол»: выбранный день и вид, а у текущей тренировки — вся она за все дни
+    /// (выбранного вида). Список показывает тренировку, идущую с прошлого дня, только за последний день, и раньше
+    /// удалялся только он: вчерашние финиши той же тренировки оставались на табло, у родителей и в местах,
+    /// хотя окно называло всю тренировку (аудит 09.12.2026).
+    private var deletable: [RaceResult] {
+        if remote != nil { return [] }
+        guard current else { return filtered }
+        return results.items.filter { results.inCurrentTraining($0.date) && (mode == nil || $0.mode == mode) }
+    }
+
+    /// Удалить показанный протокол (см. `deletable`). Затем показать последний оставшийся день,
+    /// чтобы экран не оставался пустым.
     private func deleteProtocol() {
-        results.delete(ids: Set(filtered.map(\.id)))
+        results.delete(ids: Set(deletable.map(\.id)))
         if !current {
             day = TrainingStats.trainingDays(results.items).first
         }

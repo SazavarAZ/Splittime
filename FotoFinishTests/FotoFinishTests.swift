@@ -140,6 +140,8 @@ final class ResultsTests: XCTestCase {
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent()
+            .appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-deleted.json"))
     }
 
     func testDetector() {
@@ -193,6 +195,27 @@ final class ResultsTests: XCTestCase {
         XCTAssertEqual(StatsView.resultsWord(11), "результатов")
         XCTAssertEqual(StatsView.resultsWord(22), "результата")
         XCTAssertEqual(StatsView.resultsWord(25), "результатов")
+    }
+
+    /// Удалённое не возвращается из журнала моста (аудит 09.12.2026): ни «Загрузить всю историю» по номеру записи,
+    /// ни поздний «@logged» финиша, удалённого до подтверждения моста. Помнится и после перезапуска.
+    func testDeletedNotReimportedFromBridgeLog() {
+        let store = ResultsStore(fileURL: url)
+        let now = Date()
+        let logged = store.consider("31.20", athlete: 3, mode: "Classic", lastCommand: nil, now: now, bridgeSeq: 5)!
+        let live = store.consider("32.40", athlete: 7, mode: "Classic", lastCommand: nil, now: now.addingTimeInterval(60))!
+        let kept = store.consider("33.10", athlete: 9, mode: "Classic", lastCommand: nil, now: now.addingTimeInterval(120), bridgeSeq: 7)!
+        store.delete(ids: [logged.id, live.id])
+        XCTAssertTrue(store.wasDeleted(seq: 5, text: " 31.20", near: nil))
+        XCTAssertFalse(store.wasDeleted(seq: 6, text: "31.20", near: nil))               // другая запись с тем же временем
+        XCTAssertFalse(store.wasDeleted(seq: 7, text: kept.text, near: kept.date))       // не удалялся
+        // Поздний «@logged 6» удалённого живого финиша — узнаётся по строке и моменту, номер записи запоминается.
+        XCTAssertFalse(store.wasDeleted(seq: 6, text: "32.40", near: now.addingTimeInterval(60 + 600)))
+        XCTAssertTrue(store.wasDeleted(seq: 6, text: "32.40", near: now.addingTimeInterval(62)))
+        let reopened = ResultsStore(fileURL: url)
+        XCTAssertTrue(reopened.wasDeleted(seq: 6, text: "32.40", near: nil))
+        XCTAssertTrue(reopened.wasDeleted(seq: 5, text: "31.20", near: nil))
+        XCTAssertEqual(reopened.items.map(\.athlete), [9])
     }
 
     func testCSV() {
@@ -2543,6 +2566,22 @@ final class ScoreboardTests: XCTestCase {
         rebooted.connected(); rebooted.identified("AA#8", at: t0.addingTimeInterval(200))
         XCTAssertEqual(line(&rebooted, ms: 600, at: t0.addingTimeInterval(200)), 0, accuracy: 1e-6)
         XCTAssertFalse(rebooted.lastTrusted)
+
+        // Новый мост назвал себя, а приложение закрыли до его первой строки (аудит 09.12.2026): после запуска опора
+        // основного моста не должна считаться опорой нового — его строки без задержки дают 0, а не 60 с.
+        let suite2 = "delay-\(UUID().uuidString)"
+        let ud2 = UserDefaults(suiteName: suite2)!
+        defer { ud2.removePersistentDomain(forName: suite2) }
+        var main = BridgeLineDelay(defaults: ud2)
+        main.connected(); main.identified("AA#7", at: t0)
+        _ = line(&main, ms: 300, at: t0); _ = line(&main, ms: 310, at: t0.addingTimeInterval(10))
+        var other = BridgeLineDelay(defaults: ud2)
+        other.connected(); other.identified("CC#1", at: t0.addingTimeInterval(30))   // строк ещё не было — приложение закрыто
+        XCTAssertEqual(ud2.string(forKey: "bridgeDelay.boot"), "AA#7")   // сохранённая опора по-прежнему подписана своим мостом
+        var relaunched = BridgeLineDelay(defaults: ud2)
+        relaunched.connected(); relaunched.identified("CC#1", at: t0.addingTimeInterval(40))
+        XCTAssertEqual(line(&relaunched, ms: 300 + 40 - 60, at: t0.addingTimeInterval(40)), 0, accuracy: 1e-6)
+        XCTAssertFalse(relaunched.lastTrusted)
 
         XCTAssertEqual(BridgeDiag.boot("diag ver 2.9 08.12.2026 boards 2 up 812 boot 45 reset питание"), 45)
         XCTAssertNil(BridgeDiag.boot("diag ver 2.9 up 812"))

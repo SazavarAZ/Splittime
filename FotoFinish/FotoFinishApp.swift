@@ -174,6 +174,8 @@ struct FotoFinishApp: App {
             if rec.isNew, let date = rec.date, journalStart(rec.text, date, rec.athlete) { return false }
             guard let results = store, let session = race,
                   !results.hasBridgeSeq(rec.seq, text: rec.text), ResultDetector.looksLikeTime(rec.text) else { return false }
+            // Удалённый результат журнал не возвращает — ни «Загрузить всю историю», ни поздний «@logged» (аудит 09.12.2026).
+            if results.wasDeleted(seq: rec.seq, text: rec.text, near: rec.date) { return false }
             let when = rec.date ?? Date()
             // Этот финиш уже принят в реальном времени — запись журнала только помечает его,
             // «На трассе» не трогается (иначе его время досталось бы следующему).
