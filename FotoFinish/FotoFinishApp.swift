@@ -53,8 +53,9 @@ struct FotoFinishApp: App {
                 }
                 // Пришли результаты (журнал моста после связи) или кто-то стартовал — тренировка, закончившаяся сама,
                 // продолжается сразу, а не на следующей ежеминутной проверке.
-                .onReceive(results.$items) { _ in reopenIfContinued() }
-                .onReceive(session.$onCourse) { _ in reopenIfContinued() }
+                // После записи: издатель сообщает об изменении до того, как значение записано (проверка 09.12.2026).
+                .onReceive(results.$items) { _ in DispatchQueue.main.async { reopenIfContinued() } }
+                .onReceive(session.$onCourse) { _ in DispatchQueue.main.async { reopenIfContinued() } }
                 // Раз в минуту: тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026).
                 .onReceive(idleTick) { _ in endIdleTraining() }
                 // QR общей сессии, отсканированный камерой iPhone: fotofinish://coach?…
@@ -74,10 +75,16 @@ struct FotoFinishApp: App {
         let starts = session.onCourse.map(\.startedAt) + [parallel.heatStartedAt].compactMap { $0 }
         let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil
         if allowed { results.reopenIfContinued(starts: starts, now: now) }
+        // Проверки долго не было (телефон спал, таймер стоял) — сначала пауза: связь и журнал (проверка 09.12.2026).
+        if now.timeIntervalSince(IdleTraining.lastCheck) > 90 { IdleTraining.graceUntil = now.addingTimeInterval(IdleTraining.resumeGrace) }
+        IdleTraining.lastCheck = now
         guard results.isTrainingActive, now >= IdleTraining.graceUntil else { return }
-        let activities = ResultsStore.ownActivityDates(results.currentItems) + starts
+        // Демо-режим при настоящей тренировке: старты демо-«спортсменов» её не продлевают.
+        let real = results.currentItems.contains { !$0.isDemo && $0.imported != true }
+        let liveStarts = ble.demoMode && real ? [] : starts
+        let activities = ResultsStore.ownActivityDates(results.currentItems) + liveStarts
         let hadRiders = !session.onCourse.isEmpty
-        guard results.endIfIdle(activities: activities, allowed: allowed, now: now) else { return }
+        guard results.endIfIdle(activities: activities, allowed: allowed, now: now, raiseFloor: real) else { return }
         // После перерыва уже снова катаются (пульт, телефон в кармане) — их не трогаем и датчик не сбрасываем: их
         // финиши придут после конца, и плашка предложит начать с них новую тренировку. Забытые до конца — снять.
         let end = results.trainingEnd ?? now
@@ -101,6 +108,9 @@ struct FotoFinishApp: App {
     /// следующий финиш достался бы забытому (проверка 09.12.2026).
     private func dropForgottenRiders(startedBefore end: Date, now: Date) {
         let turn = session.variant.timerMode == .turn && !ble.demoMode
+        // Наблюдатель в последовательном старте забытых не снимает сам: ведущий пошлёт датчику «снять», и его ответ
+        // «DNF» снимет их и здесь. Иначе этот «DNF» достался бы едущему (проверка 09.12.2026).
+        if turn, ble.isBridgeObserver { return }
         for s in session.onCourse where s.startedAt <= end {
             if turn, session.dropFromSensorQueue(s.bib) {
                 if ble.canSendToSensor { session.expectSensorDNF(); ble.send(Cmd.dnf) }

@@ -626,7 +626,10 @@ struct CoachSessionWatchView: View {
     struct Row: Identifiable { let result: RaceResult; let place: Int?; var id: UUID { result.id } }
 
     private func saveToMe() {
-        imported = results.importShared(viewer.payload?.results ?? [])
+        // Тренер подтвердил, что результаты войдут в его тренировку, — они свои: тренировку продлевают и в ней
+        // остаются после её окончания (проверка 09.12.2026). Без своей тренировки — помечены принятыми.
+        let intoOwn = results.isTrainingActive || clash != nil
+        imported = results.importShared(viewer.payload?.results ?? [], markImported: !intoOwn)
         if let p = viewer.payload { results.mergeTrainings(p.trainingsForImport) }
     }
 

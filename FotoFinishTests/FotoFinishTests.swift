@@ -3488,7 +3488,7 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertTrue(st.isTrainingActive); XCTAssertNil(st.autoEndedAt)
         XCTAssertFalse(st.pastTrainings.contains { $0.start == t0 })
         XCTAssertFalse(st.endIfIdle(activities: ResultsStore.activityDates(st.currentItems), allowed: true, now: t0 + 4 * 3600 + 60))
-        XCTAssertEqual(st.boardItems.count, 5)
+        XCTAssertEqual(st.currentItems.count, 5)                                // табло делит по дням — не во всех поясах 5
         // После настоящего перерыва больше 2 ч — не продолжается, а плашка.
         st.endIfIdle(activities: ResultsStore.activityDates(st.currentItems), allowed: true, now: t0 + 10 * 3600)
         st.addManual("29.00", athlete: 1, mode: "Лыжи", now: t0 + 10 * 3600)
@@ -3596,7 +3596,9 @@ final class ScoreboardTests: XCTestCase {
         var old = TrainingConditions(); old.track = "старая запись дня"
         let day = ResultsStore.dayKey(at(9))
         var bundle = BackupBundle(results: [], conditions: [day: old], trainings: [.init(start: at(9), end: at(11))])
-        XCTAssertEqual(bundle.legacyDays, [])                                  // сборки 09.12 без списка — ни одной
+        XCTAssertEqual(bundle.legacyDays, [day])                               // первая сборка 09.12: только «на день» — прежние
+        var mixed = bundle; mixed.conditions?[day + "|1"] = old
+        XCTAssertEqual(mixed.legacyDays, [])                                   // сборки 09.12 с ключами тренировок — дни позже 09.12 не прежние
         XCTAssertEqual(BackupBundle(results: [], conditions: [day: old]).legacyDays, [day])   // копия 08.17 — все
         var withList = bundle; withList.legacyConditionDays = []
         XCTAssertEqual(withList.legacyDays, [])
@@ -4512,7 +4514,9 @@ final class MutationKillTests: XCTestCase {
     func testAutoEndedWhenExactText() {
         let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
         XCTAssertEqual(IdleTraining.when(at(9), now: at(10)), "в 9:00")
-        XCTAssertEqual(IdleTraining.when(at(19), now: at(24 + 9)), "15 января в 19:00")
+        let f = DateFormatter(); f.locale = Locale(identifier: "ru_RU"); f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "d MMMM"                                                 // день — в поясе телефона
+        XCTAssertEqual(IdleTraining.when(at(19), now: at(24 + 9)), f.string(from: at(19)) + " в 19:00")
     }
 
     // Закончена сегодня: условия — к ПОСЛЕДНЕМУ результату; без результатов — к концу тренировки, а не к «сейчас».
@@ -4822,9 +4826,129 @@ final class R63KillTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         let ud = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
         ud.set(Date().addingTimeInterval(86_400), forKey: ResultsStore.afterEndDismissedKey)
-        XCTAssertNil(ResultsStore(fileURL: url, defaults: ud).afterEndDismissed)
+        let d = ResultsStore(fileURL: url, defaults: ud).afterEndDismissed
+        XCTAssertNotNil(d); XCTAssertLessThanOrEqual(d ?? .distantFuture, Date())   // обрезано до «сейчас»
+        XCTAssertLessThanOrEqual(ud.object(forKey: ResultsStore.afterEndDismissedKey) as? Date ?? .distantFuture, Date())
         ud.set(Date().addingTimeInterval(-60), forKey: ResultsStore.afterEndDismissedKey)
         XCTAssertNotNil(ResultsStore(fileURL: url, defaults: ud).afterEndDismissed)
+    }
+
+
+    // ===== Исправления 7-го круга (09.12.2026) =====
+
+    // Серия — только после конца ПОСЛЕДНЕЙ записанной чужой тренировки.
+    func testSeriesStartsAfterLastForeignSpan() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore(); autoEnded(st, at)
+        st.mergeTrainings([.init(start: at(10.25), end: at(11)), .init(start: at(11.5), end: at(12))])
+        st.addManual("29.00", athlete: 2, mode: "Лыжи", now: at(12.1))
+        let r = st.runsAfterAutoEnd(starts: [at(11.75)], now: at(12.2))
+        XCTAssertEqual(r.riders, 0)
+        XCTAssertEqual(r.results.count, 1)
+        XCTAssertEqual(r.start, at(12.1) - 29)
+        XCTAssertEqual(st.startTrainingFromResultsAfterAutoEnd(starts: [at(11.75)], now: at(12.2)), at(12.1) - 29)
+    }
+
+    // Из трёх серий предлагается последняя.
+    func testSeriesIsTheLatestOfThree() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore(); autoEnded(st, at)
+        for (i, h) in [12.5, 15.0, 17.5].enumerated() { st.addManual("29.00", athlete: 10 + i, mode: "Лыжи", now: at(h)) }
+        let r = st.runsAfterAutoEnd(now: at(17.6))
+        XCTAssertEqual(r.start, at(17.5) - 29)
+        XCTAssertEqual(r.results.map(\.athlete), [12])
+    }
+
+    // Результат без старта заезда (> 30 мин), с которого начинается серия, в ней считается.
+    func testSeriesCountsResultWithoutRunStart() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore(); autoEnded(st, at)
+        st.addManual("45:00.00", athlete: 2, mode: "Лыжи", now: at(13))
+        let r = st.runsAfterAutoEnd(now: at(13.1))
+        XCTAssertEqual(r.start, at(13))
+        XCTAssertEqual(r.results.count, 1)
+    }
+
+    // 30:30 — старта заезда нет.
+    func testRunJustOverThirtyMinutesHasNoStart() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let r = RaceResult(date: t0 + 7200, athlete: 1, mode: "Лыжи", text: "30:30.00")
+        XCTAssertEqual(ResultsStore.activityDates([r]), [t0 + 7200])
+    }
+
+    // «Не надо»: запись «из будущего», бывшая на экране, вопрос не возвращает; заезд, начатый после, — возвращает.
+    func testDismissByShownRecordsAndTime() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore(); autoEnded(st, at)
+        st.addManual("29.00", athlete: 2, mode: "Лыжи", now: at(13))
+        st.addManual("28.00", athlete: 3, mode: "Лыжи", now: at(13) + 240)      // часы моста на 4 мин впереди
+        st.dismissResultsAfterAutoEnd(now: at(13))
+        XCTAssertEqual(st.afterEndDismissed, at(13))
+        XCTAssertNil(st.runsAfterAutoEnd(now: at(13.02)).start)
+        st.addManual("30.00", athlete: 4, mode: "Лыжи", now: at(13) + 120)      // старт 13:01:30 — после «Не надо»
+        XCTAssertEqual(st.runsAfterAutoEnd(now: at(13.05)).results.map(\.athlete), [4])
+        st.startNewTraining(deletePrevious: false, now: at(14))
+        XCTAssertTrue(st.dismissedIDs.isEmpty)
+    }
+
+    // Копия сборок 09.12 без списка: «на день» до 09.12 — прежние, 09.12 и позже — нет; копия первой сборки 09.12
+    // (условия только «на день») — все прежние.
+    func testLegacyDaysDateRule() {
+        var g = Calendar(identifier: .gregorian); g.timeZone = .current
+        func day(_ d: Int) -> String { ResultsStore.dayKey(g.date(from: DateComponents(year: 2026, month: 12, day: d, hour: 12))!) }
+        let c = TrainingConditions()
+        let t0 = g.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 9))!
+        let b = BackupBundle(results: [], conditions: [day(8): c, day(9): c, day(10): c, day(9) + "|1765260000": c],
+                             trainings: [.init(start: t0, end: t0 + 3600)])
+        XCTAssertEqual(b.legacyDays, [day(8)])
+        let first = BackupBundle(results: [], conditions: [day(9): c], trainings: [.init(start: t0, end: t0 + 3600)])
+        XCTAssertEqual(first.legacyDays, [day(9)])
+    }
+
+    // Удалённый ложный сигнал не склеивает утро с вечером: отметка опускается.
+    func testDeletedPhantomLowersVerified() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: at(10))
+        st.addManual("0.85", athlete: nil, mode: "Лыжи", now: at(11.9))
+        XCTAssertFalse(st.endIfIdle(activities: ResultsStore.ownActivityDates(st.currentItems), allowed: true, now: at(11.95)))
+        XCTAssertEqual(st.verifiedUntil, at(11.9))
+        st.delete(ids: [st.items.first { $0.text == "0.85" }!.id])
+        XCTAssertEqual(st.verifiedUntil, at(10))
+        st.addManual("29.00", athlete: 2, mode: "Лыжи", now: at(13.5))
+        XCTAssertTrue(st.endIfIdle(activities: ResultsStore.ownActivityDates(st.currentItems), allowed: true, now: at(13.6)))
+        XCTAssertEqual(st.trainingEnd, at(10))
+    }
+
+    // Демо до настоящих заездов отметку не поднимает.
+    func testDemoOnlyPhaseDoesNotRaiseFloor() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(8))
+        st.addManual("29.00", athlete: 1, mode: "Лыжи", now: at(9.8), demo: true)
+        XCTAssertFalse(st.endIfIdle(activities: ResultsStore.ownActivityDates(st.currentItems), allowed: true, now: at(9.9), raiseFloor: false))
+        XCTAssertNil(st.verifiedUntil)
+    }
+
+    // Свой поздний финиш до записанной позже чужой тренировки — продолжает свою.
+    func testLaterForeignSpanDoesNotBlockEarlierLate() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore(); autoEnded(st, at)
+        st.mergeTrainings([.init(start: at(15), end: at(16))])
+        st.addManual("29.00", athlete: 2, mode: "Лыжи", now: at(11))
+        XCTAssertTrue(st.reopenIfContinued(now: at(16.5)))
+        XCTAssertTrue(st.bounds.same(at(10), at(11)))
+    }
+
+    // Своя копия — свои результаты; «Сохранить к себе» без своей тренировки — принятые.
+    func testImportMarking() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let st = tmpStore()
+        st.importShared([RaceResult(date: t0, athlete: 1, mode: "Лыжи", text: "30.00")], markImported: false)
+        st.importShared([RaceResult(date: t0 + 60, athlete: 2, mode: "Лыжи", text: "31.00")])
+        XCTAssertNil(st.items.first { $0.athlete == 1 }?.imported)
+        XCTAssertEqual(st.items.first { $0.athlete == 2 }?.imported, true)
     }
 
 }

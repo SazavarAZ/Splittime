@@ -22,7 +22,9 @@ struct BackupBundle: Codable {
     var legacyDays: Set<String> {
         if let l = legacyConditionDays { return Set(l) }
         let days = (conditions ?? [:]).keys.filter { !$0.contains("|") }
-        guard trainings != nil else { return Set(days) }
+        // Нет границ — или есть, но ни одного ключа по тренировке (первая сборка 09.12.2026, условия только
+        // «на день», и они подставлялись к тренировкам) — все записи «на день» прежние.
+        guard trainings != nil, (conditions ?? [:]).keys.contains(where: { $0.contains("|") }) else { return Set(days) }
         return Set(days.filter { $0 < "2026-12-09" })
     }
 
@@ -142,7 +144,7 @@ struct BackupView: View {
 
     private func apply(withRosters: Bool) {
         guard let p = pending else { return }
-        let added = results.importShared(p.results)
+        let added = results.importShared(p.results, markImported: false)   // своя копия — свои заезды
         // Сначала границы тренировок, потом условия: условия сопоставляются со своими тренировками.
         if let t = p.trainings { results.mergeTrainings(t) }
         if let c = p.conditions { results.mergeConditions(c, legacyDays: p.legacyDays) }

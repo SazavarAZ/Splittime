@@ -298,7 +298,7 @@ struct SkiRaceView: View {
                 }
                 // Не ушёл со старта — убрать из списка без отметки в протоколе (его финиша не будет).
                 Button("Не стартовал — убрать без результата") {
-                    if let s = dnfCandidate { session.remove(s.bib) }
+                    if let s = dnfCandidate { session.remove(s.bib); results.recheckVerified() }
                     dnfCandidate = nil
                 }
             }
@@ -1123,6 +1123,7 @@ struct SkiRaceView: View {
                 if let w = waiting {
                     Button("Убрать с трассы") {
                         session.remove(w.bib)
+                        results.recheckVerified()
                         entry = String(w.bib)
                         zeroed = false
                         ble.clearStartRefusal()
@@ -1173,9 +1174,9 @@ struct SkiRaceView: View {
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 HStack {
                     Button("Начать новую тренировку") {
-                        // Упавшие до этой серии (не отмечены) в новую тренировку не переходят.
-                        if let first = runs.start {
-                            for s in session.onCourse where s.startedAt < first { dropRider(s) }
+                        // Забытые до конца прошлой тренировки в новую не переходят; кто стартовал после — едет.
+                        if let end = results.trainingEnd {
+                            for s in session.onCourse where s.startedAt <= end { dropRider(s) }
                         }
                         results.startTrainingFromResultsAfterAutoEnd(starts: starts)
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1499,8 +1500,6 @@ struct SkiRaceView: View {
         }
     }
 
-    /// Последовательный старт: снятые раньше в приложении стали первыми у датчика — снять их и у него («#u»),
-    /// его ответы «DNF» на это — не сходы.
     /// Убрать спортсмена с трассы без результата; в последовательном старте — и из очереди датчика.
     private func dropRider(_ s: Starter) {
         if variant.timerMode == .turn, !ble.demoMode, session.dropFromSensorQueue(s.bib) {
@@ -1511,6 +1510,8 @@ struct SkiRaceView: View {
         dropSensorGhosts()
     }
 
+    /// Последовательный старт: снятые раньше в приложении стали первыми у датчика — снять их и у него («#u»),
+    /// его ответы «DNF» на это — не сходы.
     private func dropSensorGhosts() {
         guard variant.timerMode == .turn, !ble.demoMode else { return }
         for _ in 0..<session.sensorGhostsToDrop(canSend: ble.canSendToSensor) { session.expectSensorDNF(); ble.send(Cmd.dnf) }
@@ -2129,6 +2130,8 @@ enum IdleTraining {
     /// заездов» (проверка 09.12.2026).
     static let resumeGrace: TimeInterval = 30
     static var graceUntil = Date.distantPast
+    /// Когда была последняя проверка: давно — значит, телефон спал, и сначала нужна пауза.
+    static var lastCheck = Date.distantPast
 
     /// «Пришёл 1 заезд», «Пришло 5 заездов».
     static func cameText(_ n: Int) -> String {

@@ -349,9 +349,11 @@ final class ResultsStore: ObservableObject {
     /// Результаты из общей сессии другого тренера: добавить те, которых ещё нет (по id), в порядке времени.
     /// Возвращает число добавленных.
     @discardableResult
-    func importShared(_ list: [RaceResult]) -> Int {
+    /// `markImported` — принятые с другого телефона («Сохранить к себе» без вашей тренировки); своя копия и
+    /// результаты, которые тренер сам принял в свою тренировку, остаются своими (проверка 09.12.2026).
+    func importShared(_ list: [RaceResult], markImported: Bool = true) -> Int {
         let have = Set(items.map(\.id))
-        let new = list.filter { !have.contains($0.id) }.map { r -> RaceResult in var r = r; r.imported = true; return r }
+        let new = list.filter { !have.contains($0.id) }.map { r -> RaceResult in var r = r; if markImported { r.imported = true }; return r }
         guard !new.isEmpty else { return 0 }
         items = (items + new).sorted { $0.date > $1.date }
         save()
@@ -507,10 +509,12 @@ final class ResultsStore: ObservableObject {
         autoEndedAt = defaults.object(forKey: Self.autoEndedKey) as? Date
         afterEndDismissed = defaults.object(forKey: Self.afterEndDismissedKey) as? Date
         // Отметка «Не надо» из будущего (часы моста убежали в прежней сборке) прятала бы настоящие заезды.
+        // Обрезается до «сейчас», а не стирается: отклонённое остаётся отклонённым.
         if let d = afterEndDismissed, d > Date().addingTimeInterval(Self.clockSlack) {
-            afterEndDismissed = nil
-            defaults.removeObject(forKey: Self.afterEndDismissedKey)
+            afterEndDismissed = Date()
+            defaults.set(afterEndDismissed, forKey: Self.afterEndDismissedKey)
         }
+        dismissedIDs = Set((defaults.stringArray(forKey: Self.dismissedIDsKey) ?? []).compactMap(UUID.init(uuidString:)))
         verifiedUntil = defaults.object(forKey: Self.verifiedUntilKey) as? Date
         // Один раз запомнить дни с записями «на день» прежних версий (запасные для тренировок того дня).
         if let saved = defaults.stringArray(forKey: Self.legacyConditionDaysKey) {
@@ -654,6 +658,8 @@ final class ResultsStore: ObservableObject {
         defaults.removeObject(forKey: Self.autoEndedKey)
         afterEndDismissed = nil
         defaults.removeObject(forKey: Self.afterEndDismissedKey)
+        dismissedIDs = []
+        defaults.removeObject(forKey: Self.dismissedIDsKey)
         setVerified(nil)
     }
 
@@ -721,6 +727,15 @@ final class ResultsStore: ObservableObject {
     @Published private(set) var verifiedUntil: Date?
     static let verifiedUntilKey = "training.verifiedUntil"
 
+    /// Заезд удалили или спортсмена убрали с трассы — отметка «шла без перерыва до…» опускается до последнего
+    /// оставшегося своего заезда: удалённый ложный сигнал не склеивает утро с вечером (проверка 09.12.2026).
+    /// Старты тех, кто на трассе, проверка всё равно учитывает сама.
+    func recheckVerified() {
+        guard isTrainingActive, let v = verifiedUntil else { return }
+        let m = Self.ownActivityDates(currentItems).filter { $0 <= v }.max() ?? trainingStart
+        if m < v { setVerified(Swift.max(m, trainingStart)) }
+    }
+
     private func setVerified(_ d: Date?) {
         verifiedUntil = d
         if let d { defaults.set(d, forKey: Self.verifiedUntilKey) } else { defaults.removeObject(forKey: Self.verifiedUntilKey) }
@@ -730,12 +745,14 @@ final class ResultsStore: ObservableObject {
     /// пошли снова (телефон был в кармане, проверка не успела). Конец — последний заезд перед перерывом; поздние
     /// заезды остаются после конца, и плашка предлагает начать с них новую тренировку. true — закончена.
     @discardableResult
-    func endIfIdle(activities: [Date], allowed: Bool, now: Date = Date()) -> Bool {
+    /// `raiseFloor` — поднимать отметку «шла без перерыва до…»: не в тренировке из одного демо, иначе демо потом
+    /// продлевало бы настоящую (проверка 09.12.2026).
+    func endIfIdle(activities: [Date], allowed: Bool, now: Date = Date(), raiseFloor: Bool = true) -> Bool {
         guard allowed, isTrainingActive else { return false }
         let floor = Swift.max(trainingStart, verifiedUntil ?? trainingStart)
         let chain = Self.activeUntil(start: floor, activities: activities, now: now)
         guard chain.broken || now.timeIntervalSince(chain.end) > Self.idleLimit else {
-            if chain.end > (verifiedUntil ?? .distantPast) { setVerified(chain.end) }
+            if raiseFloor, chain.end > (verifiedUntil ?? .distantPast) { setVerified(chain.end) }
             return false
         }
         endTraining(now: chain.end, auto: true)
@@ -763,8 +780,10 @@ final class ResultsStore: ObservableObject {
         guard let end = trainingEnd, autoEndedAt != nil, !isTrainingActive else { return false }
         let late = Self.activityDates(ownAfterAutoEnd(now: now, includeService: true)).filter { $0 > end }
             + starts.filter { $0 > end && $0 <= now.addingTimeInterval(Self.clockSlack) }
+        // Поверх записанной чужой тренировки не продолжаем; чужая позже первого позднего заезда не мешает (проверка
+        // 09.12.2026: свой поздний финиш навсегда оставался вне тренировки).
         guard let first = late.min(), first.timeIntervalSince(end) <= Self.idleLimit,
-              !recordedTrainingStarts(after: end) else { return false }
+              !recordedTrainingStarts(after: end, until: first) else { return false }
         trainingEnd = nil
         defaults.removeObject(forKey: Self.trainingEndKey)
         storeTrainings(pastTrainings.filter { $0.start != trainingStart })
@@ -794,12 +813,13 @@ final class ResultsStore: ObservableObject {
         }
         func runStart(_ r: RaceResult) -> Date { Self.activityDates([r]).min() ?? r.date }
         // Заезд, начатый до «Не надо» (тот, от кого уже отказались), не возвращает вопрос своим финишем.
-        let own = ownAfterAutoEnd(now: now, includeService: false).filter { $0.date > from && runStart($0) > from }
+        let gone = dismissedIDs
+        let own = ownAfterAutoEnd(now: now, includeService: false).filter { !gone.contains($0.id) && $0.date > from && runStart($0) > from }
         let fresh = starts.filter { $0 > from && $0 <= now.addingTimeInterval(Self.clockSlack) && now.timeIntervalSince($0) <= Self.idleLimit }
         let all = (own.map(runStart) + own.map(\.date) + fresh).sorted()
         guard var first = all.first else { return ([], 0, nil) }
         for (prev, next) in zip(all, all.dropFirst()) where next.timeIntervalSince(prev) > Self.idleLimit { first = next }
-        if first.timeIntervalSince(end) <= Self.idleLimit, !recordedTrainingStarts(after: end, until: now) { return ([], 0, nil) }
+        if first.timeIntervalSince(end) <= Self.idleLimit, !recordedTrainingStarts(after: end, until: first) { return ([], 0, nil) }
         return (own.filter { $0.date >= first }, fresh.filter { $0 >= first }.count, first)
     }
 
@@ -810,12 +830,17 @@ final class ResultsStore: ObservableObject {
     /// «Не надо»: всё, что пришло до этой минуты, остаётся вне тренировки; плашка вернётся только с новыми заездами.
     func dismissResultsAfterAutoEnd(now: Date = Date()) {
         guard trainingEnd != nil, autoEndedAt != nil else { return }
-        // Не раньше последнего показанного заезда: часы моста на пару минут впереди не возвращают вопрос.
-        let shown = ownAfterAutoEnd(now: now, includeService: false).map(\.date).max() ?? now
-        let d = Swift.max(now, shown)
-        afterEndDismissed = d
-        defaults.set(d, forKey: Self.afterEndDismissedKey)
+        // Момент нажатия и сами показанные заезды: запись с часами моста впереди не возвращает вопрос, а заезд,
+        // начатый после «Не надо», его вернёт (проверка 09.12.2026).
+        afterEndDismissed = now
+        defaults.set(now, forKey: Self.afterEndDismissedKey)
+        dismissedIDs.formUnion(ownAfterAutoEnd(now: now, includeService: false).map(\.id))
+        defaults.set(dismissedIDs.map(\.uuidString), forKey: Self.dismissedIDsKey)
     }
+
+    /// Заезды, от которых отказались «Не надо».
+    private(set) var dismissedIDs: Set<UUID> = []
+    static let dismissedIDsKey = "training.afterEndDismissedIDs"
 
     /// «Начать новую тренировку» с последней серии заездов после автоматического конца: её начало — первый
     /// результат или старт серии. Возвращает начало или nil, если таких заездов нет.
@@ -1150,6 +1175,7 @@ final class ResultsStore: ObservableObject {
         items.removeAll { ids.contains($0.id) }
         save()
         pruneVideos()
+        recheckVerified()
     }
 
     func items(for mode: String?) -> [RaceResult] {
@@ -1405,6 +1431,7 @@ final class ResultsStore: ObservableObject {
         items.remove(atOffsets: offsets)
         save()
         pruneVideos()
+        recheckVerified()
     }
 
     /// Удалить результаты с этими номерами записей (протокол дня во вкладке «Протокол», одна попытка).
@@ -1414,6 +1441,7 @@ final class ResultsStore: ObservableObject {
         items.removeAll { ids.contains($0.id) }
         save()
         pruneVideos()
+        recheckVerified()
     }
 
     func clear() {

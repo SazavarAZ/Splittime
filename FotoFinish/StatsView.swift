@@ -619,7 +619,8 @@ struct StatsView: View {
             didSetDefault = true
             // Тренировку не начинали — «Текущая» только сегодняшняя (как табло); сегодня пусто — последний день.
             let hasCurrent = results.trainingStart == .distantPast ? !results.boardItems.isEmpty : !results.currentItems.isEmpty
-            if initialCurrent || hasCurrent {
+            // Вкладка «Протокол» тоже: тренировку не начинали и сегодня пусто — последний день (проверка 09.12.2026).
+            if hasCurrent || remote != nil || (initialCurrent && results.trainingStart != .distantPast) {
                 current = true
             } else if day == nil, let latest = TrainingStats.trainingDays(results.items).first {
                 select(day: latest)
