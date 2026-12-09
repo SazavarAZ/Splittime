@@ -234,7 +234,7 @@ struct FotoFinishApp: App {
             }
             if saved != nil, let fromQueue {
                 if session.variant == .shortTrack, let s = saved { session.lapFinished(fromQueue, at: s.date) }
-                else { session.finished(fromQueue, at: saved?.date ?? Date()) }
+                else { session.finished(fromQueue, at: saved?.date ?? Date()); dropSensorGhosts() }
             }
             if let saved, fresh { announce(saved) }
             return saved != nil
@@ -512,7 +512,8 @@ struct FotoFinishApp: App {
                 session.started(bib, at: Date().addingTimeInterval(-(age ?? 0)), crossed: true)
             case .dnf(let bib):
                 guard session.onCourse.contains(where: { $0.bib == bib }) else { return }
-                session.pultDNF(bib)
+                // Пульт 2.3 шлёт «#u» за сошедшего не первым, когда тот станет первым у датчика; 2.2 — сразу.
+                session.pultDNF(bib, deferred: BLEManager.versionAtLeast(manager?.pult.firmware, 2, 3))
                 results.addManual("DNF", athlete: bib, mode: session.variant.title)
                 dropSensorGhosts()
             case .courseReset:
@@ -555,7 +556,7 @@ struct FotoFinishApp: App {
                     // Шорт-трек: финиш — круг, спортсмен остаётся на трассе (как и по строке датчика).
                     if let athlete {
                         if session.variant == .shortTrack { session.lapFinished(athlete, at: saved.date) }
-                        else { session.finished(athlete, at: saved.date) }
+                        else { session.finished(athlete, at: saved.date); dropSensorGhosts() }
                     }
                     liveFinish(saved)
                 } else if session.variant != .shortTrack,   // круг уже отмечен по строке датчика
@@ -563,6 +564,7 @@ struct FotoFinishApp: App {
                           let s = TimeParser.seconds(from: result),
                           results.items.prefix(20).contains(where: { $0.athlete == athlete && abs(($0.seconds ?? -1) - s) < 0.02 }) {
                     session.finished(athlete)
+                    dropSensorGhosts()
                 }
                 // В протоколе у этого финиша другой номер, чем записал пульт (его очередь разошлась с телефоном):
                 // поправить экран пульта и заново передать ему, кто на трассе (аудит 08.12.2026).

@@ -505,12 +505,16 @@ final class RaceSession: ObservableObject {
     /// ответит «DNF». Этот ответ — не сход: его надо пропустить (в течение нескольких секунд). Команд может быть
     /// несколько подряд — по одному ожиданию на каждую.
     private var skipSensorDNF: [Date] = []
+    /// Ответы датчика на «#u» пульта: без срока — пульт шлёт «#u», когда сам получит строку финиша, а мост при помехах
+    /// доставляет её пульту до ~12 с; 6 с телефона не хватало, и ответ записывался сходом едущего (проверяющий 09.12.2026).
+    /// Сбрасываются вместе с трассой.
+    private(set) var pultDNFReplies = 0
     func expectSensorDNF(now: Date = Date()) { skipSensorDNF.append(now.addingTimeInterval(6)) }
     func consumeSensorDNF(now: Date = Date()) -> Bool {
         skipSensorDNF.removeAll { $0 < now }
-        guard !skipSensorDNF.isEmpty else { return false }
-        skipSensorDNF.removeFirst()
-        return true
+        if !skipSensorDNF.isEmpty { skipSensorDNF.removeFirst(); return true }
+        if pultDNFReplies > 0 { pultDNFReplies -= 1; return true }
+        return false
     }
 
     // MARK: Очередь датчика в последовательном старте
@@ -538,6 +542,13 @@ final class RaceSession: ObservableObject {
         return false
     }
 
+    /// Первого у датчика сняли в приложении, а «#u» послать нельзя (нет связи): помнить его, чтобы «#u» ушёл потом.
+    func keepSensorGhost(_ bib: Int) {
+        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return }
+        sensorGhosts.removeAll { $0.bib == bib }
+        sensorGhosts.append((bib, crossed, false))
+    }
+
     /// Сколько «#u» послать сейчас: снятые раньше в приложении стали первыми у датчика. За сошедших с пульта «#u»
     /// шлёт пульт — телефон их не считает, только ждёт ответ датчика «DNF», чтобы не принять его за сход едущего.
     /// `canSend: false` — телефон сейчас не может слать датчику: свои сошедшие ждут, а сошедших с пульта
@@ -545,7 +556,7 @@ final class RaceSession: ObservableObject {
     func sensorGhostsToDrop(canSend: Bool = true, now: Date = Date()) -> Int {
         var n = 0
         while let head = sensorHead, let g = sensorGhosts.firstIndex(where: { $0.bib == head }) {
-            if sensorGhosts[g].byPult { expectSensorDNF(now: now) }
+            if sensorGhosts[g].byPult { pultDNFReplies += 1 }
             else if canSend { n += 1 }
             else { break }
             sensorGhosts.remove(at: g)
@@ -556,9 +567,11 @@ final class RaceSession: ObservableObject {
     /// Пульт сообщил сход («N»). Последовательный старт: пульт сам снимает спортсмена у датчика («#u» сразу, если
     /// он первый, иначе — когда станет первым), а датчик ответит «DNF». Раньше телефон этот ответ принимал за сход
     /// первого у датчика и записывал DNF тому, кто реально едет (проверяющий 09.12.2026).
-    func pultDNF(_ bib: Int, now: Date = Date()) {
+    /// `deferred: false` — старый пульт (2.2): «#u» он шлёт сразу, даже за не первого, — ответ ждём сейчас, а
+    /// своей очереди у датчика не держим (иначе ждали бы второй ответ, которого не будет).
+    func pultDNF(_ bib: Int, deferred: Bool = true, now: Date = Date()) {
         if variant == .turn, onCourse.contains(where: { $0.bib == bib && $0.crossedAt != nil }) {
-            if dropFromSensorQueue(bib, byPult: true) { expectSensorDNF(now: now) }
+            if !deferred || dropFromSensorQueue(bib, byPult: true) { pultDNFReplies += 1 }
         }
         remove(bib, at: now)
     }
@@ -586,6 +599,7 @@ final class RaceSession: ObservableObject {
     func clearCourse() {
         onCourse.removeAll()
         sensorGhosts.removeAll()
+        pultDNFReplies = 0
         recentlyFinished.removeAll()
         recentlyRemoved.removeAll()
         strayStart = nil

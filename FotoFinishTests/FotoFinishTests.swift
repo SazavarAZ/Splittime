@@ -231,6 +231,8 @@ final class ResultsTests: XCTestCase {
         let o = store.consider("40.00", athlete: 1, mode: "Classic", lastCommand: nil, now: old)!
         let shown = [store.consider("31.20", athlete: 3, mode: "Classic", lastCommand: nil, now: today)!]
         XCTAssertEqual(store.protocolDeletion(current: true, shown: shown, mode: nil).map(\.id), shown.map(\.id))
+        // Корзина на экране гонки без начатой тренировки — только сегодняшние, не вся история.
+        XCTAssertEqual(store.boardDeletion(mode: "Classic", now: today.addingTimeInterval(60)).map(\.id), shown.map(\.id))
         store.startNewTraining(deletePrevious: false, now: yesterday.addingTimeInterval(-60))
         let y = store.consider("32.40", athlete: 7, mode: "Classic", lastCommand: nil, now: yesterday)!
         let other = store.consider("29.10", athlete: 9, mode: "Slalom", lastCommand: nil, now: today)!
@@ -1127,9 +1129,11 @@ final class NewTrainingTests: XCTestCase {
         let reopened = ResultsStore(fileURL: url, defaults: defaults)
         XCTAssertFalse(reopened.isTrainingActive)
         XCTAssertEqual(reopened.currentItems.map(\.athlete), [1])
-        // Корзина в карточке «Результаты» удаляет с табло насовсем.
+        // Корзина в карточке «Результаты» удаляет с табло насовсем — только то, что на табло (поздний финиш после
+        // «Закончить» в числе окна не был и остаётся; проверяющий 09.12.2026).
+        XCTAssertEqual(reopened.boardDeletion(mode: "m").map(\.athlete), [1])
         reopened.removeBoardItems(mode: "m")
-        XCTAssertTrue(reopened.items.isEmpty)
+        XCTAssertEqual(reopened.items.map(\.athlete), [2])
         // Новая тренировка снова активна.
         reopened.startNewTraining(deletePrevious: false, now: t0.addingTimeInterval(40))
         XCTAssertTrue(reopened.isTrainingActive)
@@ -3134,9 +3138,26 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertTrue(s.consumeSensorDNF(now: t0))     // …а его ответ «DNF» — не сход № 3
         XCTAssertEqual(s.sensorHead, 3)
         s.pultDNF(3, now: t0)                          // первый: пульт шлёт «#u» сразу
-        XCTAssertTrue(s.consumeSensorDNF(now: t0))
+        XCTAssertTrue(s.consumeSensorDNF(now: t0.addingTimeInterval(20)))   // ответ пульту — без 6-секундного срока
         XCTAssertFalse(s.consumeSensorDNF(now: t0))
         XCTAssertTrue(s.onCourse.isEmpty)
+        // Старый пульт 2.2 шлёт «#u» сразу и за не первого: ответ ждём сейчас, своей очереди не держим.
+        for (i, b) in [4, 5].enumerated() { s.started(b, at: t0.addingTimeInterval(100 + Double(i) * 10), crossed: true) }
+        s.pultDNF(5, deferred: false, now: t0)
+        XCTAssertTrue(s.consumeSensorDNF(now: t0))
+        s.finished(4)
+        XCTAssertEqual(s.sensorGhostsToDrop(now: t0), 0)
+        XCTAssertFalse(s.consumeSensorDNF(now: t0))
+        // Ручной финиш первого без связи с датчиком — «#u» уйдёт, как только связь будет.
+        s.started(6, at: t0.addingTimeInterval(200), crossed: true)
+        XCTAssertTrue(s.dropFromSensorQueue(6))
+        s.keepSensorGhost(6); s.remove(6)
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: false, now: t0), 0)
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: true, now: t0), 1)
+        // Сброс трассы забывает ожидания ответов пульту.
+        s.started(7, at: t0.addingTimeInterval(300), crossed: true)
+        s.pultDNF(7, now: t0); s.clearCourse()
+        XCTAssertFalse(s.consumeSensorDNF(now: t0))
     }
 
     /// Отмена DNF возвращает спортсмена — за него «#u» уже не уйдёт.

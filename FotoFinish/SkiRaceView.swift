@@ -1437,15 +1437,18 @@ struct SkiRaceView: View {
         let place = session.onCourse.firstIndex(where: { $0.bib == s.bib }) ?? 0
         results.addHandFinish(BLEManager.demoTimeString(time), athlete: s.bib, mode: variant.title)
         offerUndoResult("Финиш № \(String(format: "%03d", s.bib))", starter: s, place: place)
-        if ble.canSendToSensor {
-            if variant.timerMode == .turn {
-                // Датчик ведёт очередь сам: снимаем у него этого спортсмена, иначе следующий финиш достанется ему.
-                // «#u» снимает у датчика первого — не первого снимем, когда он станет первым (аудит 08.12.2026).
-                if session.dropFromSensorQueue(s.bib) { session.expectSensorDNF(); ble.send(Cmd.dnf) }
-            } else if session.onCourse.count <= 1, !ble.pultHoldsSensor {
-                // Секундомер датчика больше не нужен — готов к следующему старту. Пока пульт ведёт старты — без сброса.
-                ble.send(Cmd.reset)
+        if variant.timerMode == .turn, !ble.demoMode {
+            // Датчик ведёт очередь сам: снимаем у него этого спортсмена, иначе следующий финиш достанется ему.
+            // «#u» снимает у датчика первого — не первого снимем, когда он станет первым (аудит 08.12.2026).
+            // Нет связи с датчиком — он остаётся в очереди «снять» и снимется, как только связь будет (проверяющий
+            // 09.12.2026: раньше без связи его не запоминали, и у датчика он оставался навсегда).
+            if session.dropFromSensorQueue(s.bib) {
+                if ble.canSendToSensor { session.expectSensorDNF(); ble.send(Cmd.dnf) }
+                else { session.keepSensorGhost(s.bib) }
             }
+        } else if ble.canSendToSensor, variant.timerMode != .turn, session.onCourse.count <= 1, !ble.pultHoldsSensor {
+            // Секундомер датчика больше не нужен — готов к следующему старту. Пока пульт ведёт старты — без сброса.
+            ble.send(Cmd.reset)
         }
         session.remove(s.bib)
         dropSensorGhosts()

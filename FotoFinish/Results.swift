@@ -318,21 +318,23 @@ final class ResultsStore: ObservableObject {
     func wasDeleted(seq: Int, text: String, near date: Date?) -> Bool {
         let t = text.trimmingCharacters(in: .whitespaces)
         let sec = TimeParser.seconds(from: t)
-        func same(_ d: DeletedLine) -> Bool {
-            if d.text == t || d.dsqFrom == t || (!t.isEmpty && (d.manualFrom?.hasSuffix(t) ?? false)) { return true }
-            // Финиш с пульта хранится с тысячными («31.482»), в журнале моста — сотые датчика («31.48»): как в `consider`.
-            if let a = sec, let b = d.raw { return abs(a - b) < 0.02 }
-            return false
+        func sameText(_ d: DeletedLine) -> Bool {
+            d.text == t || d.dsqFrom == t || (!t.isEmpty && (d.manualFrom?.hasSuffix(t) ?? false))
         }
-        // После «Очистить журнал» или с другим мостом номера записей идут заново: номер и время совпадут случайно —
-        // поэтому, если у записи есть дата, удалённый должен быть того же времени суток (±12 ч), иначе законную
-        // запись, пропущенную вживую, молча отбросили бы (проверяющий 09.12.2026).
+        // По номеру записи — только точная строка. После «Очистить журнал» или с другим мостом номера идут заново:
+        // если у записи есть дата, удалённый должен быть того же времени (±12 ч), иначе законную запись, пропущенную
+        // вживую, молча отбросили бы (проверяющий 09.12.2026).
         if deletedLines.contains(where: { d in
-            d.seq == seq && same(d) && (date.map { abs(d.date.timeIntervalSince($0)) < 12 * 3600 } ?? true)
+            d.seq == seq && sameText(d) && (date.map { abs(d.date.timeIntervalSince($0)) < 12 * 3600 } ?? true)
         }) { return true }
         guard let date else { return false }
+        // Без номера — строка или время заезда (финиш пульта хранится с тысячными «31.482», в журнале — сотые
+        // датчика «31.48»: допуск как в `consider`) и момент ±2 мин.
         guard let i = deletedLines.firstIndex(where: { d in
-            d.seq == nil && abs(d.date.timeIntervalSince(date)) < 120 && same(d)
+            guard d.seq == nil, abs(d.date.timeIntervalSince(date)) < 120 else { return false }
+            if sameText(d) { return true }
+            if let a = sec, let b = d.raw { return abs(a - b) < 0.02 }
+            return false
         }) else { return false }
         deletedLines[i].seq = seq
         saveDeleted()
@@ -357,7 +359,8 @@ final class ResultsStore: ObservableObject {
         let first = deletable.map(\.date).min() ?? trainingStart
         let n = days.count
         let word = (n % 10 == 1 && n % 100 != 11) ? "день" : ((2...4).contains(n % 10) && !(12...14).contains(n % 100)) ? "дня" : "дней"
-        return "Тренировка идёт с \(f.string(from: first)) — удалятся результаты за все её дни (\(n) \(word)), не только показанный. "
+        let verb = trainingEnd == nil ? "идёт" : "шла"
+        return "Тренировка \(verb) с \(f.string(from: first)) — удалятся результаты за все её дни (\(n) \(word)), не только показанный. "
     }
 
     /// Результаты текущей тренировки.
@@ -590,10 +593,24 @@ final class ResultsStore: ObservableObject {
     /// без номера, пришедшее после «Закончить», висело на табло и у родителей, хотя в итоге его нет (аудит 08.12.2026).
     var boardItems: [RaceResult] { items.filter { inCurrentTraining($0.date) } }
 
-    /// Удалить результаты с табло насовсем (без сохранения в истории).
-    func removeBoardItems(mode: String? = nil) {
-        rememberDeleted(items.filter { $0.date >= trainingStart && (mode == nil || $0.mode == mode) })
-        items.removeAll { $0.date >= trainingStart && (mode == nil || $0.mode == mode) }
+    /// Что удалит корзина «Удалить результаты текущей тренировки» на экране гонки — ровно то, что на табло и в числе
+    /// окна: тренировка (с учётом «Закончить»). Раньше удалялось всё с начала тренировки, вместе с поздними финишами
+    /// после «Закончить», которых в числе не было; а если тренировку ни разу не начинали — вся история вида
+    /// (проверяющий 09.12.2026). Без начатой тренировки — только сегодняшние.
+    func boardDeletion(mode: String? = nil, now: Date = Date(), calendar: Calendar = .current) -> [RaceResult] {
+        if trainingStart == .distantPast {
+            let today = calendar.startOfDay(for: now)
+            return items.filter { $0.date >= today && (mode == nil || $0.mode == mode) }
+        }
+        return items(for: mode)
+    }
+
+    /// Удалить результаты с табло насовсем (без сохранения в истории) — см. `boardDeletion`.
+    func removeBoardItems(mode: String? = nil, now: Date = Date()) {
+        let ids = Set(boardDeletion(mode: mode, now: now).map(\.id))
+        guard !ids.isEmpty else { return }
+        rememberDeleted(items.filter { ids.contains($0.id) })
+        items.removeAll { ids.contains($0.id) }
         save()
         pruneVideos()
     }

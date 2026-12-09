@@ -376,11 +376,12 @@ struct ResultsBoardCard: View {
         }
         .fullScreenCover(isPresented: $showBoard) { FullScreenBoard(mode: mode) }
         .confirmationDialog("Удалить результаты текущей тренировки?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Удалить \(results.items(for: mode).count) — насовсем", role: .destructive) {
+            Button("Удалить \(results.boardDeletion(mode: mode).count) — насовсем", role: .destructive) {
                 results.removeBoardItems(mode: mode)
             }
         } message: {
-            Text("Они пропадут с табло и не останутся в «Статистике». Чтобы сохранить тренировку в истории, нажмите «Закончить тренировку».")
+            Text((results.trainingStart == .distantPast ? "Тренировку не начинали — удалятся результаты за сегодня. " : "")
+                 + "Они пропадут с табло и не останутся в «Статистике». Чтобы сохранить тренировку в истории, нажмите «Закончить тренировку».")
         }
     }
 }
