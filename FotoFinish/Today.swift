@@ -278,16 +278,25 @@ struct TodayTile: View {
 /// отставание лучшей попытки спортсмена от лучшей попытки ориентира, в процентах.
 enum SeasonSeries {
     /// Лучшая попытка каждого спортсмена по дням и режимам: ключ «ГГГГ-ММ-ДД|режим». Демо не в счёт.
-    static func perDay(_ all: [RaceResult], calendar: Calendar = .current) -> [Int: [String: Double]] {
+    /// `demo: true` — только демо-результаты (для знакомства с приложением, см. `days(for:real:demo:)`).
+    static func perDay(_ all: [RaceResult], demo: Bool = false, calendar: Calendar = .current) -> [Int: [String: Double]] {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
         var out: [Int: [String: Double]] = [:]
-        for r in all where r.demo != true {
+        for r in all where (r.demo == true) == demo {
             guard let b = r.athlete, let s = r.seconds else { continue }
             let k = f.string(from: calendar.startOfDay(for: r.date)) + "|" + r.mode
             let prev: Double = out[b]?[k] ?? Double.infinity
             out[b, default: [:]][k] = Swift.min(prev, s)
         }
         return out
+    }
+
+    /// Какие дни брать для спортсмена: настоящие; а если настоящих результатов у него нет совсем — демо, чтобы в демо
+    /// было видно, как работает сравнение (09.12.2026: в демо «Общих тренировок с ориентиром пока нет»). Как только
+    /// появятся настоящие, демо в прогресс не входит.
+    static func days(for bib: Int, real: [Int: [String: Double]], demo: [Int: [String: Double]]) -> (days: [Int: [String: Double]], isDemo: Bool) {
+        if (real[bib] ?? [:]).isEmpty, !(demo[bib] ?? [:]).isEmpty { return (demo, true) }
+        return (real, false)
     }
 
     /// Ориентир (выбранный тренером или ровесник) и отставание по общим дням.
@@ -398,6 +407,15 @@ private func knownYears(_ roster: RosterStore, _ results: ResultsStore) -> [Int:
     return y
 }
 
+/// Попытки «сегодня» для вкладки «Спортсмены» и карточки: текущая тренировка, а если в ней попыток ещё нет — все
+/// сегодняшние. Раньше только текущая тренировка: заезды дня до её начала (демо, прошлая тренировка) в карточке
+/// не показывались — «Сегодня ещё не ехал», хотя в «Протоколе» за день они есть (09.12.2026).
+func todayPool(_ results: ResultsStore, now: Date = Date(), calendar: Calendar = .current) -> [RaceResult] {
+    let current = results.currentItems
+    if !current.isEmpty { return current }
+    return results.items.filter { calendar.isDate($0.date, inSameDayAs: now) }
+}
+
 /// Строка под именем: год · сегодня X · N место · цель.
 private func athleteSubtitle(_ a: Athlete, best: Double?, place: Int?) -> String {
     var parts: [String] = []
@@ -447,11 +465,12 @@ struct AthletesTab: View {
     var body: some View {
         NavigationStack {
             List {
-                let today = TrainingStats(results.currentItems)
+                let today = TrainingStats(todayPool(results))
                 let ranked = today.athletes.filter { TrainingStats.isRanked($0) }
                 let years = knownYears(roster, results)
                 let benchmarks = AthleteBenchmark.all()
                 let days = SeasonSeries.perDay(results.items)
+                let demoDays = SeasonSeries.perDay(results.items, demo: true)
                 // Добавить спортсмена и отметить, кто сегодня, — вверху, над списком (раньше было в самом низу, 08.12.2026).
                 Section {
                     if roster.source == .temporary {
@@ -472,7 +491,8 @@ struct AthletesTab: View {
                         NavigationLink { AthleteCardView(athlete: a) } label: {
                             let best = today.athletes.first { $0.athlete == a.bib }?.times.min()
                             let place = ranked.firstIndex { $0.athlete == a.bib }.map { $0 + 1 }
-                            let series = SeasonSeries.compute(bib: a.bib, days: days, years: years, benchmark: benchmarks[a.bib])
+                            let series = SeasonSeries.compute(bib: a.bib, days: SeasonSeries.days(for: a.bib, real: days, demo: demoDays).days,
+                                                              years: years, benchmark: benchmarks[a.bib])
                             HStack(spacing: 12) {
                                 AthleteAvatar(athlete: a)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -520,12 +540,15 @@ struct AthleteCardView: View {
     @State private var editGoal = false
 
     var body: some View {
-        let mine = results.currentItems.filter { $0.athlete == athlete.bib }.sorted { $0.date < $1.date }
-        let today = TrainingStats(results.currentItems)
+        let pool = todayPool(results)
+        let mine = pool.filter { $0.athlete == athlete.bib }.sorted { $0.date < $1.date }
+        let today = TrainingStats(pool)
         let ranked = today.athletes.filter { TrainingStats.isRanked($0) }
         let place = ranked.firstIndex { $0.athlete == athlete.bib }.map { $0 + 1 }
         let best = mine.compactMap(\.seconds).min()
-        let series = SeasonSeries.compute(bib: athlete.bib, all: results.items, years: knownYears(roster, results),
+        let source = SeasonSeries.days(for: athlete.bib, real: SeasonSeries.perDay(results.items),
+                                       demo: SeasonSeries.perDay(results.items, demo: true))
+        let series = SeasonSeries.compute(bib: athlete.bib, days: source.days, years: knownYears(roster, results),
                                           benchmark: AthleteBenchmark.ref(athlete.bib))
         let refName: String? = series.ref.map(refTitle)
         List {
@@ -567,7 +590,7 @@ struct AthleteCardView: View {
                         .padding(.vertical, 6)
                 }
                 if let last = series.gaps.last, let refName {
-                    Text(gapSummary(refName: refName, count: series.gaps.count, last: last.gap))
+                    Text(gapSummary(refName: refName, count: series.gaps.count, last: last.gap) + (source.isDemo ? " По демо-результатам." : ""))
                         .font(.footnote).foregroundStyle(Theme.secondary)
                 } else {
                     Text(refName == nil ? "Выберите ориентир — ровесника или чуть старше." : "Общих тренировок с ориентиром пока нет.")

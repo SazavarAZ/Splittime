@@ -2796,6 +2796,22 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(SeasonSeries.perDay(items)[3]?.count, 2)
     }
 
+    /// 09.12.2026: в демо сравнение с ориентиром работает по демо-результатам, пока настоящих нет; настоящие их вытесняют.
+    func testSeasonSeriesFallsBackToDemoOnlyWithoutRealResults() {
+        let d = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        var demo = [RaceResult(date: d, athlete: 3, mode: "Лыжи", text: "31.00", demo: true),
+                    RaceResult(date: d, athlete: 7, mode: "Лыжи", text: "30.00", demo: true)]
+        let real = SeasonSeries.perDay(demo), demoDays = SeasonSeries.perDay(demo, demo: true)
+        XCTAssertNil(real[3])
+        let pick = SeasonSeries.days(for: 3, real: real, demo: demoDays)
+        XCTAssertTrue(pick.isDemo)
+        let s = SeasonSeries.compute(bib: 3, days: pick.days, years: [:], benchmark: 7)
+        XCTAssertEqual(s.gaps.count, 1)
+        XCTAssertEqual(s.gaps[0].gap, (31.0 / 30.0 - 1) * 100, accuracy: 0.001)
+        demo.append(RaceResult(date: d.addingTimeInterval(-86400), athlete: 3, mode: "Лыжи", text: "32.00"))
+        XCTAssertFalse(SeasonSeries.days(for: 3, real: SeasonSeries.perDay(demo), demo: SeasonSeries.perDay(demo, demo: true)).isDemo)
+    }
+
     @MainActor func testGoTrainingClosesSheetAndOpensFirstTab() {
         let hub = HubController()
         hub.tab = 3; hub.todayOpen = true
