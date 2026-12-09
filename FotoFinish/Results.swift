@@ -115,6 +115,13 @@ final class ResultsStore: ObservableObject {
     private let defaults: UserDefaults
     static let trainingKey = "training.start"
     static let trainingEndKey = "training.end"
+    static let pastTrainingsKey = "training.past"
+
+    /// Начало и конец тренировки.
+    struct TrainingSpan: Codable, Equatable { let start: Date; let end: Date }
+    /// Прошлые тренировки (09.12.2026): за день их может быть несколько на разных склонах — утром один, вечером
+    /// другой, и время разных тренировок не сравнивается. Тренировки до этой версии здесь не записаны.
+    @Published private(set) var pastTrainings: [TrainingSpan] = []
 
     /// Тренировка начата и ещё не закончена.
     var isTrainingActive: Bool { trainingStart != .distantPast && trainingEnd == nil }
@@ -261,6 +268,10 @@ final class ResultsStore: ObservableObject {
         self.defaults = defaults
         trainingStart = defaults.object(forKey: Self.trainingKey) as? Date ?? .distantPast
         trainingEnd = defaults.object(forKey: Self.trainingEndKey) as? Date
+        if let data = defaults.data(forKey: Self.pastTrainingsKey),
+           let p = try? JSONDecoder().decode([TrainingSpan].self, from: data) {
+            pastTrainings = p
+        }
         if let data = defaults.data(forKey: Self.conditionsKey),
            let c = try? JSONDecoder().decode([String: TrainingConditions].self, from: data) {
             conditionsByDay = c
@@ -380,6 +391,8 @@ final class ResultsStore: ObservableObject {
             items.removeAll()
             save()
         }
+        // Новая тренировка поверх идущей — прошлая кончилась сейчас.
+        if trainingStart != .distantPast { rememberTraining(TrainingSpan(start: trainingStart, end: trainingEnd ?? now)) }
         trainingStart = now
         defaults.set(now, forKey: Self.trainingKey)
         trainingEnd = nil
@@ -391,6 +404,15 @@ final class ResultsStore: ObservableObject {
         guard isTrainingActive else { return }
         trainingEnd = now
         defaults.set(now, forKey: Self.trainingEndKey)
+        rememberTraining(TrainingSpan(start: trainingStart, end: now))
+    }
+
+    private func rememberTraining(_ span: TrainingSpan) {
+        guard span.end >= span.start else { return }
+        pastTrainings.removeAll { $0.start == span.start }
+        pastTrainings.append(span)
+        if pastTrainings.count > 1000 { pastTrainings.removeFirst(pastTrainings.count - 1000) }
+        if let data = try? JSONEncoder().encode(pastTrainings) { defaults.set(data, forKey: Self.pastTrainingsKey) }
     }
 
     /// Решить, считать ли строку датчика результатом, и если да — записать.

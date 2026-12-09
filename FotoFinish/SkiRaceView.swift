@@ -1165,6 +1165,8 @@ struct SkiRaceView: View {
             } message: {
                 Text(endTrainingNote)
             }
+            // Пришёл финиш, пока открыто подтверждение, — карточка исчезла; через 2 ч оно не должно открыться само.
+            .onDisappear { confirmIdleEnd = false }
         }
     }
 

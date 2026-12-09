@@ -2857,6 +2857,60 @@ final class ScoreboardTests: XCTestCase {
         let after = TodayAttempts(items: ended, trainingStart: start, trainingEnd: now.addingTimeInterval(-38 * 60), now: now, calendar: cal)
         XCTAssertEqual(after.attempts[8]?.map(\.text), ["30.00"])           // есть в тренировке
         XCTAssertEqual(after.places[10], 1)                                 // до начала — свой рейтинг
+        // Ехал только до тренировки и после «Закончить» — показываются попытки той части, где был последний заезд.
+        let both = [r(50, 12, "30.00"), r(10, 12, "32.00"), r(9, 13, "31.00")]
+        let ba = TodayAttempts(items: both, trainingStart: start, trainingEnd: now.addingTimeInterval(-30 * 60), now: now, calendar: cal)
+        XCTAssertEqual(ba.attempts[12]?.map(\.text), ["32.00"])
+        XCTAssertEqual(ba.places[12], 2); XCTAssertEqual(ba.places[13], 1)
+        // Последний заезд — DNF в другом виде: в карточке лыжное время, а не один DNF.
+        let dnf = [r(30, 14, "28.00"), r(20, 14, "DNF", mode: "Сноуборд")]
+        let d = TodayAttempts(items: dnf, trainingStart: start, trainingEnd: nil, now: now, calendar: cal)
+        XCTAssertEqual(d.attempts[14]?.map(\.text), ["28.00"])
+        XCTAssertEqual(d.best(14), 28.0)
+        // Утром A, B, C ехали вне записанных тренировок, потом A — в текущей: его утреннее время в утреннем рейтинге.
+        let morning = [r(200, 21, "30.00"), r(199, 22, "31.00"), r(198, 23, "32.00"), r(10, 21, "29.00")]
+        let mm = TodayAttempts(items: morning, trainingStart: start, trainingEnd: nil, now: now, calendar: cal)
+        XCTAssertEqual(mm.places[22], 2); XCTAssertEqual(mm.places[23], 3); XCTAssertEqual(mm.attempts[21]?.map(\.text), ["29.00"])
+    }
+
+    // 09.12.2026: за день несколько тренировок на разных склонах — их время не сравнивается.
+    func testTodayAttemptsSeparateTrainingsOfDay() {
+        let cal = Calendar.current
+        let now = cal.date(bySettingHour: 19, minute: 0, second: 0, of: Date())!
+        func at(_ h: Int, _ m: Int) -> Date { cal.date(bySettingHour: h, minute: m, second: 0, of: now)! }
+        let morning = ResultsStore.TrainingSpan(start: at(9, 0), end: at(11, 0))
+        let day = ResultsStore.TrainingSpan(start: at(13, 0), end: at(15, 0))
+        let items = [
+            RaceResult(date: at(9, 30), athlete: 1, mode: "Лыжи", text: "25.00"),    // утро: быстрый склон
+            RaceResult(date: at(9, 40), athlete: 2, mode: "Лыжи", text: "26.00"),
+            RaceResult(date: at(13, 30), athlete: 2, mode: "Лыжи", text: "40.00"),   // день: другой склон
+            RaceResult(date: at(13, 40), athlete: 3, mode: "Лыжи", text: "41.00"),
+            RaceResult(date: at(18, 30), athlete: 3, mode: "Лыжи", text: "35.00"),   // вечер: текущая
+        ]
+        let t = TodayAttempts(items: items, trainingStart: at(18, 0), trainingEnd: nil,
+                              pastTrainings: [morning, day], now: now, calendar: cal)
+        XCTAssertEqual(t.attempts[2]?.map(\.text), ["40.00"])        // только дневная, без утренней
+        XCTAssertEqual(t.places[2], 1)                                 // в дневной быстрее №3 (41.00)
+        XCTAssertEqual(t.attempts[1]?.map(\.text), ["25.00"])
+        XCTAssertEqual(t.places[1], 1)                                 // утром — среди утренних
+        XCTAssertEqual(t.attempts[3]?.map(\.text), ["35.00"])        // есть в текущей
+        XCTAssertEqual(t.places[3], 1)
+    }
+
+    func testPastTrainingsRemembered() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ResultsStore(fileURL: url, defaults: defaults)
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        store.startNewTraining(deletePrevious: false, now: t0)
+        XCTAssertTrue(store.pastTrainings.isEmpty)
+        store.endTraining(now: t0.addingTimeInterval(3600))
+        store.startNewTraining(deletePrevious: false, now: t0.addingTimeInterval(7200))
+        store.startNewTraining(deletePrevious: false, now: t0.addingTimeInterval(9000))   // поверх идущей
+        XCTAssertEqual(store.pastTrainings, [.init(start: t0, end: t0.addingTimeInterval(3600)),
+                                             .init(start: t0.addingTimeInterval(7200), end: t0.addingTimeInterval(9000))])
+        XCTAssertEqual(ResultsStore(fileURL: url, defaults: defaults).pastTrainings.count, 2)   // переживает перезапуск
     }
 
     // 09.12.2026: тренировку без заездов больше 2 ч предлагается закончить — только ведущему телефону.
