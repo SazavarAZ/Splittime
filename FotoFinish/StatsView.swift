@@ -61,7 +61,49 @@ struct StatsView: View {
 
     /// Статистика — не больше чем за один день: «Все дни» убраны. Текущая тренировка, если она идёт
     /// с прошлого дня, показывается за её последний день.
+    /// Кэш на время отрисовки (09.12.2026): части дня и показанные результаты считались по 10 раз за отрисовку —
+    /// вдвое медленнее, чем раньше. Ключ — всё, от чего они зависят.
+    private final class Memo {
+        var key: [AnyHashable] = []
+        var filtered: [RaceResult] = []
+        var partsKey: [AnyHashable] = []
+        var parts: [TrainingBounds.Key] = []
+    }
+    @State private var memo = Memo()
+
+    private var memoBase: [AnyHashable] {
+        [results.revision, results.pastTrainings.count, results.trainingStart, results.trainingEnd ?? Date.distantPast,
+         mode ?? "", day ?? Date.distantPast, current, Calendar.current.startOfDay(for: Date())]
+    }
+
+    /// Показанные результаты: один вид гонки (при нескольких видах «Все виды» не ранжирует их вместе —
+    /// см. `modeChoices`), без демо при настоящих.
     private var filtered: [RaceResult] {
+        if remote != nil { return RaceResult.withoutDemoIfReal(computeFiltered(mode: mode)) }   // онлайн — мало и меняется
+        let key = memoBase + [part.map { AnyHashable($0) } ?? AnyHashable(0)]
+        if key == memo.key { return memo.filtered }
+        let value = RaceResult.withoutDemoIfReal(computeFiltered(mode: mode))
+        memo.key = key
+        memo.filtered = value
+        return value
+    }
+
+    /// Виды гонки показанного периода (без учёта выбранного вида), последний по времени — первым.
+    private var periodModes: [String] {
+        var out: [String] = []
+        for r in computeFiltered(mode: nil).sorted(by: { $0.date > $1.date }) where !out.contains(r.mode) { out.append(r.mode) }
+        return out
+    }
+
+    /// В периоде несколько видов, а выбраны «Все виды» — показать вид последнего результата: места и выгрузки
+    /// разных видов вместе не считаются (09.12.2026: челнок за 9,8 с вставал первым среди лыжников).
+    private func ensureSingleMode() {
+        guard mode == nil else { return }
+        let modes = periodModes
+        if modes.count > 1 { mode = modes.first }
+    }
+
+    private func computeFiltered(mode: String?) -> [RaceResult] {
         if let remote { return remote.filter { mode == nil || $0.mode == mode } }
         let cal = Calendar.current
         let bounds = results.bounds
@@ -78,11 +120,23 @@ struct StatsView: View {
         }
     }
 
+    /// Пример тренировки (демо) ложится в последние 50 минут: только если там нет ни тренировки, ни настоящих
+    /// результатов — иначе демо попало бы к ним.
+    private var canShowSample: Bool {
+        let since = Date().addingTimeInterval(-ResultsStore.sampleWindow)
+        return !results.isTrainingActive && (results.trainingEnd ?? .distantPast) < since
+            && !results.items.contains { !$0.isDemo && $0.date > since }
+    }
+
     /// Части выбранного дня (с учётом выбранного вида): тренировки и промежутки вне тренировок.
     private var dayParts: [TrainingBounds.Key] {
         guard !current, remote == nil, let day else { return [] }
+        if memo.partsKey == memoBase { return memo.parts }
         let items = mode == nil ? results.items : results.items.filter { $0.mode == mode }
-        return results.bounds.parts(of: day, in: items)
+        let value = results.bounds.parts(of: day, in: items)
+        memo.partsKey = memoBase
+        memo.parts = value
+        return value
     }
 
     /// Показанная часть дня — считается при каждой отрисовке (09.12.2026): выбранная, если она ещё есть, иначе
@@ -146,11 +200,12 @@ struct StatsView: View {
         return Self.dayFormat.string(from: day) + (activePart.map { " · " + results.bounds.title($0) } ?? "")
     }
 
-    /// К чему относятся условия: показанная тренировка (условия — на тренировку), иначе выбранный день.
+    /// К чему относятся условия: показанная часть дня — по любому её результату (тренировка и её день; для
+    /// промежутка вне тренировок — сам день, а не полночь, которая могла попасть во вчерашнюю тренировку).
     private var conditionsDate: Date? {
         if remote != nil { return nil }
-        if let s = shownKey?.trainingStart { return s }
-        return current ? results.currentDay : day
+        if let d = filtered.first?.date { return d }
+        return current ? results.currentDay : day.map { $0.addingTimeInterval(12 * 3600) }
     }
     private var conditionsText: String { conditionsDate.map { results.conditions(for: $0).summary } ?? "" }
 
@@ -203,9 +258,9 @@ struct StatsView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("За выбранный период результатов нет. Статистика появится после первых попыток на вкладке «Тренировка».")
                                     .foregroundStyle(Theme.secondary)
-                                // Демо ложится в последние 50 минут — во время идущей тренировки оно смешалось бы
-                                // с её настоящими результатами (табло, итог, родители). Тогда кнопки нет (09.12.2026).
-                                if !results.isTrainingActive {
+                                // Демо ложится в последние 50 минут — во время тренировки, вскоре после неё или рядом
+                                // с настоящими результатами оно смешалось бы с ними. Тогда кнопки нет (09.12.2026).
+                                if canShowSample {
                                     Button {
                                         results.addSampleTraining()
                                         select(day: Calendar.current.startOfDay(for: Date()))
@@ -480,7 +535,8 @@ struct StatsView: View {
                     filterLabel(icon: current ? "stopwatch" : "calendar", text: current ? (results.trainingEnd == nil ? "Текущая тренировка" : "Последняя тренировка") : (day.map { Self.dayFormat.string(from: $0) } ?? "Выберите день"))
                 }
                 Menu {
-                    Button("Все виды") { mode = nil }
+                    // Несколько видов в периоде — «Все виды» не предлагаем: места разных видов не смешиваются.
+                    if periodModes.count <= 1 { Button("Все виды") { mode = nil } }
                     ForEach(RaceVariant.allCases) { v in
                         Button(v.title) { mode = v.title }
                     }
@@ -507,7 +563,12 @@ struct StatsView: View {
             mode = nil
             select(day: Calendar.current.startOfDay(for: d))
             hub.statsDay = nil
+            ensureSingleMode()
         }
+        // Пришёл результат другого вида или выбран другой период — снова один вид (места не смешиваются).
+        .onReceive(results.$items) { _ in DispatchQueue.main.async { ensureSingleMode() } }
+        .onChange(of: day) { _ in ensureSingleMode() }
+        .onChange(of: current) { _ in ensureSingleMode() }
         .onAppear {
             // По умолчанию — текущая тренировка, если в ней уже есть попытки; иначе последний день.
             guard !didSetDefault else { return }
@@ -517,6 +578,7 @@ struct StatsView: View {
             } else if day == nil, let latest = TrainingStats.trainingDays(results.items).first {
                 select(day: latest)
             }
+            ensureSingleMode()
         }
     }
 

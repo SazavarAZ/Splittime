@@ -226,7 +226,9 @@ struct LiveAthlete: Codable, Equatable {
         var out: [LiveAthlete] = []
         for b in bibs {
             let mine: [RaceResult] = current.filter { $0.athlete == b }.sorted { $0.date < $1.date }
-            let times: [Double] = mine.filter { $0.mode == shownMode[b] }.compactMap(\.seconds)
+            let shownRuns: [RaceResult] = mine.filter { $0.mode == shownMode[b] }
+            let shownCount: Int = shownRuns.count
+            let times: [Double] = shownRuns.compactMap(\.seconds)
             let last: RaceResult? = mine.last
             let days: [String: Double] = perDay[b] ?? [:]
             let keys: [String] = Array(days.keys.sorted().suffix(12))
@@ -252,7 +254,8 @@ struct LiveAthlete: Codable, Equatable {
             let refText: String? = ref.map { String(format: "%03d", $0) }
             out.append(LiveAthlete(bib: String(format: "%03d", b), name: displayName, best: best,
                                    last: lastText, lastAt: lastAt,
-                                   place: places[b], attempts: mine.count, finishes: mine.count,
+                                   // Попытки — в том же виде, что лучшее и место (09.12.2026).
+                                   place: places[b], attempts: shownCount, finishes: shownCount,
                                    onCourse: running,
                                    year: years[b], dayKeys: keys, dayTimes: dayTimes,
                                    ref: refText, season: season, seasonDays: seasonDays))

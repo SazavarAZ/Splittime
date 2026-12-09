@@ -437,7 +437,10 @@ struct BracketView: View {
             let ranked = CompetitionRules.qualification(c, results: results.items, group: { roster.athlete($0)?.group })
             if !ranked.isEmpty { return ranked }
         }
-        let ranked = TrainingStats(results.boardItems).athletes.filter { TrainingStats.isRanked($0) }.compactMap(\.athlete)
+        // Посев — по одному виду гонки (последнего результата) и без демо при настоящих (09.12.2026):
+        // челнок за 9,8 с не встаёт первым среди лыжников.
+        let board = RaceResult.latestModeOnly(RaceResult.withoutDemoIfReal(results.boardItems))
+        let ranked = TrainingStats(board).athletes.filter { TrainingStats.isRanked($0) }.compactMap(\.athlete)
         if !ranked.isEmpty { return ranked }
         return roster.active.athletes.map(\.bib).sorted()
     }

@@ -869,7 +869,8 @@ enum CompetitionPDF {
         let parts = [c.formatTitle, c.group.map { "группа \($0)" }, "\(c.attempts) \(c.attempts == 1 ? "попытка" : "попытки"), места \(c.rankingTitle)"]
         let data = PDFReport.make(TrainingStats(mine, fis: true), period: "\(c.name) · \(df.string(from: c.date))",
                                   discipline: parts.compactMap { $0 }.joined(separator: " · "),
-                                  conditions: results.conditions(for: results.currentDay).summary,
+                                  // Условия той тренировки, где было соревнование, а не идущей сейчас (09.12.2026).
+                                  conditions: results.conditions(for: mine.map(\.date).min() ?? c.date).summary,
                                   bySum: !c.ranksByBest, title: "Протокол соревнования", fis: true)
         let safe = c.name.replacingOccurrences(of: "/", with: "-")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол — \(safe).pdf")

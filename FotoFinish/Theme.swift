@@ -236,7 +236,9 @@ struct FullScreenBoard: View {
     @State private var flash = false
 
     var body: some View {
-        let items = remote.map { $0.sorted { $0.date > $1.date } } ?? results.items(for: mode)
+        // Табло сессии тренеров: вид гонки последнего результата и без смешения демо (09.12.2026).
+        let items = remote.map { RaceResult.sameKindAsLatest(RaceResult.latestModeOnly($0)).sorted { $0.date > $1.date } }
+            ?? results.items(for: mode)
         let stats = ResultStats(items)
         let ordered = order.apply(items)
         GeometryReader { geo in

@@ -474,6 +474,7 @@ struct CoachSessionWatchView: View {
     @EnvironmentObject var results: ResultsStore
     @Environment(\.dismiss) private var dismiss
     @State private var imported: Int?
+    @State private var confirmSave = false
     /// Телефон на финише: видео финиша, «Номер верный / Другой номер», DNF тем, кто на трассе.
     let finish: Bool
     @State private var showBoard = false
@@ -616,6 +617,22 @@ struct CoachSessionWatchView: View {
 
     struct Row: Identifiable { let result: RaceResult; let place: Int?; var id: UUID { result.id } }
 
+    private func saveToMe() {
+        imported = results.importShared(viewer.payload?.results ?? [])
+        if let p = viewer.payload { results.mergeTrainings(p.trainingsForImport) }
+    }
+
+    /// «Челночный бег», «Демо», «Лыжи / сноуборд · демо» — только если в сессии несколько видов или есть демо.
+    private func kindTag(_ r: RaceResult) -> String? {
+        let all = viewer.payload?.results ?? []
+        let several = Set(all.map(\.mode)).count > 1
+        let mixedDemo = all.contains { $0.isDemo } && all.contains { !$0.isDemo }
+        var parts: [String] = []
+        if several { parts.append(r.mode) }
+        if mixedDemo && r.isDemo { parts.append("демо") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private var ranked: [Row] {
         guard let p = viewer.payload else { return [] }
         // Места — среди лучших результатов каждого номера в том же виде гонки, демо отдельно от настоящих
@@ -707,6 +724,8 @@ struct CoachSessionWatchView: View {
                                     .foregroundStyle(place == 1 ? Theme.best : Theme.secondary)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(r.athleteLabel)
+                                    // Места считаются внутри вида и отдельно для демо — подпись, чтобы два «1» были понятны.
+                                    if let tag = kindTag(r) { Text(tag).font(.caption2).foregroundStyle(Theme.secondary) }
                                     if let sp = r.splitsText { Text(sp).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary) }
                                 }
                                 Spacer()
@@ -741,10 +760,17 @@ struct CoachSessionWatchView: View {
                     }
                     Section {
                         Button {
-                            imported = results.importShared(viewer.payload?.results ?? [])
-                            if let p = viewer.payload { results.mergeTrainings(p.trainingsForImport) }
+                            // Своя тренировка идёт — по времени не отличить «та же тренировка с соседнего телефона»
+                            // от «другой склон в то же время»: спросить (решение Алексея 09.12.2026, вариант «б»).
+                            if results.isTrainingActive { confirmSave = true } else { saveToMe() }
                         } label: {
                             Label("Сохранить эти результаты к себе", systemImage: "square.and.arrow.down")
+                        }
+                        .confirmationDialog("У вас идёт своя тренировка", isPresented: $confirmSave, titleVisibility: .visible) {
+                            Button("Сохранить к себе") { saveToMe() }
+                            Button("Отмена", role: .cancel) {}
+                        } message: {
+                            Text("Результаты, пришедшие за время вашей тренировки, войдут в неё: на табло, в итог и в места — вместе с вашими. Если это другой склон, сначала нажмите «Закончить» и сохраните потом.")
                         }
                         if let n = imported {
                             Text(n == 0 ? "Новых результатов нет — всё уже сохранено." : "Добавлено в вашу статистику: \(n)")

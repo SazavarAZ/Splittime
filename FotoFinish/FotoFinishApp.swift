@@ -102,7 +102,9 @@ struct FotoFinishApp: App {
                                        trainings: store.map { s in
                                            let dates = items.map(\.date)
                                            guard let lo = dates.min(), let hi = dates.max() else { return [] }
-                                           return s.trainingsForBackup().filter { $0.start <= hi && lo <= $0.end }
+                                           // Конец идущей — последний результат, а не «сейчас»: иначе содержимое
+                                           // менялось бы каждые 3 с и сессия выгружалась бы в облако без изменений.
+                                           return s.trainingsForBackup(now: hi).filter { $0.start <= hi && lo <= $0.end }
                                        })
         }
         if CoachSessionHost.shared.sharing { CoachSessionHost.shared.enable(true) }

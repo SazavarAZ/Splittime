@@ -523,9 +523,14 @@ struct SkiRaceView: View {
     /// Итог идущей тренировки: лучший, результаты каждого и сравнение с его прошлой тренировкой.
     private func makeSummary() -> TrainingSummary? {
         // Демо с настоящими не смешивается: есть настоящие результаты — итог только по ним (09.12.2026).
-        let pool = RaceResult.withoutDemoIfReal(results.currentItems)
+        // За последний день тренировки (как табло): забытое «Закончить» не сводит в итог два дня и два склона.
+        let pool = RaceResult.withoutDemoIfReal(results.boardItems)
         var items = pool.filter { $0.mode == variant.title }
-        if items.isEmpty { items = pool }
+        // На экране выбран вид без результатов — итог по виду последнего результата, а не по всем сразу:
+        // виды гонки в одной таблице не ранжируются (проверка 09.12.2026).
+        if items.isEmpty, let lastMode = pool.max(by: { $0.date < $1.date })?.mode {
+            items = pool.filter { $0.mode == lastMode }
+        }
         let stats = TrainingStats(items)
         let ranked = stats.athletes.filter { $0.athlete != nil && $0.attempts > 0 }
         guard !ranked.isEmpty else { return nil }
@@ -536,7 +541,10 @@ struct SkiRaceView: View {
         let rows: [TrainingSummary.Row] = ranked.map { a in
             TrainingSummary.Row(bib: a.athlete ?? 0, label: a.label, best: a.best, attempts: a.attempts)
         }
-        return TrainingSummary(date: start == .distantPast ? Date() : start, mode: mode ?? variant.title, rows: rows,
+        // Дата итога — начало тренировки, а если её не закончили вчера — первый результат сегодняшнего дня.
+        let first = items.map(\.date).min() ?? Date()
+        let date = (start != .distantPast && Calendar.current.isDate(start, inSameDayAs: first)) ? start : first
+        return TrainingSummary(date: date, mode: mode ?? variant.title, rows: rows,
                                items: items, conditions: results.conditions(for: results.currentDay).summary)
     }
 
@@ -594,11 +602,7 @@ struct SkiRaceView: View {
             // Соревнование заканчивают в его карточке — «Закончить тренировку» оборвало бы только табло.
             if competitions.active == nil {
             Group {
-                if results.isTrainingActive && ble.isBridgeObserver {
-                    // Наблюдатель на мосту тренировку не заканчивает — это делает ведущий телефон (09.12.2026).
-                    Label("Закончит ведущий", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.subheadline).foregroundStyle(Theme.secondary).lineLimit(1).minimumScaleFactor(0.7)
-                } else if results.isTrainingActive {
+                if results.isTrainingActive {
                     HoldButton(title: "Закончить", systemImage: "stop.circle.fill") { endTraining() }
                 } else {
                     Button { confirmNewTraining = true } label: {
@@ -670,7 +674,9 @@ struct SkiRaceView: View {
     private func endTraining() {
         // «Я смотрю» — только просмотр. Кнопок «Закончить» в этой роли нет; это страховка от запроса
         // с другой вкладки, оставшегося с прежней роли.
-        guard role != .watch, !ble.isBridgeObserver else { return }
+        // Наблюдатель на мосту заканчивает свою тренировку на своём телефоне (на датчик ничего не уходит):
+        // «Закончить» на ведущем её не завершает, а без кнопки утро и вечер у него сливались (проверка 09.12.2026).
+        guard role != .watch else { return }
         let done = makeSummary()          // до окончания: считаем по идущей тренировке
         results.endTraining()
         summary = done
@@ -1608,20 +1614,26 @@ struct TrainingSummary: Identifiable {
     /// Имя страницы в хранилище: дата и случайный хвост, чтобы ссылку нельзя было подобрать.
     let slug: String = {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
         f.dateFormat = "yyyyMMdd-HHmm"
         let abc = Array("abcdefghijkmnpqrstuvwxyz23456789")
         return f.string(from: Date()) + "-" + String((0..<8).map { _ in abc.randomElement()! })
     }()
 
+    /// «9 декабря 2026, 18:00» — со временем начала: две тренировки одного дня различимы (09.12.2026).
     var dayText: String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
-        f.dateFormat = "d MMMM yyyy"
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "d MMMM yyyy, H:mm"
         return f.string(from: date)
     }
     var fileDay: String {
         let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "yyyy-MM-dd_HH-mm"
         return f.string(from: date)
     }
 
@@ -1669,10 +1681,7 @@ struct TrainingSummary: Identifiable {
 
     /// Текст для мессенджера.
     var text: String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ru_RU")
-        f.dateFormat = "d MMMM yyyy"
-        var lines = ["Тренировка \(f.string(from: date)) · \(mode)", ""]
+        var lines = ["Тренировка \(dayText) · \(mode)", ""]
         for (i, r) in rows.enumerated() {
             let time = r.best.map { TrainingStats.ruSeconds($0) } ?? "—"
             lines.append("\(i + 1). \(r.label) — \(time) (\(r.progressText))")

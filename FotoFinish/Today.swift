@@ -113,10 +113,6 @@ struct TrainingSettingsView: View {
                     // «Я смотрю» — только просмотр: закончить тренировку с этого телефона нельзя.
                     Label("Роль «Я смотрю»: закончить можно с телефона на старте.", systemImage: "eye")
                         .font(.footnote).foregroundStyle(Theme.secondary)
-                } else if results.isTrainingActive && ble.isBridgeObserver {
-                    // Наблюдатель на мосту: заканчивает ведущий телефон (09.12.2026).
-                    Label("Наблюдатель на мосту: закончит ведущий телефон.", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.footnote).foregroundStyle(Theme.secondary)
                 } else if results.isTrainingActive {
                     HoldButton(title: "Закончить тренировку", systemImage: "stop.circle.fill") {
                         // Заканчивает вкладка «Тренировка»: там же откроется итог тренировки.
@@ -706,7 +702,7 @@ struct MoreTab: View {
                              subtitle: "\(roster.master.athletes.count) в эталоне · добавить, изменить данные, импорт")
                     }
                     LazyVGrid(columns: columns, spacing: 10) {
-                        Button { showStats = true } label: { tile("chart.xyaxis.line", "Статистика", "за дни и сезон") }
+                        Button { showStats = true } label: { tile("chart.xyaxis.line", "Статистика", "по тренировкам") }
                         Button { hub.todayOpen = true } label: { tile("flag.checkered", "Тренировка и соревнование", "настройки, старт-лист") }
                         NavigationLink { TrialRunView() } label: { tile("figure.skiing.downhill", "Пробный заезд", "калитка → финиш") }
                         NavigationLink { ReadinessScreen() } label: { tile("checkmark.shield.fill", "Готовность", "мост, датчики, заряд") }
