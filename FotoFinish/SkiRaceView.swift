@@ -280,20 +280,22 @@ struct SkiRaceView: View {
                                 isPresented: Binding(get: { dnfCandidate != nil }, set: { if !$0 { dnfCandidate = nil } }),
                                 titleVisibility: .visible) {
                 Button("Записать DNF", role: .destructive) {
-                    if sensorQueue, let s = dnfCandidate, s.crossedAt != nil, session.sensorHead == s.bib {
+                    if sensorQueue, let s = dnfCandidate, s.crossedAt != nil, session.sensorHead == s.bib, ble.canSendToSensor {
                         // Он первый в очереди датчика: датчик снимет его и ответит «DNF» — запись в протокол сделает его ответ.
                         ble.send(Cmd.dnf)
                     } else if let s = dnfCandidate {
                         // Последовательный старт, сходит не первый: «#u» сняло бы у датчика первого. Записываем сами,
-                        // а у датчика он снимется, когда станет первым (аудит 08.12.2026).
-                        if sensorQueue {
-                            if ble.isBridgeObserver { session.leaveToLeader(s.bib) } else { _ = session.dropFromSensorQueue(s.bib) }
-                        }
+                        // а у датчика он снимется, когда станет первым (аудит 08.12.2026). Первый, а слать датчику
+                        // нельзя (наблюдатель, нет связи) — тоже записываем сами: снимет ведущий или «#u» потом
+                        // (проверка 10.12.2026: кнопка ничего не делала).
                         let place = session.onCourse.firstIndex(where: { $0.bib == s.bib }) ?? 0
                         if ble.demoMode { ble.demoTakeRun(at: place) }
                         let alone = session.onCourse.count <= 1
-                        session.remove(s.bib)
-                        resetSensorIfCourseEmpty(alone)
+                        _ = session.release(s.bib, started: true, live: !ble.demoMode, canSend: false,
+                                            observer: ble.isBridgeObserver, mayReset: false)
+                        // Лыжи: последний на трассе — сброс датчику после окна «Отменить», иначе отмена вернула бы
+                        // спортсмена без времени датчика (проверка 10.12.2026).
+                        if alone { resetAfterUndoWindow() }
                         results.addManual("DNF", athlete: s.bib, mode: variant.title, demo: ble.demoMode)
                         if !ble.demoMode { offerUndoResult("DNF № \(String(format: "%03d", s.bib))", starter: s, place: place) }
                         dropSensorGhosts()
@@ -1127,7 +1129,7 @@ struct SkiRaceView: View {
                 if let w = waiting {
                     Button("Убрать с трассы") {
                         session.remove(w.bib)
-                        results.recheckVerified()
+                        results.recheckVerified(dropStarts: [w.startedAt])   // датчик старт не принял — он не стартовал
                         entry = String(w.bib)
                         zeroed = false
                         ble.clearStartRefusal()
@@ -1182,16 +1184,20 @@ struct SkiRaceView: View {
                         // Забытые в новую не переходят: стартовавшие до конца прошлой тренировки и те, кто стартовал до
                         // начала новой больше 2 ч назад (упал после «Не надо»). Кто стартовал недавно — едет
                         // (проверка 09.12.2026: давно забытый получал первый финиш новой тренировки).
+                        // Серия — на момент нажатия, не на момент отрисовки плашки (проверка 10.12.2026).
+                        let now = Date()
+                        let live = ble.demoMode ? [] : session.onCourse.map(\.startedAt)
+                        let series = results.runsAfterAutoEnd(starts: live, now: now).start
+                        guard series != nil else { Haptics.error(); return }
                         if let end = results.trainingEnd {
-                            let now = Date()
                             for s in session.onCourse {
-                                let beforeSeries = runs.start.map { s.startedAt < $0 } ?? false
+                                let beforeSeries = series.map { s.startedAt < $0 } ?? false
                                 if s.startedAt <= end || (beforeSeries && now.timeIntervalSince(s.startedAt) > ResultsStore.idleLimit) {
                                     dropRider(s)
                                 }
                             }
                         }
-                        results.startTrainingFromResultsAfterAutoEnd(starts: starts)
+                        results.startTrainingFromResultsAfterAutoEnd(starts: live, now: now)
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                     }
                     .buttonStyle(.borderedProminent)
@@ -1530,12 +1536,24 @@ struct SkiRaceView: View {
     private func removeWithoutResult(_ s: Starter) {
         let step = session.release(s.bib, started: false, live: !ble.demoMode, canSend: ble.canSendToSensor,
                                    observer: ble.isBridgeObserver, mayReset: !ble.pultHoldsSensor && role != .watch)
+        // Его старт тренировку не держит: ложный старт утро с вечером не склеит.
+        results.recheckVerified(dropStarts: [s.startedAt] + (s.crossedAt.map { [$0] } ?? []))
         switch step {
         case .dropHead: ble.send(Cmd.dnf)
         case .reset: ble.send(Cmd.reset)
         case .none: break
         }
         dropSensorGhosts()
+    }
+
+    /// Сброс датчику, когда окно «Отменить» прошло, а трасса так и пуста (никто не стартовал, отмены не было).
+    private func resetAfterUndoWindow() {
+        let since = session.lastStartAt
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 5_500_000_000)
+            guard session.onCourse.isEmpty, session.lastStartAt == since else { return }
+            resetSensorIfCourseEmpty(true)
+        }
     }
 
     /// Лыжи: сняли последнего на трассе без финиша — датчик больше никого не ждёт. Не в последовательном старте
@@ -2171,8 +2189,6 @@ enum IdleTraining {
     static var graceUntil = Date.distantPast
     /// Когда была последняя проверка: давно — значит, телефон спал, и сначала нужна пауза.
     static var lastCheck = Date.distantPast
-    /// Список «На трассе» при прошлом изменении: кого убрали без результата (nil — ещё не видели).
-    static var course: [(bib: Int, at: Date)]?
 
     /// «Пришёл 1 заезд», «Пришло 5 заездов».
     static func cameText(_ n: Int) -> String {

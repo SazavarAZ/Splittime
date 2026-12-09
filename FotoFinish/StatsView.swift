@@ -194,11 +194,11 @@ struct StatsView: View {
         return parts.count == 1 ? parts.first : nil
     }
 
-    /// Выбрать день: показана будет последняя тренировка дня (время разных тренировок не смешивается).
     /// Вкладка «Протокол» открылась на прошлом дне, потому что сегодня было пусто: началась тренировка или пошли
     /// сегодняшние заезды — показать «Текущую».
     private func followTraining() {
-        guard let a = autoDay, !current else { return }
+        guard let a = autoDay else { return }
+        if current { autoDay = nil; return }   // тренер сам перешёл на «Текущую»
         guard day == a else { autoDay = nil; return }   // тренер сам выбрал другой период
         let started = results.trainingStart != .distantPast
         let hasCurrent = started ? !results.currentItems.isEmpty || results.isTrainingActive : !results.boardItems.isEmpty
@@ -210,6 +210,7 @@ struct StatsView: View {
         ensureSingleMode()
     }
 
+    /// Выбрать день: показана будет последняя тренировка дня (время разных тренировок не смешивается).
     private func select(day d: Date) {
         current = false
         day = d
@@ -704,7 +705,11 @@ struct StatsView: View {
     /// Удалить показанный протокол (см. `deletable`). Затем показать последний оставшийся день,
     /// чтобы экран не оставался пустым.
     private func deleteProtocol() {
-        results.delete(ids: Set(deletable.map(\.id)), recheck: !current)
+        // Удаляют протокол идущей тренировки («Текущая» или её часть в выбранном дне) — она идёт дальше: отметку
+        // «шла без перерыва до…» не опускаем (проверка 10.12.2026: в виде дня тренировка закрывалась на начале).
+        let ids = Set(deletable.map(\.id))
+        let running = results.isTrainingActive && results.currentItems.contains { ids.contains($0.id) }
+        results.delete(ids: ids, recheck: !running)
         if !current {
             if let d = TrainingStats.trainingDays(results.items).first { select(day: d) } else { day = nil; part = nil }
         }

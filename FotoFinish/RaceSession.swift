@@ -111,6 +111,7 @@ final class RaceSession: ObservableObject {
            let saved = try? JSONDecoder().decode([Starter].self, from: data) {
             onCourse = saved.filter { Date().timeIntervalSince($0.startedAt) < Self.courseMaxAge }
         }
+        loadGhosts()
     }
 
     private static let courseKey = "race.onCourse"
@@ -519,7 +520,7 @@ final class RaceSession: ObservableObject {
             }
             finished(new, at: Date())
         }
-        defer { if let l = leftSlot { sensorGhosts.removeAll { $0.bib == l.bib }; sensorGhosts.append((l.bib, l.at, false, nil)) } }
+        defer { if let l = leftSlot { sensorGhosts.removeAll { $0.bib == l.bib }; sensorGhosts.append((l.bib, l.at, false, false)) } }
         guard let old, !onCourse.contains(where: { $0.bib == old }),
               let k = recentlyFinished.lastIndex(where: { $0.starter.bib == old && abs($0.at.timeIntervalSince(finishAt)) <= 120 })
         else { return }
@@ -559,10 +560,40 @@ final class RaceSession: ObservableObject {
     /// уходит, когда они станут первыми. Раньше «#u» уходил сразу — датчик снимал первого, и DNF записывался
     /// первому на трассе, а не выбранному в диалоге (аудит 08.12.2026).
     /// `byPult` — сошёл с пульта: «#u» за него пошлёт сам пульт (2.3), телефон только ждёт ответ датчика «DNF».
-    /// `until` — снятый на наблюдателе: у датчика его снимет ведущий («#u»), ответ «DNF» — его, а не едущего.
-    /// Ждём до `until`: ведущий мог снять всех сбросом, и тогда ответа не будет (проверка 09.12.2026).
-    private(set) var sensorGhosts: [(bib: Int, crossedAt: Date, byPult: Bool, until: Date?)] = []
-    static let leaderGhostWait: TimeInterval = 15 * 60
+    /// `byLeader` — снятый на наблюдателе: у датчика его снимет ведущий («#u»), ответ «DNF» — его, а не едущего.
+    /// Ждём без срока (15 минут не хватало, если ведущий в кармане — проверка 10.12.2026): ожидание снимает ответ
+    /// «DNF», финиш, который датчик посчитал от его старта (`takeGhostFinish`), или очистка трассы.
+    /// Ожидания переживают перезапуск приложения.
+    private(set) var sensorGhosts: [(bib: Int, crossedAt: Date, byPult: Bool, byLeader: Bool)] = [] {
+        didSet { saveGhosts() }
+    }
+    static let ghostsKey = "race.sensorGhosts"
+    private func saveGhosts() {
+        let list = sensorGhosts.map { ["bib": $0.bib, "at": $0.crossedAt.timeIntervalSince1970, "pult": $0.byPult, "leader": $0.byLeader] as [String: Any] }
+        defaults.set(list, forKey: Self.ghostsKey)
+    }
+    private func loadGhosts() {
+        let list = defaults.array(forKey: Self.ghostsKey) as? [[String: Any]] ?? []
+        sensorGhosts = list.compactMap { d in
+            guard let bib = d["bib"] as? Int, let at = d["at"] as? Double else { return nil }
+            let date = Date(timeIntervalSince1970: at)
+            guard Date().timeIntervalSince(date) < Self.courseMaxAge else { return nil }
+            return (bib, date, d["pult"] as? Bool ?? false, d["leader"] as? Bool ?? false)
+        }
+    }
+
+    /// Финиш, который датчик посчитал от старта снятого в приложении (время заезда указывает на его старт): датчик
+    /// снял его у себя — ожидание «#u» или ответа ведущего больше не нужно. true — такой был.
+    @discardableResult
+    func takeGhostFinish(runTime: Double?, at now: Date) -> Bool {
+        guard variant == .turn, let runTime, runTime > 0 else { return false }
+        let expected = now.addingTimeInterval(-runTime)
+        guard let g = sensorGhosts.firstIndex(where: { abs($0.crossedAt.timeIntervalSince(expected)) <= Self.matchTolerance }),
+              !onCourse.contains(where: { s in s.allMarks.contains { abs($0.timeIntervalSince(expected)) < abs(sensorGhosts[g].crossedAt.timeIntervalSince(expected)) } })
+        else { return false }
+        sensorGhosts.remove(at: g)
+        return true
+    }
     /// Дольше этого на трассе не держим: при запуске такие забываются, старт пульта такой давности не заводится.
     static let courseMaxAge: TimeInterval = 3 * 3600
     static let slotNote = "датчик считал время от старта того, кто финишировал раньше (обгон, номер поправлен) — верное время резервное"
@@ -571,8 +602,7 @@ final class RaceSession: ObservableObject {
     var sensorHead: Int? { sensorHead(now: Date()) }
     func sensorHead(now: Date) -> Int? {
         let riders = onCourse.compactMap { s in s.sensorStart.map { (s.bib, $0) } }
-        let ghosts = sensorGhosts.filter { $0.until.map { $0 > now } ?? true }
-        return (riders + ghosts.map { ($0.bib, $0.crossedAt) }).min { $0.1 < $1.1 }?.0
+        return (riders + sensorGhosts.map { ($0.bib, $0.crossedAt) }).min { $0.1 < $1.1 }?.0
     }
 
     /// Что послать датчику, сняв спортсмена без финиша от датчика.
@@ -622,7 +652,7 @@ final class RaceSession: ObservableObject {
         guard variant == .turn, disownedArm == number, !onCourse.contains(where: { $0.bib == number }) else { return false }
         disownedArm = nil
         sensorGhosts.removeAll { $0.bib == number }
-        sensorGhosts.append((number, date, false, nil))
+        sensorGhosts.append((number, date, false, false))
         return true
     }
 
@@ -631,13 +661,12 @@ final class RaceSession: ObservableObject {
     func leaveToLeader(_ bib: Int, now: Date = Date()) {
         guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.sensorStart else { return }
         sensorGhosts.removeAll { $0.bib == bib }
-        sensorGhosts.append((bib, crossed, false, now.addingTimeInterval(Self.leaderGhostWait)))
+        sensorGhosts.append((bib, crossed, false, true))
     }
 
     /// Датчик ответил «DNF», а первым у него — уже снятый в приложении (ответ на чужое «#u»): ответ его, он
     /// уходит из очереди, никому не записывается. true — ответ поглощён.
     func consumeHeadGhost(now: Date = Date()) -> Bool {
-        sensorGhosts.removeAll { $0.until.map { $0 <= now } ?? false }
         guard let head = sensorHead(now: now), let g = sensorGhosts.firstIndex(where: { $0.bib == head }) else { return false }
         sensorGhosts.remove(at: g)
         return true
@@ -649,7 +678,7 @@ final class RaceSession: ObservableObject {
         guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.sensorStart else { return false }
         if sensorHead == bib { return true }
         sensorGhosts.removeAll { $0.bib == bib }
-        sensorGhosts.append((bib, crossed, byPult, nil))
+        sensorGhosts.append((bib, crossed, byPult, false))
         return false
     }
 
@@ -657,7 +686,7 @@ final class RaceSession: ObservableObject {
     func keepSensorGhost(_ bib: Int) {
         guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.sensorStart else { return }
         sensorGhosts.removeAll { $0.bib == bib }
-        sensorGhosts.append((bib, crossed, false, nil))
+        sensorGhosts.append((bib, crossed, false, false))
     }
 
     /// Сколько «#u» послать сейчас: снятые раньше в приложении стали первыми у датчика. За сошедших с пульта «#u»
@@ -666,9 +695,8 @@ final class RaceSession: ObservableObject {
     /// (за них шлёт пульт) это не держит.
     func sensorGhostsToDrop(canSend: Bool = true, now: Date = Date()) -> Int {
         var n = 0
-        sensorGhosts.removeAll { $0.until.map { $0 <= now } ?? false }
         while let head = sensorHead(now: now), let g = sensorGhosts.firstIndex(where: { $0.bib == head }) {
-            if sensorGhosts[g].until != nil { break }   // его снимет ведущий
+            if sensorGhosts[g].byLeader { break }   // его снимет ведущий
             if sensorGhosts[g].byPult { expectPultDNF(now: now) }
             else if canSend { n += 1 }
             else { break }

@@ -5188,8 +5188,7 @@ final class R81Tests: XCTestCase {
         XCTAssertEqual(BackupBundle(results: [], conditions: [d9: c, d8: c], trainings: []).legacyDays, [d8])
     }
 
-    // Наблюдатель в последовательном старте: снятый у себя ждёт ответа ведущего, ответ «DNF» — его, не едущего;
-    // без ответа через 15 мин забывается (r80-5, r80-4 #3).
+    // Наблюдатель в последовательном старте: снятый у себя ждёт ответа ведущего, ответ «DNF» — его, не едущего.
     func testObserverLeaderGhost() {
         let s = RaceSession(defaults: UserDefaults(suiteName: "tq-\(UUID().uuidString)")!)
         s.clearCourse(); s.variant = .turn
@@ -5202,9 +5201,11 @@ final class R81Tests: XCTestCase {
         XCTAssertTrue(s.consumeHeadGhost(now: t0 + 3720))
         XCTAssertEqual(s.sensorHead(now: t0 + 3720), 6)
         XCTAssertFalse(s.consumeHeadGhost(now: t0 + 3720))                      // DNF едущего — настоящий
+        // Без срока: ответ ведущего через час — всё равно его (10.12.2026); финиш от его старта тоже снимает ожидание.
         s.leaveToLeader(6, now: t0 + 3800); s.remove(6)
-        XCTAssertNil(s.sensorHead(now: t0 + 3800 + RaceSession.leaderGhostWait + 1))
-        XCTAssertFalse(s.consumeHeadGhost(now: t0 + 3800 + RaceSession.leaderGhostWait + 1))
+        XCTAssertEqual(s.sensorHead(now: t0 + 7400), 6)
+        XCTAssertTrue(s.takeGhostFinish(runTime: 4000, at: t0 + 3600 + 4000))
+        XCTAssertNil(s.sensorHead(now: t0 + 7700))
     }
 
     // Старт до текущей тренировки — забытый.
@@ -5213,7 +5214,7 @@ final class R81Tests: XCTestCase {
         let st = tmpStore()
         XCTAssertFalse(st.startedBeforeCurrentTraining(at(8)))
         st.startNewTraining(deletePrevious: false, now: at(9))
-        XCTAssertTrue(st.startedBeforeCurrentTraining(at(8.9)))
+        XCTAssertFalse(st.startedBeforeCurrentTraining(at(8.9)))   // прошлой тренировки нет — едет (10.12.2026)
         XCTAssertFalse(st.startedBeforeCurrentTraining(at(9.1)))
         st.addManual("30.00", athlete: 1, mode: "Лыжи", now: at(10))
         XCTAssertTrue(check(st, at(12.5)))
@@ -5359,5 +5360,100 @@ final class SensorReleaseTests: XCTestCase {
         XCTAssertEqual(s.onCourse.first { $0.bib == 2 }?.crossedAt, t0 + 8)
         XCTAssertEqual(s.finisherMatch(runTime: 40, at: t0 + 43).bib, 1)
         XCTAssertEqual(s.finisherMatch(runTime: 40, at: t0 + 48).bib, 2)
+    }
+}
+
+/// Девятый круг проверки (10.12.2026).
+final class R91Tests: XCTestCase {
+    private func day0() -> Date {
+        Calendar.current.date(bySettingHour: 0, minute: 0, second: 0, of: Date(timeIntervalSince1970: 1_750_000_000))!
+    }
+    private func tmpStore(_ ud: UserDefaults? = nil) -> ResultsStore {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return ResultsStore(fileURL: url, defaults: ud ?? UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+    }
+
+    // Датчик не работал: старты держат тренировку и после снятия «Сбросом»; «Не стартовал» убирает только свой старт.
+    func testNotedStartsHoldTraining() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        for k in 0..<8 { st.noteStarts([at(9.1 + Double(k) * 0.2)], now: at(9.1 + Double(k) * 0.2)) }   // до 10:30
+        XCTAssertFalse(st.endIfIdle(activities: st.trainingStarts, allowed: true, now: at(10.6)))
+        st.recheckVerified()                                   // сняли «Сбросом» — старты остаются
+        XCTAssertFalse(st.endIfIdle(activities: st.trainingStarts, allowed: true, now: at(12.2)))
+        XCTAssertTrue(st.isTrainingActive)
+        // ложный старт в 12:30, убран «Не стартовал» после вечернего старта в 14:20 — утро и вечер разделены
+        st.noteStarts([at(12.5)], now: at(12.5))
+        XCTAssertFalse(st.endIfIdle(activities: st.trainingStarts, allowed: true, now: at(12.6)))
+        st.noteStarts([at(14.3)], now: at(14.3))
+        XCTAssertFalse(st.endIfIdle(activities: st.trainingStarts, allowed: true, now: at(14.35)))
+        st.recheckVerified(dropStarts: [at(12.5)])
+        XCTAssertTrue(st.endIfIdle(activities: st.trainingStarts, allowed: true, now: at(14.4)))
+        XCTAssertEqual(st.trainingEnd, at(10.5))
+        st.startNewTraining(deletePrevious: false, now: at(15))
+        XCTAssertTrue(st.trainingStarts.isEmpty)
+    }
+
+    // «Не надо»: ушёл с трассы без результата — больше не отслеживается; второй «Не надо» не копит прежних.
+    func testDismissedRidersSettle() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: at(10))
+        XCTAssertTrue(st.endIfIdle(activities: ResultsStore.ownActivityDates(st.currentItems), allowed: true, now: at(12.5)))
+        st.dismissResultsAfterAutoEnd(riders: [5, 6], now: at(13))
+        st.addManual("DNF", athlete: 5, mode: "Лыжи", now: at(13.1))
+        st.settleDismissedRiders(onCourse: [])                 // № 5 сошёл (тот же заезд), № 6 убран без результата
+        XCTAssertTrue(st.dismissedRiders.isEmpty)
+        XCTAssertNil(st.runsAfterAutoEnd(now: at(13.2)).start)
+        st.addManual("DNF", athlete: 6, mode: "Лыжи", now: at(15))   // новый заезд № 6
+        XCTAssertEqual(st.runsAfterAutoEnd(now: at(15.1)).results.map(\.athlete), [6])
+        st.dismissResultsAfterAutoEnd(riders: [7], now: at(15.2))
+        XCTAssertEqual(st.dismissedRiders, [7])
+    }
+
+    // Сдвиг конца из-за принятой чужой тренировки двигает и время на пометке.
+    func testForeignShiftMovesAutoEndedAt() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: at(10))
+        XCTAssertTrue(st.endIfIdle(activities: ResultsStore.ownActivityDates(st.currentItems), allowed: true, now: at(12.02)))
+        st.mergeTrainings([ResultsStore.TrainingSpan(start: at(11), end: at(11.5))])
+        st.addManual("30.00", athlete: 2, mode: "Лыжи", now: at(10.5))
+        XCTAssertTrue(st.reopenIfContinued(now: at(12.2)))
+        XCTAssertEqual(st.autoEndedAt, at(10.5))
+    }
+
+    // Наблюдатель: тренировка у него ещё идёт, но перерыв больше 2 ч уже был — старт до перерыва забытый;
+    // оставленный «Начать» (стартовал после конца прошлой) — не забытый.
+    func testStartedBeforeCurrentTrainingByChain() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: at(11))
+        let acts = ResultsStore.ownActivityDates(st.currentItems) + [at(10.98), at(14)]
+        XCTAssertTrue(st.startedBeforeCurrentTraining(at(10.98), activities: acts, now: at(14.01)))
+        XCTAssertFalse(st.startedBeforeCurrentTraining(at(14), activities: acts, now: at(14.01)))
+        XCTAssertTrue(st.endIfIdle(activities: acts, allowed: true, now: at(14.02)))
+        XCTAssertNotNil(st.startTrainingFromResultsAfterAutoEnd(starts: [at(13.9), at(14)], now: at(14.05)))
+        XCTAssertFalse(st.startedBeforeCurrentTraining(at(13.5)))     // после конца прошлой — едет
+        XCTAssertTrue(st.startedBeforeCurrentTraining(at(10.5)))      // до конца прошлой — забытый
+    }
+
+    // Ожидания «#u» переживают перезапуск.
+    func testGhostsSurviveRelaunch() {
+        let ud = UserDefaults(suiteName: "gh-\(UUID().uuidString)")!
+        let s = RaceSession(defaults: ud)
+        s.clearCourse(); s.variant = .turn
+        let t0 = Date().addingTimeInterval(-600)
+        s.started(1, at: t0, crossed: true); s.started(2, at: t0 + 10, crossed: true)
+        s.leaveToLeader(1, now: t0 + 20); s.remove(1)
+        let re = RaceSession(defaults: ud); re.variant = .turn
+        XCTAssertEqual(re.sensorHead, 1)
+        XCTAssertTrue(re.consumeHeadGhost())
+        XCTAssertEqual(re.sensorHead, 2)
     }
 }

@@ -57,7 +57,7 @@ struct FotoFinishApp: App {
                 // продолжается сразу, а не на следующей ежеминутной проверке.
                 // После записи: издатель сообщает об изменении до того, как значение записано (проверка 09.12.2026).
                 .onReceive(results.$items) { _ in DispatchQueue.main.async { reopenIfContinued() } }
-                .onReceive(session.$onCourse) { _ in DispatchQueue.main.async { courseChanged(); reopenIfContinued() } }
+                .onReceive(session.$onCourse) { _ in DispatchQueue.main.async { noteCourseStarts(); reopenIfContinued() } }
                 // Раз в минуту: тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026).
                 .onReceive(idleTick) { _ in endIdleTraining() }
                 // QR общей сессии, отсканированный камерой iPhone: fotofinish://coach?…
@@ -86,11 +86,14 @@ struct FotoFinishApp: App {
         // держится демо-стартами, но отметку «шла до…» они не поднимают — иначе демо потом продлевало бы настоящую.
         // Без демо старты поднимают отметку и до первого результата (проверка 09.12.2026: датчик не работал, всех
         // убрали с трассы — тренировка кончалась в момент начала).
-        let real = results.currentItems.contains { !$0.isDemo && $0.imported != true }
-        let liveStarts = ble.demoMode && real ? [] : starts
-        let activities = ResultsStore.ownActivityDates(results.currentItems) + liveStarts
+        // Демо-результаты при выключенном демо тренировку не держат вовсе (проверка 10.12.2026: они поднимали отметку
+        // и потом продлевали настоящую).
+        let realItems = results.currentItems.filter { !$0.isDemo && $0.imported != true }
+        let demoOnly = ble.demoMode && realItems.isEmpty
+        let activities = (demoOnly ? ResultsStore.ownActivityDates(results.currentItems) + starts
+                                   : ResultsStore.activityDates(realItems) + (ble.demoMode ? [] : starts)) + results.trainingStarts
         let hadRiders = !session.onCourse.isEmpty
-        guard results.endIfIdle(activities: activities, allowed: allowed, now: now, raiseFloor: !ble.demoMode || real) else { return }
+        guard results.endIfIdle(activities: activities, allowed: allowed, now: now, raiseFloor: !demoOnly) else { return }
         // После перерыва уже снова катаются (пульт, телефон в кармане) — их не трогаем и датчик не сбрасываем: их
         // финиши придут после конца, и плашка предложит начать с них новую тренировку. Забытые до конца — снять.
         let end = results.trainingEnd ?? now
@@ -110,16 +113,13 @@ struct FotoFinishApp: App {
         results.reopenIfContinued(starts: session.onCourse.map(\.startedAt) + [parallel.realHeatStart].compactMap { $0 })
     }
 
-    /// Кого-то убрали с трассы без результата («Не стартовал», «Сброс» датчика, сброс с пульта, смена режима,
-    /// отмена старта) — отметка «шла без перерыва до…» опускается: ложный старт утро с вечером не склеит
-    /// (проверка 09.12.2026). Сравнивается с прошлым списком «На трассе».
-    private func courseChanged() {
-        let now = session.onCourse.map { (bib: $0.bib, at: $0.startedAt) }
-        defer { IdleTraining.course = now }
-        guard let before = IdleTraining.course else { return }
-        let gone = before.filter { b in !now.contains { $0.bib == b.bib && $0.at == b.at } }
-        let noResult = gone.contains { g in !results.items.prefix(400).contains { $0.athlete == g.bib && $0.date >= g.at } }
-        if noResult { results.recheckVerified() }
+    /// Старты тех, кто на трассе, — в тренировку: они держат её и после того, как спортсмена убрали без результата
+    /// («Сброс», «Убрать с трассы» — например, датчик не работал). Убирает старт только «Не стартовал»
+    /// (проверка 10.12.2026: снятие без результата опускало отметку до начала тренировки).
+    private func noteCourseStarts() {
+        results.settleDismissedRiders(onCourse: Set(session.onCourse.map(\.bib)))
+        guard !ble.demoMode else { return }
+        results.noteStarts(session.onCourse.flatMap { [$0.startedAt] + ($0.crossedAt.map { [$0] } ?? []) })
     }
 
     /// Снять с трассы забытых (стартовали до конца тренировки), не трогая тех, кто катается после перерыва.
@@ -446,7 +446,8 @@ struct FotoFinishApp: App {
             // (у ведущего такой записи нет; проверка 09.12.2026).
             if session.variant == .turn, ble.isBridgeObserver, line.trimmingCharacters(in: .whitespaces).uppercased() == "DNF",
                let bib = session.sensorHead, let s = session.onCourse.first(where: { $0.bib == bib }),
-               results.startedBeforeCurrentTraining(s.startedAt) {
+               results.startedBeforeCurrentTraining(s.startedAt, activities: ResultsStore.ownActivityDates(results.currentItems)
+                    + session.onCourse.map(\.startedAt) + results.trainingStarts) {
                 session.remove(bib)
                 dropSensorGhosts()
                 return
@@ -464,6 +465,9 @@ struct FotoFinishApp: App {
             // Момент прихода строки на мост, если мост прислал отметку (2.8), иначе — на телефон.
             let arrived = ble.lineArrivedAt
             let runTime = TimeParser.seconds(from: line)
+            // Время заезда указывает на старт снятого в приложении: датчик снял его у себя этим финишем — ожидание
+            // «#u» или ответа ведущего снимается (проверка 10.12.2026).
+            if session.variant == .turn { session.takeGhostFinish(runTime: runTime, at: arrived) }
             var match = queued ? session.finisherMatch(runTime: runTime, at: arrived, unsure: ble.lineUnsure) : nil
             // Финиш в запоздавшей пачке (Wi-Fi телефона пропадал, мост досылает старт и финиш вместе):
             // номер и момент финиша — по старту и времени заезда (проверено 05.12.2026: без этого — «Проверить номер»
