@@ -256,6 +256,9 @@ final class ResultsTests: XCTestCase {
         XCTAssertTrue(store.wasDeleted(seq: 5, text: "31.20", near: now.addingTimeInterval(5)))
         XCTAssertFalse(store.wasDeleted(seq: 5, text: "31.20", near: now.addingTimeInterval(3 * 86400)))   // журнал очищен, номера заново
         XCTAssertTrue(store.wasDeleted(seq: 9, text: "Fin: 00-00-28-48", near: now.addingTimeInterval(31)))
+        // Та же запись потом из «Загрузить всю историю с моста» — узнаётся по номеру и строке журнала.
+        XCTAssertTrue(store.wasDeleted(seq: 9, text: "Fin: 00-00-28-48", near: nil))
+        XCTAssertFalse(store.wasDeleted(seq: 9, text: "Fin: 00-00-28-49", near: nil))
         let dir = FinishVideoRecorder.directory
         let foreign = dir.appendingPathComponent("не-видео-\(UUID().uuidString).txt")
         try? "x".write(to: foreign, atomically: true, encoding: .utf8)
@@ -3154,6 +3157,10 @@ final class ScoreboardTests: XCTestCase {
         s.keepSensorGhost(6); s.remove(6)
         XCTAssertEqual(s.sensorGhostsToDrop(canSend: false, now: t0), 0)
         XCTAssertEqual(s.sensorGhostsToDrop(canSend: true, now: t0), 1)
+        // Ответ пульту ждётся 60 с, не до конца тренировки: потерянная строка «DNF» не глотает сход через 20 минут.
+        s.started(8, at: t0.addingTimeInterval(250), crossed: true)
+        s.pultDNF(8, now: t0)
+        XCTAssertFalse(s.consumeSensorDNF(now: t0.addingTimeInterval(61)))
         // Сброс трассы забывает ожидания ответов пульту.
         s.started(7, at: t0.addingTimeInterval(300), crossed: true)
         s.pultDNF(7, now: t0); s.clearCourse()

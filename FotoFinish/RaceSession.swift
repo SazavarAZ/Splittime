@@ -505,15 +505,19 @@ final class RaceSession: ObservableObject {
     /// ответит «DNF». Этот ответ — не сход: его надо пропустить (в течение нескольких секунд). Команд может быть
     /// несколько подряд — по одному ожиданию на каждую.
     private var skipSensorDNF: [Date] = []
-    /// Ответы датчика на «#u» пульта: без срока — пульт шлёт «#u», когда сам получит строку финиша, а мост при помехах
-    /// доставляет её пульту до ~12 с; 6 с телефона не хватало, и ответ записывался сходом едущего (проверяющий 09.12.2026).
-    /// Сбрасываются вместе с трассой.
-    private(set) var pultDNFReplies = 0
+    /// Ответы датчика на «#u» пульта: ждём 60 с — пульт шлёт «#u», когда сам получит строку финиша, а мост при помехах
+    /// доставляет её пульту до ~12 с; 6 с телефона не хватало, и ответ записывался сходом едущего. Без срока одна
+    /// потерянная строка «DNF» оставляла ожидание до конца тренировки, и оно глотало настоящий сход с телефона
+    /// (проверяющий 09.12.2026). Сбрасываются и вместе с трассой.
+    private var pultDNFReplies: [Date] = []
+    static let pultReplyWait: TimeInterval = 60
+    private func expectPultDNF(now: Date) { pultDNFReplies.append(now.addingTimeInterval(Self.pultReplyWait)) }
     func expectSensorDNF(now: Date = Date()) { skipSensorDNF.append(now.addingTimeInterval(6)) }
     func consumeSensorDNF(now: Date = Date()) -> Bool {
         skipSensorDNF.removeAll { $0 < now }
         if !skipSensorDNF.isEmpty { skipSensorDNF.removeFirst(); return true }
-        if pultDNFReplies > 0 { pultDNFReplies -= 1; return true }
+        pultDNFReplies.removeAll { $0 < now }
+        if !pultDNFReplies.isEmpty { pultDNFReplies.removeFirst(); return true }
         return false
     }
 
@@ -556,7 +560,7 @@ final class RaceSession: ObservableObject {
     func sensorGhostsToDrop(canSend: Bool = true, now: Date = Date()) -> Int {
         var n = 0
         while let head = sensorHead, let g = sensorGhosts.firstIndex(where: { $0.bib == head }) {
-            if sensorGhosts[g].byPult { pultDNFReplies += 1 }
+            if sensorGhosts[g].byPult { expectPultDNF(now: now) }
             else if canSend { n += 1 }
             else { break }
             sensorGhosts.remove(at: g)
@@ -571,7 +575,7 @@ final class RaceSession: ObservableObject {
     /// своей очереди у датчика не держим (иначе ждали бы второй ответ, которого не будет).
     func pultDNF(_ bib: Int, deferred: Bool = true, now: Date = Date()) {
         if variant == .turn, onCourse.contains(where: { $0.bib == bib && $0.crossedAt != nil }) {
-            if !deferred || dropFromSensorQueue(bib, byPult: true) { pultDNFReplies += 1 }
+            if !deferred || dropFromSensorQueue(bib, byPult: true) { expectPultDNF(now: now) }
         }
         remove(bib, at: now)
     }
@@ -599,7 +603,7 @@ final class RaceSession: ObservableObject {
     func clearCourse() {
         onCourse.removeAll()
         sensorGhosts.removeAll()
-        pultDNFReplies = 0
+        pultDNFReplies.removeAll()
         recentlyFinished.removeAll()
         recentlyRemoved.removeAll()
         strayStart = nil

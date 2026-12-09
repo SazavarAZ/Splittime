@@ -282,6 +282,9 @@ final class ResultsStore: ObservableObject {
         var manualFrom: String?
         var raw: Double?
         var date: Date
+        /// Строка журнала, по которой удалённый без номера узнан и получил номер записи: «Загрузить всю историю»
+        /// принесёт ту же запись с тем же номером и этой строкой (у финиша пульта своя строка — «28.482»).
+        var logText: String? = nil
     }
     private(set) var deletedLines: [DeletedLine] = []
     static let deletedLimit = 5000
@@ -325,7 +328,7 @@ final class ResultsStore: ObservableObject {
         // если у записи есть дата, удалённый должен быть того же времени (±12 ч), иначе законную запись, пропущенную
         // вживую, молча отбросили бы (проверяющий 09.12.2026).
         if deletedLines.contains(where: { d in
-            d.seq == seq && sameText(d) && (date.map { abs(d.date.timeIntervalSince($0)) < 12 * 3600 } ?? true)
+            d.seq == seq && (sameText(d) || d.logText == t) && (date.map { abs(d.date.timeIntervalSince($0)) < 12 * 3600 } ?? true)
         }) { return true }
         guard let date else { return false }
         // Без номера — строка или время заезда (финиш пульта хранится с тысячными «31.482», в журнале — сотые
@@ -337,6 +340,7 @@ final class ResultsStore: ObservableObject {
             return false
         }) else { return false }
         deletedLines[i].seq = seq
+        deletedLines[i].logText = t
         saveDeleted()
         return true
     }
@@ -1159,16 +1163,21 @@ struct ResultsView: View {
                 .accessibilityLabel("Выгрузить протокол")
                 if !watching {
                     Button(role: .destructive) { confirmClear = true } label: { Image(systemName: "trash") }
-                        .disabled(items.isEmpty)
+                        .disabled(results.boardDeletion(mode: mode).isEmpty)
                         .accessibilityLabel("Очистить протокол")
                 }
             }
         }
-        .confirmationDialog(mode == nil ? "Удалить все результаты?" : "Удалить результаты «\(mode!)»?",
+        .confirmationDialog(mode == nil ? "Удалить результаты этой тренировки?" : "Удалить результаты «\(mode!)» этой тренировки?",
                             isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Удалить", role: .destructive) {
-                if let mode { results.clear(mode: mode) } else { results.clear() }
+            // Удаляется ровно то, что в этом протоколе (текущая тренировка; без начатой — сегодняшнее), с числом в окне.
+            // Раньше корзина «Весь протокол» стирала всю историю вида, а без вида — вообще все результаты (проверяющий 09.12.2026).
+            Button("Удалить \(results.boardDeletion(mode: mode).count) — насовсем", role: .destructive) {
+                results.removeBoardItems(mode: mode)
             }
+        } message: {
+            Text((results.trainingStart == .distantPast ? "Тренировку не начинали — удалятся результаты за сегодня. " : "")
+                 + "Прошлые тренировки в «Статистике» не затрагиваются. Восстановить удалённое нельзя.")
         }
         .sheet(item: $share) { ShareSheet(items: $0.items) }
         .fullScreenCover(isPresented: $showBoard) { FullScreenBoard(mode: mode) }

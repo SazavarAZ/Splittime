@@ -238,6 +238,9 @@ struct SkiRaceView: View {
             .onChange(of: competitions.active != nil) { started in if started { showSetup = false } }
             // Новое значение — из параметра: `variant` в этом замыкании ещё прежний, и режим откатывался.
             .onChange(of: variantRaw) { raw in session.variant = RaceVariant(rawValue: raw) ?? .ski }
+            // Связь с датчиком вернулась — снять у него тех, кого сняли в приложении без связи, сразу, а не со следующим
+            // финишем (его датчик посчитал бы от их старта).
+            .onChange(of: ble.canSendToSensor) { ok in if ok { dropSensorGhosts() } }
             .sheet(isPresented: $showConditions) { ConditionsEditor(date: results.currentDay) }
             .alert("№ 999 — номер пробного заезда", isPresented: $trialBibTyped) {
                 Button("Понятно", role: .cancel) {}
@@ -1444,7 +1447,9 @@ struct SkiRaceView: View {
             // 09.12.2026: раньше без связи его не запоминали, и у датчика он оставался навсегда).
             if session.dropFromSensorQueue(s.bib) {
                 if ble.canSendToSensor { session.expectSensorDNF(); ble.send(Cmd.dnf) }
-                else { session.keepSensorGhost(s.bib) }
+                // Помнить, чтобы снять потом, — только ведущему: наблюдатель датчику не шлёт никогда, и запись висела бы
+                // вечно, путая сходы (проверяющий 09.12.2026).
+                else if !ble.isBridgeObserver { session.keepSensorGhost(s.bib) }
             }
         } else if ble.canSendToSensor, variant.timerMode != .turn, session.onCourse.count <= 1, !ble.pultHoldsSensor {
             // Секундомер датчика больше не нужен — готов к следующему старту. Пока пульт ведёт старты — без сброса.

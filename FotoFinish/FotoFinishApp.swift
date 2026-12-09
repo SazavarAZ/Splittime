@@ -513,7 +513,9 @@ struct FotoFinishApp: App {
             case .dnf(let bib):
                 guard session.onCourse.contains(where: { $0.bib == bib }) else { return }
                 // Пульт 2.3 шлёт «#u» за сошедшего не первым, когда тот станет первым у датчика; 2.2 — сразу.
-                session.pultDNF(bib, deferred: BLEManager.versionAtLeast(manager?.pult.firmware, 2, 3))
+                // Версия ещё не пришла («V» после отложенных событий) — считаем пульт новым.
+                let fw = manager?.pult.firmware
+                session.pultDNF(bib, deferred: fw == nil || BLEManager.versionAtLeast(fw, 2, 3))
                 results.addManual("DNF", athlete: bib, mode: session.variant.title)
                 dropSensorGhosts()
             case .courseReset:

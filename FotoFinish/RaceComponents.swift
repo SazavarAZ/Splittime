@@ -325,7 +325,7 @@ struct ResultsBoardCard: View {
                     if !readOnly {
                         Button { confirmDelete = true } label: { Image(systemName: "trash") }
                             .tint(Theme.worst)
-                            .disabled(items.isEmpty)
+                            .disabled(results.boardDeletion(mode: mode).isEmpty)
                             .accessibilityLabel("Удалить результаты текущей тренировки")
                             .padding(.trailing, 10)
                     }
