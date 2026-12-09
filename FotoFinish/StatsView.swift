@@ -65,6 +65,7 @@ struct StatsView: View {
         if let remote { return remote.filter { mode == nil || $0.mode == mode } }
         let cal = Calendar.current
         let bounds = results.bounds
+        let shown = current ? nil : activePart
         let lastTrainingDay = current ? results.currentItems.map(\.date).max() : nil
         return results.items.filter { r in
             guard mode == nil || r.mode == mode else { return false }
@@ -73,16 +74,45 @@ struct StatsView: View {
                 return lastTrainingDay.map { cal.isDate(r.date, inSameDayAs: $0) } ?? true
             }
             guard let day, cal.isDate(r.date, inSameDayAs: day) else { return false }
-            return part.map { bounds.key(r.date) == $0 } ?? true
+            return shown.map { bounds.key(r.date) == $0 } ?? true
         }
     }
 
-    /// Выбрать день: если в нём несколько тренировок — сразу последнюю (время разных тренировок не смешивается).
+    /// Части выбранного дня (с учётом выбранного вида): тренировки и промежутки вне тренировок.
+    private var dayParts: [TrainingBounds.Key] {
+        guard !current, remote == nil, let day else { return [] }
+        let items = mode == nil ? results.items : results.items.filter { $0.mode == mode }
+        return results.bounds.parts(of: day, in: items)
+    }
+
+    /// Показанная часть дня — считается при каждой отрисовке (09.12.2026): выбранная, если она ещё есть, иначе
+    /// последняя тренировка дня (а не одиночный поздний финиш). Раньше выбор делался один раз при выборе дня, и
+    /// вторая тренировка, появившаяся позже, смешивалась с первой — в рейтинге, выгрузке и удалении.
+    private var activePart: TrainingBounds.Key? {
+        let parts = dayParts
+        guard parts.count > 1 else { return nil }
+        if let part, parts.contains(part) { return part }
+        return parts.last { $0.trainingStart != nil } ?? parts.last
+    }
+
+    /// Какая тренировка (или промежуток) показана: для подписей, условий, имён файлов и папки на Диске.
+    private var shownKey: TrainingBounds.Key? {
+        if remote != nil { return nil }
+        if current {
+            guard results.trainingStart != .distantPast else { return nil }
+            let last = results.currentItems.map(\.date).max() ?? results.trainingStart
+            return results.bounds.key(last)
+        }
+        if let a = activePart { return a }
+        let parts = dayParts
+        return parts.count == 1 ? parts.first : nil
+    }
+
+    /// Выбрать день: показана будет последняя тренировка дня (время разных тренировок не смешивается).
     private func select(day d: Date) {
         current = false
         day = d
-        let parts = results.bounds.parts(of: d, in: results.items)
-        part = parts.count > 1 ? parts.last : nil
+        part = nil
     }
 
     private var title: String {
@@ -113,15 +143,38 @@ struct StatsView: View {
             return "Текущая тренировка" + (start.map { " (с \(Self.timeFormat.string(from: $0)))" } ?? "")
         }
         guard let day else { return "Выберите день" }
-        return Self.dayFormat.string(from: day) + (part.map { " · " + results.bounds.title($0) } ?? "")
+        return Self.dayFormat.string(from: day) + (activePart.map { " · " + results.bounds.title($0) } ?? "")
     }
 
-    /// День, к которому относятся условия: текущая тренировка или выбранный день (для «Все дни» — нет).
-    private var conditionsDate: Date? { remote != nil ? nil : current ? results.currentDay : day }
+    /// К чему относятся условия: показанная тренировка (условия — на тренировку), иначе выбранный день.
+    private var conditionsDate: Date? {
+        if remote != nil { return nil }
+        if let s = shownKey?.trainingStart { return s }
+        return current ? results.currentDay : day
+    }
     private var conditionsText: String { conditionsDate.map { results.conditions(for: $0).summary } ?? "" }
 
     /// Дата для имён файлов и папки.
     private var fileDate: Date { current ? (TrainingStats(filtered).start ?? Date()) : (day ?? Date()) }
+
+    /// «ГГГГ-ММ-ДД» и время начала показанной тренировки («ГГГГ-ММ-ДД 09-00»): у двух тренировок дня — разные
+    /// файлы и папки на Яндекс Диске, вечерняя выгрузка не затирает утреннюю (09.12.2026).
+    private var fileStamp: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        let t = DateFormatter()
+        t.locale = Locale(identifier: "en_US_POSIX")
+        t.dateFormat = "HH-mm"
+        switch shownKey {
+        case .training(let start, let d)?:
+            return f.string(from: d) + " " + (Calendar.current.isDate(start, inSameDayAs: d) ? t.string(from: start) : "00-00")
+        case .outside(let d, let after?)?:
+            return f.string(from: d) + " после " + t.string(from: after)
+        default:
+            return f.string(from: fileDate)
+        }
+    }
 
     var body: some View {
         let stats = TrainingStats(filtered)
@@ -150,15 +203,19 @@ struct StatsView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("За выбранный период результатов нет. Статистика появится после первых попыток на вкладке «Тренировка».")
                                     .foregroundStyle(Theme.secondary)
-                                Button {
-                                    results.addSampleTraining()
-                                    select(day: Calendar.current.startOfDay(for: Date()))
-                                    mode = nil
-                                } label: {
-                                    Label("Показать пример тренировки (демо)", systemImage: "wand.and.stars")
-                                        .frame(maxWidth: .infinity)
+                                // Демо ложится в последние 50 минут — во время идущей тренировки оно смешалось бы
+                                // с её настоящими результатами (табло, итог, родители). Тогда кнопки нет (09.12.2026).
+                                if !results.isTrainingActive {
+                                    Button {
+                                        results.addSampleTraining()
+                                        select(day: Calendar.current.startOfDay(for: Date()))
+                                        mode = nil
+                                    } label: {
+                                        Label("Показать пример тренировки (демо)", systemImage: "wand.and.stars")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.borderedProminent)
                                 }
-                                .buttonStyle(.borderedProminent)
                             }
                         }
                     } else {
@@ -289,9 +346,7 @@ struct StatsView: View {
     private func excelItem(_ stats: TrainingStats) -> ShareItem? {
         let period = periodText
         let data = TrainingReport.workbook(stats, period: period, discipline: mode ?? "Все виды", conditions: conditionsText)
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        let name = "Тренировка_\(f.string(from: fileDate)).xlsx"
+        let name = "Тренировка_\(fileStamp.replacingOccurrences(of: " ", with: "_")).xlsx"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
         return ShareItem(items: [url])
@@ -331,19 +386,15 @@ struct StatsView: View {
         }
     }
 
-    /// Папка на Яндекс Диске: «Тренировка ГГГГ-ММ-ДД» или «Все тренировки».
+    /// Папка на Яндекс Диске: «Тренировка ГГГГ-ММ-ДД ЧЧ-ММ» (своя у каждой тренировки дня) или «Все тренировки».
     private var diskFolder: String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return (current || day != nil) ? "Тренировка \(f.string(from: fileDate))" : "Все тренировки"
+        (current || day != nil) ? "Тренировка \(fileStamp)" : "Все тренировки"
     }
 
     /// Протокол в формате FIS XML: коды FIS и старта пустые — их заполняет секретарь соревнований.
     private func fisItem(_ stats: TrainingStats) -> ShareItem? {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
         let xml = FISXMLExport.make(stats, header: .init(date: fileDate, eventName: mode ?? ""), bySum: bySum)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FIS_\(f.string(from: fileDate)).xml")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FIS_\(fileStamp.replacingOccurrences(of: " ", with: "_")).xml")
         guard (try? xml.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
         return ShareItem(items: [url])
     }
@@ -352,9 +403,7 @@ struct StatsView: View {
     private func pdfItem(_ stats: TrainingStats) -> ShareItem? {
         let data = PDFReport.make(stats, period: periodText, discipline: mode ?? "Все виды",
                                   conditions: conditionsText, bySum: bySum)
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол_\(f.string(from: fileDate)).pdf")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол_\(fileStamp.replacingOccurrences(of: " ", with: "_")).pdf")
         guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
         return ShareItem(items: [url])
     }
@@ -440,14 +489,14 @@ struct StatsView: View {
                 }
             }
             // Несколько тренировок в выбранный день — выбор тренировки: у каждой свой протокол и рейтинг.
-            let dayParts: [TrainingBounds.Key] = current ? [] : day.map { results.bounds.parts(of: $0, in: results.items) } ?? []
+            let dayParts = self.dayParts
             if dayParts.count > 1 {
                 Menu {
                     ForEach(dayParts, id: \.self) { k in
                         Button(results.bounds.title(k)) { part = k }
                     }
                 } label: {
-                    filterLabel(icon: "clock", text: part.map { results.bounds.title($0) } ?? "Тренировка")
+                    filterLabel(icon: "clock", text: activePart.map { results.bounds.title($0) } ?? "Тренировка")
                 }
             }
           }

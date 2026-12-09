@@ -522,23 +522,19 @@ struct SkiRaceView: View {
 
     /// Итог идущей тренировки: лучший, результаты каждого и сравнение с его прошлой тренировкой.
     private func makeSummary() -> TrainingSummary? {
-        var items = results.currentItems.filter { $0.mode == variant.title }
-        if items.isEmpty { items = results.currentItems }
+        // Демо с настоящими не смешивается: есть настоящие результаты — итог только по ним (09.12.2026).
+        let pool = RaceResult.withoutDemoIfReal(results.currentItems)
+        var items = pool.filter { $0.mode == variant.title }
+        if items.isEmpty { items = pool }
         let stats = TrainingStats(items)
         let ranked = stats.athletes.filter { $0.athlete != nil && $0.attempts > 0 }
         guard !ranked.isEmpty else { return nil }
         let start = results.trainingStart
         let mode = items.first?.mode
-        let earlier = results.items.filter { $0.date < start && !$0.isDemo && $0.seconds != nil && $0.mode == mode }
-        let bounds = results.bounds
+        // Сравнения с прошлой тренировкой в итоге нет (решение Алексея 09.12.2026): прошлая тренировка — другой
+        // склон и другой снег, «быстрее на 1,20 с» там ничего не значит.
         let rows: [TrainingSummary.Row] = ranked.map { a in
-            // Прошлая тренировка спортсмена — последняя до этой, где у него было время: по границам тренировок,
-            // а не по дню (утренняя и дневная тренировки одного дня — разные). Без записанных границ — по дню.
-            let mine = earlier.filter { $0.athlete == a.athlete }
-            let prev = mine.max { $0.date < $1.date }.flatMap { last in
-                mine.filter { bounds.same($0.date, last.date) }.compactMap(\.seconds).min()
-            }
-            return TrainingSummary.Row(bib: a.athlete ?? 0, label: a.label, best: a.best, attempts: a.attempts, previous: prev)
+            TrainingSummary.Row(bib: a.athlete ?? 0, label: a.label, best: a.best, attempts: a.attempts)
         }
         return TrainingSummary(date: start == .distantPast ? Date() : start, mode: mode ?? variant.title, rows: rows,
                                items: items, conditions: results.conditions(for: results.currentDay).summary)
@@ -598,7 +594,11 @@ struct SkiRaceView: View {
             // Соревнование заканчивают в его карточке — «Закончить тренировку» оборвало бы только табло.
             if competitions.active == nil {
             Group {
-                if results.isTrainingActive {
+                if results.isTrainingActive && ble.isBridgeObserver {
+                    // Наблюдатель на мосту тренировку не заканчивает — это делает ведущий телефон (09.12.2026).
+                    Label("Закончит ведущий", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.subheadline).foregroundStyle(Theme.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                } else if results.isTrainingActive {
                     HoldButton(title: "Закончить", systemImage: "stop.circle.fill") { endTraining() }
                 } else {
                     Button { confirmNewTraining = true } label: {
@@ -670,7 +670,7 @@ struct SkiRaceView: View {
     private func endTraining() {
         // «Я смотрю» — только просмотр. Кнопок «Закончить» в этой роли нет; это страховка от запроса
         // с другой вкладки, оставшегося с прежней роли.
-        guard role != .watch else { return }
+        guard role != .watch, !ble.isBridgeObserver else { return }
         let done = makeSummary()          // до окончания: считаем по идущей тренировке
         results.endTraining()
         summary = done
@@ -1589,27 +1589,13 @@ struct TrainingSummary: Identifiable {
         let label: String
         let best: Double?
         let attempts: Int
-        /// Лучшее время на прошлой тренировке этого спортсмена (в том же режиме).
-        let previous: Double?
         var id: Int { bib }
 
-        /// Разница с прошлой тренировкой: меньше нуля — стал быстрее.
-        var delta: Double? {
-            guard let best, let previous else { return nil }
-            return best - previous
-        }
         var progressText: String {
             let tries = "попыток: \(attempts)"
-            guard best != nil else { return tries + " · без результата" }
-            guard let d = delta else { return tries + " · первая тренировка с результатом" }
-            let v = String(format: "%.2f", abs(d)).replacingOccurrences(of: ".", with: ",")
-            if abs(d) < 0.005 { return tries + " · как в прошлый раз" }
-            return tries + (d < 0 ? " · быстрее на \(v) с" : " · медленнее на \(v) с")
+            return best == nil ? tries + " · без результата" : tries
         }
-        var progressColor: Color {
-            guard let d = delta, abs(d) >= 0.005 else { return Theme.secondary }
-            return d < 0 ? Theme.best : Theme.worst
-        }
+        var progressColor: Color { Theme.secondary }
     }
 
     let id = UUID()
@@ -1650,8 +1636,7 @@ struct TrainingSummary: Identifiable {
         }
         body += "<table><tr><th>#</th><th>Спортсмен</th><th class=r>Лучшее</th></tr>"
         for (i, r) in rows.enumerated() {
-            let cls = (r.delta ?? 0) < -0.005 ? "up" : ((r.delta ?? 0) > 0.005 ? "down" : "sub")
-            body += "<tr><td>\(i + 1)</td><td>\(esc(r.label))<div class=\(cls)>\(esc(r.progressText))</div></td><td class='r t'>\(r.best.map { TrainingStats.ruSeconds($0) } ?? "—")</td></tr>"
+            body += "<tr><td>\(i + 1)</td><td>\(esc(r.label))<div class=sub>\(esc(r.progressText))</div></td><td class='r t'>\(r.best.map { TrainingStats.ruSeconds($0) } ?? "—")</td></tr>"
         }
         body += "</table><p><a class=btn href='protocol.pdf'>Протокол (PDF)</a></p>"
         return """

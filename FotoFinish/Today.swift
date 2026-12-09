@@ -113,6 +113,10 @@ struct TrainingSettingsView: View {
                     // «Я смотрю» — только просмотр: закончить тренировку с этого телефона нельзя.
                     Label("Роль «Я смотрю»: закончить можно с телефона на старте.", systemImage: "eye")
                         .font(.footnote).foregroundStyle(Theme.secondary)
+                } else if results.isTrainingActive && ble.isBridgeObserver {
+                    // Наблюдатель на мосту: заканчивает ведущий телефон (09.12.2026).
+                    Label("Наблюдатель на мосту: закончит ведущий телефон.", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.footnote).foregroundStyle(Theme.secondary)
                 } else if results.isTrainingActive {
                     HoldButton(title: "Закончить тренировку", systemImage: "stop.circle.fill") {
                         // Заканчивает вкладка «Тренировка»: там же откроется итог тренировки.
@@ -433,7 +437,7 @@ struct TodayAttempts {
         let dayStart = calendar.startOfDay(for: now)
         let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? now.addingTimeInterval(86_400)
         let bounds = TrainingBounds(past: pastTrainings, currentStart: trainingStart, currentEnd: trainingEnd)
-        let current: Source? = trainingStart == .distantPast ? nil : .training(trainingStart)
+        let current: Source? = trainingStart == .distantPast ? nil : .training(trainingStart, day: dayStart)
         func source(_ d: Date) -> Source { bounds.key(d, calendar: calendar) }
         var bySource: [Source: [Int: [RaceResult]]] = [:]
         var groups: [Group: [Int: [RaceResult]]] = [:]
@@ -573,7 +577,7 @@ struct AthletesTab: View {
                 } header: {
                     Text("\(roster.activeTitle)")
                 } footer: {
-                    Text("График — отставание от ориентира в те же дни, %: ниже — ближе. Ориентира выбирает тренер в карточке (ровесник или чуть старше); без выбора — ровесник с наибольшим числом общих тренировок. Время разных тренировок не сравнивается.")
+                    Text("График — отставание от ориентира в тех же тренировках, %: ниже — ближе. Ориентира выбирает тренер в карточке (ровесник или чуть старше); без выбора — ровесник с наибольшим числом общих тренировок. Время разных тренировок не сравнивается.")
                 }
             }
             .searchable(text: $search, prompt: "Фамилия или номер")

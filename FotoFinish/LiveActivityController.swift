@@ -89,7 +89,8 @@ final class LiveActivityController {
         guard let t = TimeParser.seconds(from: r.text) else { return nil }
         var best: [Int: Double] = [:]
         var anonymous: [Double] = []
-        for item in pool where item.id != r.id {
+        // Место — среди того же вида гонки (09.12.2026): лыжи с челноком и сноубордом не ранжируются вместе.
+        for item in pool where item.id != r.id && item.mode == r.mode {
             guard let s = TimeParser.seconds(from: item.text) else { continue }
             if let b = item.athlete { if b != r.athlete { best[b] = min(best[b] ?? .infinity, s) } }
             else { anonymous.append(s) }
@@ -100,7 +101,8 @@ final class LiveActivityController {
         return (place, gap)
     }
 
-    /// Результаты, среди которых считается место: текущая попытка соревнования или табло тренировки.
+    /// Результаты, среди которых считается место: текущая попытка соревнования или табло тренировки
+    /// (демо не в счёт; вид гонки отбирает `place(of:in:)`).
     nonisolated static func pool(items: [RaceResult], boardItems: [RaceResult], competition: Competition?) -> [RaceResult] {
         if let c = competition { return items.filter { $0.competition == c.id && $0.run == c.run && !$0.isDemo } }
         return boardItems.filter { !$0.isDemo }

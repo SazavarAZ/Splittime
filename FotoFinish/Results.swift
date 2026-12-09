@@ -79,6 +79,12 @@ struct RaceResult: Identifiable, Codable, Equatable {
     var isFromBridgeLog: Bool { fromBridgeLog == true }
 
     var isDemo: Bool { demo == true }
+
+    /// Демо с настоящими не смешивается (09.12.2026): есть настоящие результаты — только они; одни демо — демо.
+    /// Для табло, итога, мест и страницы родителей.
+    static func withoutDemoIfReal(_ items: [RaceResult]) -> [RaceResult] {
+        items.contains { !$0.isDemo } ? items.filter { !$0.isDemo } : items
+    }
 }
 
 /// Условия тренировки: трасса, погода, снег, мазь — для протокола и сравнения дней.
@@ -104,31 +110,45 @@ struct TrainingConditions: Codable, Equatable {
 /// Протокол результатов: сохраняется на телефоне и выгружается в CSV.
 /// Границы тренировок (09.12.2026): какой тренировке принадлежит момент. За день бывает несколько тренировок
 /// на разных склонах — утром один, вечером другой, — и время разных тренировок не сравнивается нигде: ни на
-/// финише, ни в «Протоколе», ни в итоге, ни в прогрессе по сезону. Вне тренировок (до начала, после «Закончить»,
-/// старые результаты) — промежутки между тренировками внутри дня. Тренировки до 09.12.2026 не записаны: их
-/// результаты делятся только по дням, как раньше.
+/// финише, ни в «Протоколе», ни в прогрессе по сезону. Другой день — тоже другая трасса: тренировка, которую
+/// забыли закончить вечером, назавтра сравнивается только в пределах дня. Вне тренировок (до начала, после
+/// «Закончить», старые результаты) — промежутки между тренировками внутри дня. Тренировки до 09.12.2026 не
+/// записаны: их результаты делятся только по дням, как раньше.
 struct TrainingBounds {
     enum Key: Hashable {
-        /// Тренировка — по её началу.
-        case training(Date)
+        /// Тренировка (по её началу) в этот день.
+        case training(Date, day: Date)
         /// Вне тренировок: день и конец тренировки, после которой (nil — до первой тренировки дня).
         case outside(day: Date, after: Date?)
+
+        var day: Date {
+            switch self { case .training(_, let d), .outside(let d, _): return d }
+        }
+        /// Начало тренировки (nil — вне тренировок).
+        var trainingStart: Date? {
+            if case .training(let s, _) = self { return s }
+            return nil
+        }
     }
-    /// Записанные тренировки и текущая (идущая — до `.distantFuture`), по началу.
+    /// Записанные тренировки и законченная текущая, по началу. Идущая — отдельно (`currentStart`).
     private let spans: [ResultsStore.TrainingSpan]
     private let currentStart: Date?
     private let currentEnd: Date
+    /// Самая длинная записанная тренировка: насколько назад искать содержащую момент (тренировку могли не
+    /// закончить и на несколько дней — раньше поиск шёл только на 2 дня и терял её последние результаты).
+    private let maxLength: TimeInterval
 
     init(past: [ResultsStore.TrainingSpan], currentStart: Date, currentEnd: Date?) {
         var all = past.filter { $0.start != currentStart && $0.end >= $0.start }
         if currentStart != .distantPast {
-            all.append(.init(start: currentStart, end: currentEnd ?? .distantFuture))
             self.currentStart = currentStart
+            if let e = currentEnd, e >= currentStart { all.append(.init(start: currentStart, end: e)) }
         } else {
             self.currentStart = nil
         }
         self.currentEnd = currentEnd ?? .distantFuture
         spans = all.sorted { $0.start < $1.start }
+        maxLength = spans.map { $0.end.timeIntervalSince($0.start) }.max() ?? 0
     }
 
     /// Без записанных тренировок — только по дням (как было до 09.12.2026).
@@ -145,43 +165,56 @@ struct TrainingBounds {
     }
 
     func key(_ d: Date, calendar: Calendar = .current) -> Key {
-        if let c = currentStart, d >= c, d <= currentEnd { return .training(c) }   // текущая — в приоритете
         let day = calendar.startOfDay(for: d)
+        if let c = currentStart, d >= c, d <= currentEnd { return .training(c, day: day) }   // текущая — в приоритете
         guard let last = lastStarted(atOrBefore: d) else { return .outside(day: day, after: nil) }
-        // Назад по тренировкам, начавшимся не раньше чем за 2 дня: содержит ли какая-то `d` (позднее начавшаяся —
-        // в приоритете), и если нет — после какой тренировки этого дня (самый поздний конец до `d`).
+        // Назад по тренировкам, которые могут содержать `d` или кончиться в этот день до `d`: позднее начавшаяся
+        // в приоритете; если ни одна не содержит — после какой тренировки этого дня (самый поздний конец до `d`).
+        let horizon = day.addingTimeInterval(-maxLength)
         var after: Date? = nil
         var j = last
-        while j >= 0, spans[j].start >= day.addingTimeInterval(-2 * 86_400) {
+        while j >= 0, spans[j].start >= horizon {
             let t = spans[j]
-            if t.end >= d { return .training(t.start) }
+            if t.end >= d { return .training(t.start, day: day) }
             if t.end >= day { after = Swift.max(after ?? t.end, t.end) }
             j -= 1
         }
         return .outside(day: day, after: after)
     }
 
-    /// Одна и та же тренировка (или один промежуток вне тренировок).
+    /// Одна и та же тренировка в один и тот же день (или один промежуток вне тренировок).
     func same(_ a: Date, _ b: Date, calendar: Calendar = .current) -> Bool {
         key(a, calendar: calendar) == key(b, calendar: calendar)
     }
 
     /// Начало и конец тренировки по ключу (конец идущей — nil).
     func span(_ key: Key) -> (start: Date, end: Date?)? {
-        guard case .training(let s) = key, let t = spans.first(where: { $0.start == s }) else { return nil }
-        return (t.start, t.end == .distantFuture ? nil : t.end)
+        guard let s = key.trainingStart else { return nil }
+        if s == currentStart, currentEnd == .distantFuture { return (s, nil) }
+        guard let t = spans.first(where: { $0.start == s }) else { return nil }
+        return (t.start, t.end)
     }
 
-    /// Ключ для прогресса по сезону: начинается с «ГГГГ-ММ-ДД» (страница родителей берёт из него день),
-    /// дальше — время начала тренировки или «вне тренировок после …». Сортируется по времени.
+    /// Ключ для прогресса по сезону: «ГГГГ-ММ-ДД ЧЧ:ММ:СС» — день результата (страница родителей берёт из него
+    /// день) и время начала тренировки, или «… ЧЧ:ММ:СС~» — вне тренировок после конца тренировки. Сортируется
+    /// по времени. Без форматтеров: ключ считается для каждого результата (тысячи раз на экран).
     func seasonKey(_ d: Date, calendar: Calendar = .current) -> String {
-        let df = DateFormatter(); df.calendar = calendar; df.timeZone = calendar.timeZone
-        df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd"
-        let tf = DateFormatter(); tf.calendar = calendar; tf.timeZone = calendar.timeZone
-        tf.locale = Locale(identifier: "en_US_POSIX"); tf.dateFormat = "HH:mm:ss"
+        var g = Calendar(identifier: .gregorian)
+        g.timeZone = calendar.timeZone
+        func ymd(_ x: Date) -> String {
+            let c = g.dateComponents([.year, .month, .day], from: x)
+            return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        }
+        func hms(_ x: Date) -> String {
+            let c = g.dateComponents([.hour, .minute, .second], from: x)
+            return String(format: "%02d:%02d:%02d", c.hour ?? 0, c.minute ?? 0, c.second ?? 0)
+        }
         switch key(d, calendar: calendar) {
-        case .training(let s): return df.string(from: s) + " " + tf.string(from: s)
-        case .outside(let day, let after): return df.string(from: day) + " " + (after.map { tf.string(from: $0) } ?? "00:00:00") + "~"
+        case .training(let s, let day):
+            // Тренировка начата в другой день (через полночь, не закончили) — время её начала, но день — этот.
+            return ymd(day) + " " + (calendar.isDate(s, inSameDayAs: day) ? hms(s) : "00:00:00")
+        case .outside(let day, let after):
+            return ymd(day) + " " + (after.map { hms($0) } ?? "00:00:00") + "~"
         }
     }
 
@@ -195,15 +228,20 @@ struct TrainingBounds {
         return seen.sorted { $0.value < $1.value }.map(\.key)
     }
 
-    /// «Тренировка 9:00–11:00», «Тренировка с 18:00», «Вне тренировок, после 11:00».
-    func title(_ key: Key) -> String {
-        let f = DateFormatter(); f.dateFormat = "H:mm"
+    /// «Тренировка 9:00–11:00», «Тренировка с 18:00», «Тренировка с 08.12 18:00» (идёт со вчера),
+    /// «Вне тренировок, после 11:00».
+    func title(_ key: Key, calendar: Calendar = .current) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "ru_RU"); f.calendar = calendar
+        f.timeZone = calendar.timeZone; f.dateFormat = "H:mm"
+        let df = DateFormatter(); df.locale = Locale(identifier: "ru_RU"); df.calendar = calendar
+        df.timeZone = calendar.timeZone; df.dateFormat = "dd.MM H:mm"
+        func at(_ x: Date) -> String { calendar.isDate(x, inSameDayAs: key.day) ? f.string(from: x) : df.string(from: x) }
         switch key {
-        case .training(let s):
-            if let t = span(key), let e = t.end { return "Тренировка \(f.string(from: s))–\(f.string(from: e))" }
-            return "Тренировка с \(f.string(from: s))"
+        case .training(let s, _):
+            if let t = span(key), let e = t.end { return "Тренировка \(at(s))–\(at(e))" }
+            return "Тренировка с \(at(s))"
         case .outside(_, let after):
-            return after.map { "Вне тренировок, после \(f.string(from: $0))" } ?? "Вне тренировок"
+            return after.map { "Вне тренировок, после \(at($0))" } ?? "Вне тренировок"
         }
     }
 }
@@ -246,7 +284,7 @@ final class ResultsStore: ObservableObject {
     /// Откуда брать имя и группу по номеру (список спортсменов). Задаётся при запуске приложения.
     var lookup: ((Int) -> Athlete?)?
 
-    // MARK: Условия тренировки (по дням)
+    // MARK: Условия тренировки (по тренировкам; раньше — по дням)
     @Published private(set) var conditionsByDay: [String: TrainingConditions] = [:]
     static let conditionsKey = "training.conditions"
 
@@ -257,10 +295,20 @@ final class ResultsStore: ObservableObject {
         return f.string(from: date)
     }
 
-    func conditions(for date: Date) -> TrainingConditions { conditionsByDay[Self.dayKey(date)] ?? TrainingConditions() }
+    /// Условия — на тренировку, а не на день (09.12.2026): утром склон A, вечером склон B, и вечерняя запись не
+    /// затирает утреннюю. Ключ «ГГГГ-ММ-ДД|начало тренировки»; вне тренировок — день, как раньше.
+    func conditionsKey(for date: Date) -> String {
+        if let s = bounds.key(date).trainingStart { return Self.dayKey(s) + "|" + String(Int(s.timeIntervalSince1970)) }
+        return Self.dayKey(date)
+    }
+
+    /// Записи до 09.12.2026 — на день: для тренировки того дня без своей записи берётся она.
+    func conditions(for date: Date) -> TrainingConditions {
+        conditionsByDay[conditionsKey(for: date)] ?? conditionsByDay[Self.dayKey(date)] ?? TrainingConditions()
+    }
 
     func setConditions(_ c: TrainingConditions, for date: Date) {
-        conditionsByDay[Self.dayKey(date)] = c.isEmpty ? nil : c
+        conditionsByDay[conditionsKey(for: date)] = c.isEmpty ? nil : c
         defaults.set(try? JSONEncoder().encode(conditionsByDay), forKey: Self.conditionsKey)
     }
 
@@ -342,12 +390,17 @@ final class ResultsStore: ObservableObject {
     /// День текущей тренировки (если тренировка не начата — сегодня).
     var currentDay: Date { trainingStart == .distantPast ? Date() : trainingStart }
 
+    /// Началась новая тренировка (задаётся при запуске приложения): цели дня переходят в неё.
+    var onTrainingStart: ((Date) -> Void)?
+
     /// Идёт соревнование — его id (результат получит соревнование и номер попытки спортсмена).
     var competitionTag: (() -> UUID?)?
 
     private func fillName(_ r: inout RaceResult) {
         r.info = r.athlete.flatMap { lookup?($0) }
-        if r.competition == nil, let cid = competitionTag?(), let bib = r.athlete {
+        // Запись старше начала соревнования (догруженная из журнала моста вчерашняя) — не его попытка (09.12.2026):
+        // иначе она получала бы номер попытки 1, а настоящая первая — 2. Соревнование начинает свою тренировку.
+        if r.competition == nil, let cid = competitionTag?(), let bib = r.athlete, r.date >= trainingStart {
             r.competition = cid
             r.run = nextRun(cid, bib: bib, except: r.id)
         }
@@ -498,7 +551,11 @@ final class ResultsStore: ObservableObject {
             save()
         }
         // Новая тренировка поверх идущей — прошлая кончилась сейчас.
-        if trainingStart != .distantPast { rememberTraining(TrainingSpan(start: trainingStart, end: trainingEnd ?? now)) }
+        if trainingStart != .distantPast {
+            rememberTraining(TrainingSpan(start: trainingStart, end: Swift.max(trainingEnd ?? now, trainingStart)))
+        }
+        // Цели, заданные сегодня до тренировки (на день), переходят в неё — а не пропадают на старте.
+        onTrainingStart?(now)
         trainingStart = now
         defaults.set(now, forKey: Self.trainingKey)
         trainingEnd = nil
@@ -508,9 +565,11 @@ final class ResultsStore: ObservableObject {
     /// Закончить текущую тренировку. Её результаты остаются «последней тренировкой».
     func endTraining(now: Date = Date()) {
         guard isTrainingActive else { return }
-        trainingEnd = now
-        defaults.set(now, forKey: Self.trainingEndKey)
-        rememberTraining(TrainingSpan(start: trainingStart, end: now))
+        // Часы телефона ушли назад раньше начала — конец не раньше начала, иначе тренировка не запишется.
+        let end = Swift.max(now, trainingStart)
+        trainingEnd = end
+        defaults.set(end, forKey: Self.trainingEndKey)
+        rememberTraining(TrainingSpan(start: trainingStart, end: end))
     }
 
     /// Границы тренировок для сравнения «та же тренировка» (см. `TrainingBounds`).
@@ -523,22 +582,40 @@ final class ResultsStore: ObservableObject {
         return out
     }
 
-    /// Из копии с другого телефона: добавить тренировки, которых здесь нет (текущую этого телефона не трогаем).
+    /// Из копии или сессии тренеров с другого телефона: добавить тренировки, которых здесь нет.
+    /// Та же тренировка (то же начало) — продлевается до более позднего конца (копию могли снять посреди неё).
+    /// Чужая тренировка, пересекающаяся со своей, не добавляется: свои границы главнее — иначе одна тренировка
+    /// дробилась бы на части, а чужая длинная склеивала бы свои с промежутками вне тренировок.
     func mergeTrainings(_ other: [TrainingSpan]) {
-        let known = Set(pastTrainings.map(\.start)).union([trainingStart])
-        let fresh = other.filter { !known.contains($0.start) && $0.end >= $0.start }
-        guard !fresh.isEmpty else { return }
-        pastTrainings = (pastTrainings + fresh).sorted { $0.start < $1.start }
-        if pastTrainings.count > 1000 { pastTrainings.removeFirst(pastTrainings.count - 1000) }
-        if let data = try? JSONEncoder().encode(pastTrainings) { defaults.set(data, forKey: Self.pastTrainingsKey) }
+        var list = pastTrainings
+        var changed = false
+        let ownCurrent: TrainingSpan? = trainingStart == .distantPast ? nil
+            : TrainingSpan(start: trainingStart, end: trainingEnd ?? .distantFuture)
+        for t in other.sorted(by: { $0.start < $1.start }) where t.end >= t.start && t.start != trainingStart {
+            if let i = list.firstIndex(where: { $0.start == t.start }) {
+                if t.end > list[i].end { list[i] = TrainingSpan(start: t.start, end: t.end); changed = true }
+                continue
+            }
+            let overlaps = (list + [ownCurrent].compactMap { $0 }).contains { $0.start <= t.end && t.start <= $0.end }
+            if overlaps { continue }
+            list.append(t)
+            changed = true
+        }
+        guard changed else { return }
+        storeTrainings(list)
+    }
+
+    /// Сохранить прошлые тренировки: по началу, не больше 1000 (выбрасываются самые старые).
+    private func storeTrainings(_ list: [TrainingSpan]) {
+        var sorted = list.sorted { $0.start < $1.start }
+        if sorted.count > 1000 { sorted.removeFirst(sorted.count - 1000) }
+        pastTrainings = sorted
+        if let data = try? JSONEncoder().encode(sorted) { defaults.set(data, forKey: Self.pastTrainingsKey) }
     }
 
     private func rememberTraining(_ span: TrainingSpan) {
         guard span.end >= span.start else { return }
-        pastTrainings.removeAll { $0.start == span.start }
-        pastTrainings.append(span)
-        if pastTrainings.count > 1000 { pastTrainings.removeFirst(pastTrainings.count - 1000) }
-        if let data = try? JSONEncoder().encode(pastTrainings) { defaults.set(data, forKey: Self.pastTrainingsKey) }
+        storeTrainings(pastTrainings.filter { $0.start != span.start } + [span])
     }
 
     /// Решить, считать ли строку датчика результатом, и если да — записать.
@@ -744,6 +821,12 @@ final class ResultsStore: ObservableObject {
     /// финиши (датчик или пульт ещё работали) туда не попадают. Раньше табло брало всё с начала тренировки, и время
     /// без номера, пришедшее после «Закончить», висело на табло и у родителей, хотя в итоге его нет (аудит 08.12.2026).
     var boardItems: [RaceResult] { items.filter { inCurrentTraining($0.date) } }
+
+    /// Что видят другие (родители, тренеры в сессии): табло тренировки, а если тренировку на этом телефоне ни разу
+    /// не начинали — только сегодняшние, а не вся история (09.12.2026).
+    func sharedItems(now: Date = Date(), calendar: Calendar = .current) -> [RaceResult] {
+        trainingStart == .distantPast ? items.filter { calendar.isDate($0.date, inSameDayAs: now) } : boardItems
+    }
 
     /// Что удалит корзина «Удалить результаты текущей тренировки» на экране гонки — ровно то, что на табло и в числе
     /// окна: тренировка (с учётом «Закончить»). Раньше удалялось всё с начала тренировки, вместе с поздними финишами

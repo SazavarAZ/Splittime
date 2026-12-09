@@ -70,28 +70,41 @@ struct LiveSnapshot: Codable, Equatable {
                                 updated: clock(now), tables: tables,
                                 athletes: LiveAthlete.build(current: mine, all: items, onCourse: onCourse, name: name, bounds: bounds))
         }
-        tables += trainingTables(boardItems, now: now)
+        // Демо с настоящими не смешивается (09.12.2026): есть настоящие — родители видят только их.
+        let board = RaceResult.withoutDemoIfReal(boardItems)
+        tables += trainingTables(board, now: now)
         return LiveSnapshot(title: bracket != nil ? "Сетка на вылет" : "Тренировка",
-                            subtitle: "Результатов: \(boardItems.count) · " + notes(competition: false, ppm: ppm),
+                            subtitle: "Результатов: \(board.count) · " + notes(competition: false, ppm: ppm),
                             updated: clock(now), tables: tables,
-                            athletes: LiveAthlete.build(current: boardItems, all: items, onCourse: onCourse, name: name, bounds: bounds))
+                            athletes: LiveAthlete.build(current: board, all: items, onCourse: onCourse, name: name, bounds: bounds))
     }
 
     /// Тренировка: лучшее время каждого спортсмена и последние результаты.
+    /// «Лучшее время» — своя таблица на каждый вид гонки (09.12.2026): лыжи, челнок и сноуборд не ранжируются вместе.
     static func trainingTables(_ items: [RaceResult], now: Date) -> [Table] {
-        let s = TrainingStats(items)
-        let ranked = s.athletes.filter { TrainingStats.isRanked($0) }
-        let leader = ranked.first?.best
-        let rows = ranked.enumerated().map { i, a -> [String] in
-            let best = a.best ?? 0
-            return [String(i + 1), bib(a.athlete), a.name ?? "", TimeParser.format(best),
-                    i == 0 ? "" : "+" + TimeParser.format(best - (leader ?? best)), String(a.attempts)]
+        var modes: [String] = []
+        for r in items where !modes.contains(r.mode) { modes.append(r.mode) }
+        var tables: [Table] = []
+        for mode in modes {
+            let s = TrainingStats(items.filter { $0.mode == mode })
+            let ranked = s.athletes.filter { TrainingStats.isRanked($0) }
+            guard !ranked.isEmpty || modes.count == 1 else { continue }
+            let leader = ranked.first?.best
+            let rows = ranked.enumerated().map { i, a -> [String] in
+                let best = a.best ?? 0
+                return [String(i + 1), bib(a.athlete), a.name ?? "", TimeParser.format(best),
+                        i == 0 ? "" : "+" + TimeParser.format(best - (leader ?? best)), String(a.attempts)]
+            }
+            tables.append(Table(title: modes.count > 1 ? "Лучшее время · \(mode)" : "Лучшее время",
+                                columns: ["Место", "№", "Спортсмен", "Время", "Отставание", "Попыток"], rows: rows))
+        }
+        if tables.isEmpty {
+            tables.append(Table(title: "Лучшее время", columns: ["Место", "№", "Спортсмен", "Время", "Отставание", "Попыток"], rows: []))
         }
         let recent = items.prefix(15).map { r in
             [clock(r.date), bib(r.athlete), r.name ?? "", r.seconds.map { TimeParser.format($0) } ?? (r.text + (r.dsqReason.map { " · \($0)" } ?? ""))]
         }
-        return [Table(title: "Лучшее время", columns: ["Место", "№", "Спортсмен", "Время", "Отставание", "Попыток"], rows: rows),
-                Table(title: "Последние результаты", columns: ["Время", "№", "Спортсмен", "Результат"], rows: recent)]
+        return tables + [Table(title: "Последние результаты", columns: ["Время", "№", "Спортсмен", "Результат"], rows: recent)]
     }
 
     /// Соревнование: протокол по группам (места — по сумме двух лучших) и кто стартует следующим.
@@ -175,12 +188,20 @@ struct LiveAthlete: Codable, Equatable {
 
     static func build(current: [RaceResult], all: [RaceResult], onCourse: [Starter], name: (Int) -> String?,
                       benchmarks: [Int: Int] = AthleteBenchmark.all(), bounds: TrainingBounds = .none) -> [LiveAthlete] {
-        let stats = TrainingStats(current)
-        let ranked = stats.athletes.filter { TrainingStats.isRanked($0) }
         // Простыми шагами с явными типами — длинные цепочки компилятор Swift проверяет слишком долго.
+        // Вид гонки спортсмена — его последнего заезда со временем; лучшее и место — в этом виде, среди тех, кто
+        // ехал в нём же (09.12.2026: раньше места считались по всем видам сразу).
+        var shownMode: [Int: String] = [:]
+        for r in current.sorted(by: { $0.date < $1.date }) {
+            guard let b = r.athlete else { continue }
+            if r.seconds != nil || shownMode[b] == nil { shownMode[b] = r.mode }
+        }
         var places: [Int: Int] = [:]
-        for (i, a) in ranked.enumerated() {
-            if let b = a.athlete, places[b] == nil { places[b] = i + 1 }
+        for mode in Set(current.map(\.mode)) {
+            let ranked = TrainingStats(current.filter { $0.mode == mode }).athletes.filter { TrainingStats.isRanked($0) }
+            for (i, a) in ranked.enumerated() {
+                if let b = a.athlete, shownMode[b] == mode, places[b] == nil { places[b] = i + 1 }
+            }
         }
         let cal = Calendar.current
         let cf = DateFormatter(); cf.dateFormat = "HH:mm"
@@ -193,8 +214,9 @@ struct LiveAthlete: Codable, Equatable {
             guard let b = r.athlete else { continue }
             if let y = r.info?.birthYear, y > 0 { years[b] = y }
             guard let s = r.seconds else { continue }
-            // По тренировкам, а не по дням (09.12.2026): ключ начинается с «ГГГГ-ММ-ДД» — страница берёт из него день.
-            let k = bounds.seasonKey(r.date, calendar: cal)
+            // По тренировкам и виду гонки, а не по дням (09.12.2026): ключ начинается с «ГГГГ-ММ-ДД» — страница
+            // берёт из него день; вид в ключе — время лыж не сравнивается с челноком (как в приложении).
+            let k = bounds.seasonKey(r.date, calendar: cal) + "|" + r.mode
             let prev: Double = perDay[b]?[k] ?? Double.infinity
             perDay[b, default: [:]][k] = Swift.min(prev, s)
         }
@@ -204,7 +226,7 @@ struct LiveAthlete: Codable, Equatable {
         var out: [LiveAthlete] = []
         for b in bibs {
             let mine: [RaceResult] = current.filter { $0.athlete == b }.sorted { $0.date < $1.date }
-            let times: [Double] = mine.compactMap(\.seconds)
+            let times: [Double] = mine.filter { $0.mode == shownMode[b] }.compactMap(\.seconds)
             let last: RaceResult? = mine.last
             let days: [String: Double] = perDay[b] ?? [:]
             let keys: [String] = Array(days.keys.sorted().suffix(12))
@@ -328,7 +350,7 @@ enum LivePage {
       const pts=v.map((t,i)=>[v.length===1?w/2:i*w/n,y(t)]);
       const d=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
       const now=v[v.length-1],txt=(now>0?'+':'')+now.toFixed(1)+'%';
-      return '<div class="chart">'+sel+'<div class="meta">Отставание от '+esc(r.name)+' в те же дни ('+g.length+' трен.): сейчас '+txt+'. Ниже линии — быстрее.</div>'+
+      return '<div class="chart">'+sel+'<div class="meta">Отставание от '+esc(r.name)+' в тех же тренировках ('+g.length+' трен.): сейчас '+txt+'. Ниже линии — быстрее.</div>'+
         '<svg viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Отставание от ориентира по тренировкам"><line x1="0" x2="300" y1="'+y(0).toFixed(1)+'" y2="'+y(0).toFixed(1)+'" stroke="var(--sub)" stroke-dasharray="4 4"/><path d="'+d+'" fill="none" stroke="var(--accent)" stroke-width="3"/>'+
         pts.map(p=>'<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3.5" fill="var(--accent)"/>').join('')+'</svg></div>'}
     function card(a,isMine){

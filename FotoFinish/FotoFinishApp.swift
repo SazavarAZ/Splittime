@@ -63,12 +63,14 @@ struct FotoFinishApp: App {
         store.lookup = { [weak names] bib in names?.athlete(bib) }
         // Идёт соревнование — результаты получают его id и номер попытки.
         store.competitionTag = { CompetitionStore.shared.active?.id }
+        // Новая тренировка: цели, заданные заранее на день, переходят в неё (09.12.2026).
+        store.onTrainingStart = { AthleteGoals.adoptDayGoals(intoTrainingAt: $0) }
         // Страница живых результатов для родителей: текущее соревнование / тренировка, «На трассе», сетка.
         LiveServer.shared.snapshot = { [weak store, weak race, weak names] in
             guard let store, let race else { return .empty }
             // Копии наблюдателя (без номеров) родителям не показываем: телефон мог стать ведущим позже (перепроверка 08.12).
             let copy = ResultsStore.observerCopyMode
-            return LiveSnapshot.make(items: store.items.filter { $0.mode != copy }, boardItems: store.boardItems.filter { $0.mode != copy },
+            return LiveSnapshot.make(items: store.items.filter { $0.mode != copy }, boardItems: store.sharedItems().filter { $0.mode != copy },
                                      competition: CompetitionStore.shared.active, bracket: BracketStore.shared.bracket,
                                      onCourse: race.onCourse, name: { names?.name($0) }, bounds: store.bounds)
         }
@@ -82,7 +84,7 @@ struct FotoFinishApp: App {
             let comp = CompetitionStore.shared.active
             // Копии наблюдателя (без номеров) другим тренерам не отдаём — как и родителям (аудит 08.12.2026).
             let copy = ResultsStore.observerCopyMode
-            let items = (comp.map { c in store?.items.filter { $0.competition == c.id } ?? [] } ?? (store?.currentItems ?? []))
+            let items = (comp.map { c in store?.items.filter { $0.competition == c.id } ?? [] } ?? (store?.sharedItems() ?? []))
                 .filter { $0.mode != copy }
             // Параллельный старт: «на трассе» — номера дорожек, у которых ещё нет результата
             // (финиш по сети видит их и может поставить DNF).
@@ -96,7 +98,12 @@ struct FotoFinishApp: App {
                                        updated: Date(), results: items, onCourse: course,
                                        conditions: store?.conditions(for: day) ?? TrainingConditions(),
                                        competition: comp?.name,
-                                       roster: RosterStore.shared.leaderList, today: RosterStore.shared.active.athletes.map(\.bib))
+                                       roster: RosterStore.shared.leaderList, today: RosterStore.shared.active.athletes.map(\.bib),
+                                       trainings: store.map { s in
+                                           let dates = items.map(\.date)
+                                           guard let lo = dates.min(), let hi = dates.max() else { return [] }
+                                           return s.trainingsForBackup().filter { $0.start <= hi && lo <= $0.end }
+                                       })
         }
         if CoachSessionHost.shared.sharing { CoachSessionHost.shared.enable(true) }
         CoachSessionHost.shared.start()

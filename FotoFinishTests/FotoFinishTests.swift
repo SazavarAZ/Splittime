@@ -2904,17 +2904,19 @@ final class ScoreboardTests: XCTestCase {
         func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
         let morning = ResultsStore.TrainingSpan(start: at(9), end: at(11))
         let b = TrainingBounds(past: [morning], currentStart: at(18), currentEnd: nil)
-        XCTAssertEqual(b.key(at(10)), .training(at(9)))
-        XCTAssertEqual(b.key(at(19)), .training(at(18)))
+        XCTAssertEqual(b.key(at(10)), .training(at(9), day: base))
+        XCTAssertEqual(b.key(at(19)), .training(at(18), day: base))
         XCTAssertEqual(b.key(at(8)), .outside(day: base, after: nil))
         XCTAssertEqual(b.key(at(12)), .outside(day: base, after: at(11)))
-        XCTAssertEqual(b.key(at(30)), .training(at(18)))                      // идущая — и после полуночи
+        XCTAssertEqual(b.key(at(30)), .training(at(18), day: base.addingTimeInterval(86_400)))   // идущая — но назавтра другой день
+        XCTAssertFalse(b.same(at(19), at(30)))
         XCTAssertFalse(b.same(at(10), at(19)))
         XCTAssertEqual(TrainingBounds.none.key(at(10)), TrainingBounds.none.key(at(19)))   // без границ — по дню
         XCTAssertEqual(b.parts(of: base, in: [RaceResult(date: at(19), athlete: 1, mode: "Лыжи", text: "30.00"),
                                               RaceResult(date: at(10), athlete: 1, mode: "Лыжи", text: "30.00")]),
-                       [.training(at(9)), .training(at(18))])
-        XCTAssertTrue(b.title(.training(at(9))).hasPrefix("Тренировка "))
+                       [.training(at(9), day: base), .training(at(18), day: base)])
+        XCTAssertEqual(b.title(.training(at(9), day: base)), "Тренировка 9:00–11:00")
+        XCTAssertEqual(b.title(.training(at(18), day: base)), "Тренировка с 18:00")
         XCTAssertTrue(b.seasonKey(at(10)).hasPrefix(b.seasonKey(at(9)).prefix(10)))
         XCTAssertNotEqual(b.seasonKey(at(10)), b.seasonKey(at(19)))
         // Финиш: «к лучшей в тренировке» — без утреннего времени.
@@ -2935,12 +2937,13 @@ final class ScoreboardTests: XCTestCase {
         let live = LiveAthlete.build(current: [pm2], all: [am, pm2] + ref, onCourse: [], name: { _ in nil },
                                      benchmarks: [7: 8], bounds: b)
         XCTAssertEqual(live.first { $0.bib == "007" }?.season, [4.2, 2.6])
-        // Цель — на тренировку: новая тренировка — цели нет.
+        // Цель — на тренировку: новая тренировка — цели нет (проверяется по сегодняшнему дню).
         let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
-        d.set(at(9), forKey: ResultsStore.trainingKey)
+        let today9 = cal.date(bySettingHour: 0, minute: 0, second: 1, of: Date())!
+        d.set(today9, forKey: ResultsStore.trainingKey)
         AthleteGoals.set(7, 30, d)
         XCTAssertEqual(AthleteGoals.goal(7, d), 30)
-        d.set(at(18), forKey: ResultsStore.trainingKey)
+        d.set(today9.addingTimeInterval(1), forKey: ResultsStore.trainingKey)
         XCTAssertNil(AthleteGoals.goal(7, d))
         // Полная копия переносит границы тренировок.
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
@@ -2952,6 +2955,220 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(store.pastTrainings.count, 2)
         store.startNewTraining(deletePrevious: false, now: at(18))
         XCTAssertEqual(store.trainingsForBackup(now: at(19)).last, .init(start: at(18), end: at(19)))
+    }
+
+    // 09.12.2026, 10 проверяющих: края правила «та же тренировка».
+    private func day0(_ cal: Calendar = .current) -> Date {
+        cal.date(bySettingHour: 0, minute: 0, second: 0, of: Date(timeIntervalSince1970: 1_800_000_000))!
+    }
+    private func tmpStore() -> ResultsStore {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+    }
+
+    func testTrainingNotEndedSplitsByDay() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let b = TrainingBounds(past: [], currentStart: at(9), currentEnd: nil)
+        XCTAssertFalse(b.same(at(10), at(34)))                       // забыли «Закончить» — назавтра другой день
+        XCTAssertTrue(b.same(at(34), at(35)))
+        let d1 = RaceResult(date: at(10), athlete: 1, mode: "Лыжи", text: "25.00")
+        let d2 = RaceResult(date: at(34), athlete: 1, mode: "Лыжи", text: "40.00")
+        XCTAssertNil(RunComparison.bestToday(before: d2, in: [d1, d2], bounds: b))
+        XCTAssertNotEqual(b.seasonKey(at(34)).prefix(10), b.seasonKey(at(10)).prefix(10))   // день — свой
+        XCTAssertEqual(SeasonSeries.perDay([d1, d2], bounds: b)[1]?.count, 2)
+        XCTAssertTrue(b.title(b.key(at(34))).contains("."))          // «Тренировка с 08.12 9:00» — с датой
+    }
+
+    func testLongTrainingKeepsItsLastResults() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let long = ResultsStore.TrainingSpan(start: at(9), end: at(24 * 4 + 9))       // не закончили 4 дня
+        let b = TrainingBounds(past: [long], currentStart: at(24 * 5), currentEnd: nil)
+        XCTAssertEqual(b.key(at(24 * 4 + 8)).trainingStart, at(9))
+        XCTAssertNil(b.key(at(24 * 4 + 10)).trainingStart)
+    }
+
+    func testOverlapsBoundariesAndMidnight() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        // Текущая — в приоритете над пересекающейся записанной.
+        let cur = TrainingBounds(past: [.init(start: at(18.5), end: at(19.5))], currentStart: at(18), currentEnd: nil)
+        XCTAssertEqual(cur.key(at(19)).trainingStart, at(18))
+        // Две записанные пересекаются — позже начатая.
+        let two = TrainingBounds(past: [.init(start: at(9), end: at(12)), .init(start: at(10), end: at(11))], currentStart: .distantPast, currentEnd: nil)
+        XCTAssertEqual(two.key(at(10.5)).trainingStart, at(10))
+        // Начало и конец входят в тренировку.
+        let t = TrainingBounds(past: [.init(start: at(9), end: at(11)), .init(start: at(13), end: at(15))], currentStart: .distantPast, currentEnd: nil)
+        XCTAssertEqual(t.key(at(9)).trainingStart, at(9))
+        XCTAssertEqual(t.key(at(11)).trainingStart, at(9))
+        XCTAssertEqual(t.key(at(16)), .outside(day: base, after: at(15)))
+        XCTAssertFalse(t.same(at(12), at(16)))
+        XCTAssertNotEqual(t.seasonKey(at(8)), t.seasonKey(at(12)))
+        XCTAssertNil(t.span(t.key(at(12))))
+        XCTAssertEqual(t.span(t.key(at(10)))?.end, at(11))
+        XCTAssertNil(cur.span(cur.key(at(19)))?.end)                  // идущая — без конца
+        // Через полночь: одна тренировка, но сравнение — в пределах дня.
+        let night = TrainingBounds(past: [.init(start: at(22), end: at(25))], currentStart: .distantPast, currentEnd: nil)
+        XCTAssertEqual(night.key(at(24.5)).trainingStart, at(22))
+        XCTAssertFalse(night.same(at(23.5), at(24.5)))
+        XCTAssertEqual(night.key(at(32)), .outside(day: base.addingTimeInterval(86_400), after: at(25)))
+    }
+
+    func testTrainingSpansBookkeeping() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        XCTAssertEqual(st.trainingsForBackup(), [])
+        st.endTraining(now: at(10))                                   // без начатой — ничего
+        XCTAssertNil(st.trainingEnd); XCTAssertTrue(st.pastTrainings.isEmpty)
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.endTraining(now: at(11))
+        st.endTraining(now: at(12))                                   // повторно — конец прежний
+        XCTAssertEqual(st.pastTrainings, [.init(start: at(9), end: at(11))])
+        XCTAssertEqual(st.trainingsForBackup(now: at(12)), [.init(start: at(9), end: at(11))])   // без дубля
+        // Часы ушли назад: конец не раньше начала, тренировка записана.
+        st.startNewTraining(deletePrevious: false, now: at(13))
+        st.endTraining(now: at(12.5))
+        XCTAssertEqual(st.pastTrainings.last, .init(start: at(13), end: at(13)))
+        // Копия: сортировка, продление той же, пропуск пересекающейся со своей, дубли во входе.
+        st.mergeTrainings([.init(start: at(20), end: at(21)), .init(start: at(5), end: at(6)), .init(start: at(5), end: at(6))])
+        XCTAssertEqual(st.pastTrainings.map(\.start), [at(5), at(9), at(13), at(20)])
+        st.mergeTrainings([.init(start: at(20), end: at(22))])
+        XCTAssertEqual(st.pastTrainings.last?.end, at(22))
+        st.mergeTrainings([.init(start: at(9.1), end: at(10.9))])     // та же утренняя с другого телефона
+        XCTAssertEqual(st.pastTrainings.count, 4)
+        st.startNewTraining(deletePrevious: false, now: at(30))
+        st.mergeTrainings([.init(start: at(31), end: at(32))])        // пересекается со своей идущей
+        XCTAssertFalse(st.pastTrainings.contains { $0.start == at(31) })
+        // Предел 1000 — остаются самые новые, после перезапуска — те же.
+        st.mergeTrainings((0..<1100).map { i in .init(start: at(-2000 + Double(i)), end: at(-1999.5 + Double(i))) })
+        XCTAssertEqual(st.pastTrainings.count, 1000)
+        XCTAssertEqual(st.pastTrainings.first?.start, at(-2000 + 104))     // выброшены самые старые
+        XCTAssertEqual(st.pastTrainings.last?.start, at(20))
+    }
+
+    func testTodayAttemptsDNFOnlyAndPerDayMin() {
+        let cal = Calendar.current
+        let now = cal.date(bySettingHour: 19, minute: 0, second: 0, of: Date())!
+        func at(_ h: Int) -> Date { cal.date(bySettingHour: h, minute: 0, second: 0, of: now)! }
+        let items = [RaceResult(date: at(10), athlete: 1, mode: "Лыжи", text: "30.00"),
+                     RaceResult(date: at(18), athlete: 1, mode: "Лыжи", text: "DNF")]
+        let t = TodayAttempts(items: items, trainingStart: at(17), trainingEnd: nil,
+                              pastTrainings: [.init(start: at(9), end: at(11))], now: now, calendar: cal)
+        XCTAssertEqual(t.attempts[1]?.map(\.text), ["30.00"])
+        XCTAssertEqual(t.best(1), 30)
+        let b = TrainingBounds(past: [], currentStart: at(17), currentEnd: nil)
+        let two = [RaceResult(date: at(18), athlete: 2, mode: "Лыжи", text: "39.00"),
+                   RaceResult(date: at(18) + 60, athlete: 2, mode: "Лыжи", text: "38.00")]
+        XCTAssertEqual(SeasonSeries.perDay(two, bounds: b)[2]?.values.first, 38)
+    }
+
+    func testRunComparisonEdges() {
+        let t0 = Date(timeIntervalSince1970: 2_000_000)
+        func r(_ dt: Double, _ t: String, mode: String = "Лыжи", comp: UUID? = nil, demo: Bool? = nil) -> RaceResult {
+            var x = RaceResult(date: t0.addingTimeInterval(dt), athlete: 7, mode: mode, text: t, demo: demo)
+            x.competition = comp
+            return x
+        }
+        let a = r(0, "30.00"), later = r(200, "29.00")
+        XCTAssertNil(RunComparison.bestToday(before: a, in: [a, later]))                         // позже — не в счёт
+        XCTAssertNil(RunComparison.bestToday(before: r(100, "31.00", comp: UUID()), in: [a]))   // соревнование
+        XCTAssertNil(RunComparison.bestToday(before: r(100, "31.00", mode: "Сноуборд"), in: [a]))
+        let demoRun = r(100, "26.00", demo: true)
+        XCTAssertNil(RunComparison.bestToday(before: demoRun, in: [a, demoRun]))                 // демо — не с настоящим
+        XCTAssertEqual(RunComparison.bestToday(before: r(150, "27.00", demo: true), in: [a, demoRun]), 26)
+        let eq = RunComparison.notes(for: r(100, "30.00"), all: [a], goal: 30)
+        XCTAssertFalse(eq[0].good)
+        XCTAssertTrue(eq[1].good)                                                                  // ровно цель — выполнена
+    }
+
+    func testGoalsFollowTraining() {
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let st = ResultsStore(fileURL: url, defaults: d)
+        st.onTrainingStart = { AthleteGoals.adoptDayGoals(intoTrainingAt: $0, d) }   // как в приложении
+        AthleteGoals.set(7, 31, d)                                   // до начала — на день
+        st.startNewTraining(deletePrevious: false, now: Date())
+        XCTAssertEqual(AthleteGoals.goal(7, d), 31)                  // перешла в тренировку
+        AthleteGoals.set(7, 28, d)
+        st.endTraining(now: Date())
+        XCTAssertNil(AthleteGoals.goal(7, d))                        // после «Закончить» старая 31 не всплывает
+        AthleteGoals.set(5, 0, d)
+        XCTAssertNil(AthleteGoals.goal(5, d))
+    }
+
+    func testIdleTrainingEdges() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertFalse(IdleTraining.shouldOffer(active: true, leading: true, lastActivity: now - 7200, snooze: 0, now: now))
+        XCTAssertTrue(IdleTraining.shouldOffer(active: true, leading: true, lastActivity: now - 7201, snooze: 0, now: now))
+        XCTAssertFalse(IdleTraining.shouldOffer(active: true, leading: true, lastActivity: now - 9000,
+                                                snooze: now.timeIntervalSince1970, now: now))
+        let last = IdleTraining.lastActivity(trainingStart: now - 20000, results: [now - 3 * 3600], starts: [now - 3600])
+        XCTAssertFalse(IdleTraining.shouldOffer(active: true, leading: true, lastActivity: last, snooze: 0, now: now))
+    }
+
+    func testParentsSeparateModesAndDemo() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let items = [RaceResult(date: t0, athlete: 3, mode: "Лыжи", text: "40.00"),
+                     RaceResult(date: t0 + 60, athlete: 3, mode: "Челнок", text: "12.00"),
+                     RaceResult(date: t0 + 120, athlete: 4, mode: "Лыжи", text: "38.00"),
+                     RaceResult(date: t0 + 180, athlete: 9, mode: "Лыжи", text: "20.00", demo: true)]
+        let real = RaceResult.withoutDemoIfReal(items)
+        XCTAssertEqual(real.count, 3)
+        XCTAssertEqual(RaceResult.withoutDemoIfReal([items[3]]).count, 1)
+        let live = LiveAthlete.build(current: real, all: items, onCourse: [], name: { _ in nil }, benchmarks: [3: 4])
+        let me = live.first { $0.bib == "003" }
+        XCTAssertEqual(me?.season, [5.3])                             // лыжи к лыжам, не челнок к лыжам
+        XCTAssertEqual(me?.place, 1)                                  // последний вид — челнок, там он один
+        XCTAssertEqual(me?.best, "12.00")
+        XCTAssertEqual(live.first { $0.bib == "004" }?.place, 1)
+        // 12 последних тренировок на странице.
+        var many: [RaceResult] = []
+        for i in 0..<14 { many.append(RaceResult(date: t0 + Double(i) * 86_400, athlete: 3, mode: "Лыжи", text: "40.00")) }
+        let l2 = LiveAthlete.build(current: [many.last!], all: many, onCourse: [], name: { _ in nil }, benchmarks: [:])
+        XCTAssertEqual(l2.first?.dayKeys.count, 12)
+    }
+
+    func testParentsBestTablePerMode() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let real = [RaceResult(date: t0, athlete: 3, mode: "Лыжи", text: "40.00"),
+                    RaceResult(date: t0 + 60, athlete: 3, mode: "Челнок", text: "12.00"),
+                    RaceResult(date: t0 + 120, athlete: 4, mode: "Лыжи", text: "38.00")]
+        let tables = LiveSnapshot.trainingTables(real, now: t0)
+        XCTAssertEqual(tables.filter { $0.title.hasPrefix("Лучшее время") }.count, 2)
+        XCTAssertEqual(tables.first { $0.title == "Лучшее время · Лыжи" }?.rows.map { $0[1] }, ["004", "003"])
+    }
+
+    func testConditionsPerTrainingAndSharedToday() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        var legacy = TrainingConditions(); legacy.track = "старый"
+        st.setConditions(legacy, for: at(8))                          // вне тренировок — на день
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        XCTAssertEqual(st.conditions(for: at(9)).track, "старый")    // записи на день — для тренировки того дня
+        var a = TrainingConditions(); a.track = "склон A"
+        st.setConditions(a, for: at(9))
+        st.endTraining(now: at(11))
+        st.startNewTraining(deletePrevious: false, now: at(17))
+        var b = TrainingConditions(); b.track = "склон B"
+        st.setConditions(b, for: at(17))
+        XCTAssertEqual(st.conditions(for: at(10)).track, "склон A")
+        XCTAssertEqual(st.conditions(for: at(18)).track, "склон B")
+        // Тренировку не начинали — другим видно только сегодняшнее.
+        let fresh = tmpStore()
+        fresh.addManual("30.00", athlete: 1, mode: "Лыжи", now: Date().addingTimeInterval(-3 * 86_400))
+        fresh.addManual("31.00", athlete: 1, mode: "Лыжи")
+        XCTAssertEqual(fresh.sharedItems().map(\.text), ["31.00"])
+    }
+
+    func testOldJournalRecordNotTaggedWithCompetition() {
+        let st = tmpStore()
+        let cid = UUID()
+        st.startNewTraining(deletePrevious: false, now: Date())
+        st.competitionTag = { cid }
+        st.addManual("30.00", athlete: 12, mode: "Лыжи", now: Date().addingTimeInterval(-86_400))
+        st.addManual("31.00", athlete: 12, mode: "Лыжи", now: Date().addingTimeInterval(1))
+        XCTAssertNil(st.items.first { $0.text == "30.00" }?.competition)
+        XCTAssertEqual(st.items.first { $0.text == "31.00" }?.run, 1)
     }
 
     func testPastTrainingsRemembered() {

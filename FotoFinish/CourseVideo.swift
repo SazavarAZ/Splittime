@@ -929,8 +929,15 @@ struct CourseVideosView: View {
 
     private var athletePairs: [AthletePair] {
         let byBib = Dictionary(grouping: store.clips.filter { $0.bib != nil }) { $0.bib! }
+        let bounds = results.bounds
         var out: [AthletePair] = []
-        for (bib, clips) in byBib where clips.count >= 2 {
+        for (bib, all) in byBib {
+            // Только ролики одной тренировки (09.12.2026): вчерашний склон и сегодняшний не сравниваются.
+            // Берётся последняя тренировка спортсмена, где роликов хотя бы два.
+            let groups = Dictionary(grouping: all) { bounds.key($0.start) }.values
+                .filter { $0.count >= 2 }
+                .sorted { ($0.map(\.start).max() ?? .distantPast) < ($1.map(\.start).max() ?? .distantPast) }
+            guard let clips = groups.last else { continue }
             let sorted = clips.sorted { $0.start < $1.start }
             func time(_ c: CourseClip) -> Double? { CourseClipMatch.result(for: c, in: results.items)?.seconds }
             // Лучшая по времени; если времени нет ни у одной — предпоследняя и последняя.

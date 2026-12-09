@@ -81,7 +81,9 @@ struct ExternalBoardView: View {
 
     var body: some View {
         let c = competitions.active
+        // Тренировка — табло своего вида гонки (как в заголовке): места разных видов не смешиваются (09.12.2026).
         let items = LiveActivityController.pool(items: results.items, boardItems: results.boardItems, competition: c)
+            .filter { c != nil || $0.mode == session.variant.title }
         let ranking = Self.ranking(items)
         let best = ranking.first?.seconds
         let last = items.max { $0.date < $1.date }

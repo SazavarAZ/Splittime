@@ -2,9 +2,11 @@ import SwiftUI
 
 // MARK: - Цель на заезд и лучшее за тренировку
 
-/// Цель спортсмена на заезд (время, с) — на текущую тренировку (09.12.2026): вечером на другом склоне утренняя
-/// цель ничего не значит, поэтому с новой тренировкой цель сбрасывается. Тренировка не идёт — на сегодняшний
-/// день, как раньше (наутро сбрасывается сама). `on:` — явно на день (для проверок и старых записей).
+/// Цель спортсмена на заезд (время, с) — на тренировку (09.12.2026): вечером на другом склоне утренняя цель
+/// ничего не значит, поэтому с новой тренировкой цель сбрасывается. Тренировка не идёт (ещё не начали, уже
+/// закончили, или её не закончили вчера) — цель на день; при «Новая тренировка» цели дня переходят в неё.
+/// Так цель, заданная заранее, не пропадает на старте, а после «Закончить» не всплывает старая.
+/// `on:` — явно на день (для проверок и старых записей).
 enum AthleteGoals {
     static let keyPrefix = "athlete.goals."
 
@@ -12,13 +14,26 @@ enum AthleteGoals {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
         return keyPrefix + f.string(from: day)
     }
-    /// Ключ целей: идущая тренировка — по её началу, иначе — сегодняшний день.
+    static func trainingKey(_ start: Date) -> String {
+        keyPrefix + "training." + String(Int(start.timeIntervalSince1970))
+    }
+    /// Ключ целей: идущая тренировка, начатая сегодня, — по её началу, иначе — сегодняшний день.
     static func currentKey(now: Date = Date(), _ d: UserDefaults = .standard) -> String {
         if let start = d.object(forKey: ResultsStore.trainingKey) as? Date, start != .distantPast,
-           d.object(forKey: ResultsStore.trainingEndKey) == nil {
-            return keyPrefix + "training." + String(Int(start.timeIntervalSince1970))
+           d.object(forKey: ResultsStore.trainingEndKey) == nil, Calendar.current.isDate(start, inSameDayAs: now) {
+            return trainingKey(start)
         }
         return key(for: now)
+    }
+    /// Новая тренировка: цели, заданные сегодня на день, переходят в неё (и на день больше не числятся).
+    static func adoptDayGoals(intoTrainingAt start: Date, _ d: UserDefaults = .standard) {
+        let dayKey = key(for: start)
+        guard let raw = d.dictionary(forKey: dayKey) as? [String: Double], !raw.isEmpty else { return }
+        let tk = trainingKey(start)
+        var merged = (d.dictionary(forKey: tk) as? [String: Double]) ?? [:]
+        for (k, v) in raw where merged[k] == nil { merged[k] = v }
+        d.set(merged, forKey: tk)
+        d.removeObject(forKey: dayKey)
     }
     private static func storeKey(_ day: Date?, _ d: UserDefaults) -> String { day.map(key(for:)) ?? currentKey(d) }
 
@@ -48,7 +63,7 @@ final class AthletePrefsSignal: ObservableObject {
 }
 
 /// С кем сравнивать спортсмена по сезону: тренер выбирает сам (ровесник или чуть старше), а не лидер дня —
-/// иначе 2014 год сравнивался бы с 2011-м. Пусто — ровесник: тот, кто чаще ездил в те же дни.
+/// иначе 2014 год сравнивался бы с 2011-м. Пусто — ровесник: тот, кто чаще ездил в тех же тренировках.
 enum AthleteBenchmark {
     static let key = "athlete.benchmark"
 
@@ -110,11 +125,12 @@ enum RunComparison {
         a.mode == b.mode && a.competition == b.competition && bounds.same(a.date, b.date, calendar: calendar)
     }
 
-    /// Лучшее время спортсмена на этой же тренировке до заезда `r` (демо не в счёт).
+    /// Лучшее время спортсмена на этой же тренировке до заезда `r`. Демо сравнивается только с демо, настоящий —
+    /// только с настоящими (09.12.2026: демо-финиш сравнивался с настоящим временем).
     static func bestToday(before r: RaceResult, in all: [RaceResult], bounds: TrainingBounds = .none) -> Double? {
         guard let bib = r.athlete else { return nil }
         var best: Double? = nil
-        for x in all where x.athlete == bib && x.id != r.id && x.demo != true {
+        for x in all where x.athlete == bib && x.id != r.id && x.isDemo == r.isDemo {
             guard x.date < r.date, sameTraining(x, r, bounds: bounds), let s = x.seconds else { continue }
             best = Swift.min(best ?? s, s)
         }
@@ -169,7 +185,7 @@ struct GoalEditor: View {
                 } header: {
                     Text("№ \(bib) \(name)")
                 } footer: {
-                    Text("Цель — на сегодняшнюю трассу, завтра сбросится сама. На финише рядом со временем: «цель выполнена» или сколько не хватило, и разница с лучшей попыткой сегодня. Пусто — без цели.")
+                    Text("Цель — на эту тренировку: с новой тренировкой сбросится сама; заданная до начала тренировки перейдёт в неё. На финише рядом со временем: «цель выполнена» или сколько не хватило, и разница с лучшей попыткой этой тренировки. Пусто — без цели.")
                 }
                 if !others.isEmpty {
                     Section {
@@ -182,7 +198,7 @@ struct GoalEditor: View {
                     } header: {
                         Text("Ориентир по сезону")
                     } footer: {
-                        Text("Ориентир сохраняется сразу, как только выбран. Прогресс считается не по секундам (трассы разные), а по отставанию от ориентира в те же дни, в процентах. Выберите ровесника или чуть старше — сравнивать 2014 год с 2011-м нечестно. Родители на своей странице могут выбрать другого.")
+                        Text("Ориентир сохраняется сразу, как только выбран. Прогресс считается не по секундам (трассы разные), а по отставанию от ориентира в тех же тренировках, в процентах. Выберите ровесника или чуть старше — сравнивать 2014 год с 2011-м нечестно. Родители на своей странице могут выбрать другого.")
                     }
                     // Выбор из списка выглядит как готовое действие, и раньше его теряли, закрыв окно смахиванием или
                     // «Отменой» вместо «Сохранить»: в карточке оставался прежний ориентир (09.12.2026).

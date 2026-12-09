@@ -88,6 +88,18 @@ struct CoachSessionPayload: Codable, Equatable {
     /// Прежние версии приложения этих полей не шлют и не читают.
     var roster: [Athlete]? = nil
     var today: [Int]? = nil
+    /// Границы тренировок ведущего телефона для этих результатов (09.12.2026): «Сохранить к себе» переносит их,
+    /// иначе утренняя и вечерняя тренировки на втором телефоне слились бы. Прежние версии поле не шлют.
+    var trainings: [ResultsStore.TrainingSpan]? = nil
+
+    /// Тренировки для «Сохранить к себе»: присланные ведущим; от прежней версии — по самим результатам,
+    /// если они укладываются в 12 часов (одна тренировка), иначе — без границ (только по дням).
+    var trainingsForImport: [ResultsStore.TrainingSpan] {
+        if let trainings { return trainings }
+        let dates = results.map(\.date)
+        guard let lo = dates.min(), let hi = dates.max(), hi.timeIntervalSince(lo) < 12 * 3600 else { return [] }
+        return [ResultsStore.TrainingSpan(start: lo, end: hi)]
+    }
 
     /// Без отметки времени — чтобы понять, изменилось ли что-то.
     var content: Data {
@@ -606,12 +618,23 @@ struct CoachSessionWatchView: View {
 
     private var ranked: [Row] {
         guard let p = viewer.payload else { return [] }
-        // Места — среди лучших результатов каждого номера; список — по времени финиша, новые сверху.
-        var best: [Int: Double] = [:]
-        for r in p.results { if let b = r.athlete, let s = r.seconds { best[b] = min(best[b] ?? s, s) } }
-        let order = best.sorted { $0.value < $1.value }.map(\.key)
+        // Места — среди лучших результатов каждого номера в том же виде гонки, демо отдельно от настоящих
+        // (09.12.2026); список — по времени финиша, новые сверху.
+        struct K: Hashable { let mode: String; let demo: Bool }
+        var best: [K: [Int: Double]] = [:]
+        for r in p.results {
+            if let b = r.athlete, let s = r.seconds {
+                let k = K(mode: r.mode, demo: r.isDemo)
+                best[k, default: [:]][b] = min(best[k]?[b] ?? s, s)
+            }
+        }
+        var order: [K: [Int]] = [:]
+        for (k, v) in best { order[k] = v.sorted { $0.value < $1.value }.map(\.key) }
         return p.results.sorted { $0.date > $1.date }.map { r in
-            let place = r.athlete.flatMap { b in r.seconds == best[b] ? order.firstIndex(of: b).map { $0 + 1 } : nil }
+            let k = K(mode: r.mode, demo: r.isDemo)
+            let place = r.athlete.flatMap { b in
+                r.seconds == best[k]?[b] ? order[k]?.firstIndex(of: b).map { $0 + 1 } : nil
+            }
             return Row(result: r, place: place)
         }
     }
@@ -719,6 +742,7 @@ struct CoachSessionWatchView: View {
                     Section {
                         Button {
                             imported = results.importShared(viewer.payload?.results ?? [])
+                            if let p = viewer.payload { results.mergeTrainings(p.trainingsForImport) }
                         } label: {
                             Label("Сохранить эти результаты к себе", systemImage: "square.and.arrow.down")
                         }
