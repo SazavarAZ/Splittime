@@ -2,8 +2,9 @@ import SwiftUI
 
 // MARK: - Цель на заезд и лучшее за тренировку
 
-/// Цель спортсмена на заезд (время, с) — только на сегодняшнюю тренировку: трасса и снег каждый день другие,
-/// поэтому вчерашняя цель сегодня ничего не значит и наутро сбрасывается сама.
+/// Цель спортсмена на заезд (время, с) — на текущую тренировку (09.12.2026): вечером на другом склоне утренняя
+/// цель ничего не значит, поэтому с новой тренировкой цель сбрасывается. Тренировка не идёт — на сегодняшний
+/// день, как раньше (наутро сбрасывается сама). `on:` — явно на день (для проверок и старых записей).
 enum AthleteGoals {
     static let keyPrefix = "athlete.goals."
 
@@ -11,15 +12,26 @@ enum AthleteGoals {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
         return keyPrefix + f.string(from: day)
     }
-    static func all(on day: Date = Date(), _ d: UserDefaults = .standard) -> [Int: Double] {
-        guard let raw = d.dictionary(forKey: key(for: day)) as? [String: Double] else { return [:] }
+    /// Ключ целей: идущая тренировка — по её началу, иначе — сегодняшний день.
+    static func currentKey(now: Date = Date(), _ d: UserDefaults = .standard) -> String {
+        if let start = d.object(forKey: ResultsStore.trainingKey) as? Date, start != .distantPast,
+           d.object(forKey: ResultsStore.trainingEndKey) == nil {
+            return keyPrefix + "training." + String(Int(start.timeIntervalSince1970))
+        }
+        return key(for: now)
+    }
+    private static func storeKey(_ day: Date?, _ d: UserDefaults) -> String { day.map(key(for:)) ?? currentKey(d) }
+
+    static func all(on day: Date? = nil, _ d: UserDefaults = .standard) -> [Int: Double] {
+        guard let raw = d.dictionary(forKey: storeKey(day, d)) as? [String: Double] else { return [:] }
         return Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in Int(k).map { ($0, v) } })
     }
-    static func goal(_ bib: Int, on day: Date = Date(), _ d: UserDefaults = .standard) -> Double? { all(on: day, d)[bib] }
-    static func set(_ bib: Int, _ seconds: Double?, on day: Date = Date(), _ d: UserDefaults = .standard) {
-        var raw = (d.dictionary(forKey: key(for: day)) as? [String: Double]) ?? [:]
+    static func goal(_ bib: Int, on day: Date? = nil, _ d: UserDefaults = .standard) -> Double? { all(on: day, d)[bib] }
+    static func set(_ bib: Int, _ seconds: Double?, on day: Date? = nil, _ d: UserDefaults = .standard) {
+        let k = storeKey(day, d)
+        var raw = (d.dictionary(forKey: k) as? [String: Double]) ?? [:]
         raw[String(bib)] = seconds.flatMap { $0 > 0 ? $0 : nil }
-        d.set(raw, forKey: key(for: day))
+        d.set(raw, forKey: k)
         AthletePrefsSignal.shared.bump()
     }
 }
@@ -90,31 +102,33 @@ struct RunNote: Equatable {
 }
 
 enum RunComparison {
-    /// Один и тот же заезд по условиям: тот же день, тот же режим и то же соревнование (или оба — не соревнование).
-    /// Время с разных тренировок не сравниваем: другая трасса, другой снег, другое время дня.
-    static func sameTraining(_ a: RaceResult, _ b: RaceResult, calendar: Calendar = .current) -> Bool {
-        a.mode == b.mode && a.competition == b.competition && calendar.isDate(a.date, inSameDayAs: b.date)
+    /// Одна и та же тренировка: тот же режим, то же соревнование (или оба — не соревнование) и та же тренировка
+    /// по её границам (`TrainingBounds`). Время с разных тренировок не сравниваем — даже в один день: утром один
+    /// склон, вечером другой. Без записанных границ — как раньше, по дню.
+    static func sameTraining(_ a: RaceResult, _ b: RaceResult, bounds: TrainingBounds = .none,
+                             calendar: Calendar = .current) -> Bool {
+        a.mode == b.mode && a.competition == b.competition && bounds.same(a.date, b.date, calendar: calendar)
     }
 
     /// Лучшее время спортсмена на этой же тренировке до заезда `r` (демо не в счёт).
-    static func bestToday(before r: RaceResult, in all: [RaceResult]) -> Double? {
+    static func bestToday(before r: RaceResult, in all: [RaceResult], bounds: TrainingBounds = .none) -> Double? {
         guard let bib = r.athlete else { return nil }
         var best: Double? = nil
         for x in all where x.athlete == bib && x.id != r.id && x.demo != true {
-            guard x.date < r.date, sameTraining(x, r), let s = x.seconds else { continue }
+            guard x.date < r.date, sameTraining(x, r, bounds: bounds), let s = x.seconds else { continue }
             best = Swift.min(best ?? s, s)
         }
         return best
     }
 
-    static func notes(for r: RaceResult, all: [RaceResult], goal: Double?) -> [RunNote] {
+    static func notes(for r: RaceResult, all: [RaceResult], goal: Double?, bounds: TrainingBounds = .none) -> [RunNote] {
         guard let t = r.seconds else { return [] }
         var out: [RunNote] = []
-        if let pb = bestToday(before: r, in: all) {
+        if let pb = bestToday(before: r, in: all, bounds: bounds) {
             if t < pb - 0.0005 {
-                out.append(RunNote(text: "Лучшая попытка сегодня: −" + TimeParser.format(pb - t), good: true))
+                out.append(RunNote(text: "Лучшая попытка тренировки: −" + TimeParser.format(pb - t), good: true))
             } else {
-                out.append(RunNote(text: TimeParser.formatGap(t - pb) + " к лучшей сегодня " + TimeParser.format(pb), good: false))
+                out.append(RunNote(text: TimeParser.formatGap(t - pb) + " к лучшей в тренировке " + TimeParser.format(pb), good: false))
             }
         }
         if let g = goal {
@@ -270,7 +284,8 @@ struct LastResultCard: View {
                 // Цель и лучшее за эту тренировку — крупно, сразу под временем.
                 if let last {
                     let notes = RunComparison.notes(for: last, all: results.items,
-                                                    goal: last.athlete.flatMap { AthleteGoals.goal($0) })
+                                                    goal: last.athlete.flatMap { AthleteGoals.goal($0) },
+                                                    bounds: results.bounds)
                     if !notes.isEmpty {
                         HStack(spacing: 8) {
                             ForEach(notes, id: \.text) { n in

@@ -27,6 +27,9 @@ struct StatsView: View {
     @EnvironmentObject var hub: HubController
     @State private var diskAlert = false
     @State private var day: Date?            // nil — все дни
+    /// Тренировка выбранного дня (09.12.2026): за день их бывает несколько на разных склонах — рейтинг и протокол
+    /// у каждой свой. nil — в этот день одна часть (тренировка или результаты вне тренировок).
+    @State private var part: TrainingBounds.Key?
     /// Только текущая тренировка (с момента «Новая тренировка»).
     @State private var current = false
     @State private var didSetDefault = false
@@ -61,6 +64,7 @@ struct StatsView: View {
     private var filtered: [RaceResult] {
         if let remote { return remote.filter { mode == nil || $0.mode == mode } }
         let cal = Calendar.current
+        let bounds = results.bounds
         let lastTrainingDay = current ? results.currentItems.map(\.date).max() : nil
         return results.items.filter { r in
             guard mode == nil || r.mode == mode else { return false }
@@ -68,9 +72,17 @@ struct StatsView: View {
                 guard results.inCurrentTraining(r.date) else { return false }
                 return lastTrainingDay.map { cal.isDate(r.date, inSameDayAs: $0) } ?? true
             }
-            guard let day else { return false }
-            return cal.isDate(r.date, inSameDayAs: day)
+            guard let day, cal.isDate(r.date, inSameDayAs: day) else { return false }
+            return part.map { bounds.key(r.date) == $0 } ?? true
         }
+    }
+
+    /// Выбрать день: если в нём несколько тренировок — сразу последнюю (время разных тренировок не смешивается).
+    private func select(day d: Date) {
+        current = false
+        day = d
+        let parts = results.bounds.parts(of: d, in: results.items)
+        part = parts.count > 1 ? parts.last : nil
     }
 
     private var title: String {
@@ -100,7 +112,8 @@ struct StatsView: View {
             }
             return "Текущая тренировка" + (start.map { " (с \(Self.timeFormat.string(from: $0)))" } ?? "")
         }
-        return day.map { Self.dayFormat.string(from: $0) } ?? "Выберите день"
+        guard let day else { return "Выберите день" }
+        return Self.dayFormat.string(from: day) + (part.map { " · " + results.bounds.title($0) } ?? "")
     }
 
     /// День, к которому относятся условия: текущая тренировка или выбранный день (для «Все дни» — нет).
@@ -139,8 +152,7 @@ struct StatsView: View {
                                     .foregroundStyle(Theme.secondary)
                                 Button {
                                     results.addSampleTraining()
-                                    day = Calendar.current.startOfDay(for: Date())
-                                    current = false
+                                    select(day: Calendar.current.startOfDay(for: Date()))
                                     mode = nil
                                 } label: {
                                     Label("Показать пример тренировки (демо)", systemImage: "wand.and.stars")
@@ -403,19 +415,20 @@ struct StatsView: View {
 
     private var filters: some View {
         Card(padding: 12) {
+          VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Menu {
                     Button {
-                        current = true; day = nil
+                        current = true; day = nil; part = nil
                     } label: {
                         Label(results.trainingEnd == nil ? "Текущая тренировка" : "Последняя тренировка", systemImage: "stopwatch")
                     }
                     Divider()
                     ForEach(TrainingStats.trainingDays(results.items), id: \.self) { d in
-                        Button(Self.dayFormat.string(from: d)) { current = false; day = d }
+                        Button(Self.dayFormat.string(from: d)) { select(day: d) }
                     }
                 } label: {
-                    filterLabel(icon: current ? "stopwatch" : "calendar", text: current ? (results.trainingEnd == nil ? "Текущая тренировка" : "Последняя тренировка") : periodText)
+                    filterLabel(icon: current ? "stopwatch" : "calendar", text: current ? (results.trainingEnd == nil ? "Текущая тренировка" : "Последняя тренировка") : (day.map { Self.dayFormat.string(from: $0) } ?? "Выберите день"))
                 }
                 Menu {
                     Button("Все виды") { mode = nil }
@@ -426,13 +439,24 @@ struct StatsView: View {
                     filterLabel(icon: "flag.checkered", text: mode ?? "Все виды")
                 }
             }
+            // Несколько тренировок в выбранный день — выбор тренировки: у каждой свой протокол и рейтинг.
+            let dayParts: [TrainingBounds.Key] = current ? [] : day.map { results.bounds.parts(of: $0, in: results.items) } ?? []
+            if dayParts.count > 1 {
+                Menu {
+                    ForEach(dayParts, id: \.self) { k in
+                        Button(results.bounds.title(k)) { part = k }
+                    }
+                } label: {
+                    filterLabel(icon: "clock", text: part.map { results.bounds.title($0) } ?? "Тренировка")
+                }
+            }
+          }
         }
         .onReceive(hub.$statsDay) { d in
             guard let d else { return }
             didSetDefault = true
-            current = false
             mode = nil
-            day = Calendar.current.startOfDay(for: d)
+            select(day: Calendar.current.startOfDay(for: d))
             hub.statsDay = nil
         }
         .onAppear {
@@ -442,7 +466,7 @@ struct StatsView: View {
             if initialCurrent || !results.currentItems.isEmpty {
                 current = true
             } else if day == nil, let latest = TrainingStats.trainingDays(results.items).first {
-                day = latest
+                select(day: latest)
             }
         }
     }
@@ -504,7 +528,7 @@ struct StatsView: View {
     private func deleteProtocol() {
         results.delete(ids: Set(deletable.map(\.id)))
         if !current {
-            day = TrainingStats.trainingDays(results.items).first
+            if let d = TrainingStats.trainingDays(results.items).first { select(day: d) } else { day = nil; part = nil }
         }
     }
 

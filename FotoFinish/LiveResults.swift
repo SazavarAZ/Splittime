@@ -48,7 +48,7 @@ struct LiveSnapshot: Codable, Equatable {
 
     static func make(items: [RaceResult], boardItems: [RaceResult], competition: Competition?, bracket: Bracket?,
                      onCourse: [Starter], name: (Int) -> String?, now: Date = Date(),
-                     ppm: Double = ClockCorrection.ppm) -> LiveSnapshot {
+                     ppm: Double = ClockCorrection.ppm, bounds: TrainingBounds = .none) -> LiveSnapshot {
         var tables: [Table] = []
         if let b = bracket { tables += bracketTables(b, name: name) }
         if !onCourse.isEmpty {
@@ -68,13 +68,13 @@ struct LiveSnapshot: Codable, Equatable {
             return LiveSnapshot(title: c.name,
                                 subtitle: "\(df.string(from: c.date)) · попытка \(c.run) из \(c.attempts) · " + notes(competition: true, ppm: ppm),
                                 updated: clock(now), tables: tables,
-                                athletes: LiveAthlete.build(current: mine, all: items, onCourse: onCourse, name: name))
+                                athletes: LiveAthlete.build(current: mine, all: items, onCourse: onCourse, name: name, bounds: bounds))
         }
         tables += trainingTables(boardItems, now: now)
         return LiveSnapshot(title: bracket != nil ? "Сетка на вылет" : "Тренировка",
                             subtitle: "Результатов: \(boardItems.count) · " + notes(competition: false, ppm: ppm),
                             updated: clock(now), tables: tables,
-                            athletes: LiveAthlete.build(current: boardItems, all: items, onCourse: onCourse, name: name))
+                            athletes: LiveAthlete.build(current: boardItems, all: items, onCourse: onCourse, name: name, bounds: bounds))
     }
 
     /// Тренировка: лучшее время каждого спортсмена и последние результаты.
@@ -163,7 +163,7 @@ struct LiveAthlete: Codable, Equatable {
     var onCourse: Bool
     /// Год рождения — чтобы родители выбирали ориентир среди ровесников.
     var year: Int? = nil
-    /// Лучшая попытка по дням сезона: ключи «ГГГГ-ММ-ДД» и секунды (по возрастанию дат).
+    /// Лучшая попытка по тренировкам сезона: ключи «ГГГГ-ММ-ДД ЧЧ:ММ:СС» (начало тренировки) и секунды (по возрастанию).
     /// Сравнивать секунды можно только в один день (одна трасса) — страница считает отставание от выбранного ориентира.
     var dayKeys: [String] = []
     var dayTimes: [Double] = []
@@ -174,7 +174,7 @@ struct LiveAthlete: Codable, Equatable {
     var seasonDays: [String]
 
     static func build(current: [RaceResult], all: [RaceResult], onCourse: [Starter], name: (Int) -> String?,
-                      benchmarks: [Int: Int] = AthleteBenchmark.all()) -> [LiveAthlete] {
+                      benchmarks: [Int: Int] = AthleteBenchmark.all(), bounds: TrainingBounds = .none) -> [LiveAthlete] {
         let stats = TrainingStats(current)
         let ranked = stats.athletes.filter { TrainingStats.isRanked($0) }
         // Простыми шагами с явными типами — длинные цепочки компилятор Swift проверяет слишком долго.
@@ -183,7 +183,6 @@ struct LiveAthlete: Codable, Equatable {
             if let b = a.athlete, places[b] == nil { places[b] = i + 1 }
         }
         let cal = Calendar.current
-        let kf = DateFormatter(); kf.dateFormat = "yyyy-MM-dd"; kf.locale = Locale(identifier: "en_US_POSIX")
         let cf = DateFormatter(); cf.dateFormat = "HH:mm"
         let modes = Set(current.map(\.mode))
         let bibs = Array(Set(current.compactMap(\.athlete) + onCourse.map(\.bib))).sorted()
@@ -194,7 +193,8 @@ struct LiveAthlete: Codable, Equatable {
             guard let b = r.athlete else { continue }
             if let y = r.info?.birthYear, y > 0 { years[b] = y }
             guard let s = r.seconds else { continue }
-            let k = kf.string(from: cal.startOfDay(for: r.date))
+            // По тренировкам, а не по дням (09.12.2026): ключ начинается с «ГГГГ-ММ-ДД» — страница берёт из него день.
+            let k = bounds.seasonKey(r.date, calendar: cal)
             let prev: Double = perDay[b]?[k] ?? Double.infinity
             perDay[b, default: [:]][k] = Swift.min(prev, s)
         }

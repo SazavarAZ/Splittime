@@ -279,12 +279,16 @@ struct TodayTile: View {
 enum SeasonSeries {
     /// Лучшая попытка каждого спортсмена по дням и режимам: ключ «ГГГГ-ММ-ДД|режим». Демо не в счёт.
     /// `demo: true` — только демо-результаты (для знакомства с приложением, см. `days(for:real:demo:)`).
-    static func perDay(_ all: [RaceResult], demo: Bool = false, calendar: Calendar = .current) -> [Int: [String: Double]] {
+    /// С `bounds` — по тренировкам, а не по дням (09.12.2026): утренняя и вечерняя тренировки одного дня на разных
+    /// склонах — разные «дни» сравнения; ключ «ГГГГ-ММ-ДД ЧЧ:ММ:СС|режим» (время начала тренировки).
+    static func perDay(_ all: [RaceResult], demo: Bool = false, bounds: TrainingBounds? = nil,
+                       calendar: Calendar = .current) -> [Int: [String: Double]] {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = calendar; f.timeZone = calendar.timeZone
         var out: [Int: [String: Double]] = [:]
         for r in all where (r.demo == true) == demo {
             guard let b = r.athlete, let s = r.seconds else { continue }
-            let k = f.string(from: calendar.startOfDay(for: r.date)) + "|" + r.mode
+            let k = (bounds.map { $0.seasonKey(r.date, calendar: calendar) } ?? f.string(from: calendar.startOfDay(for: r.date))) + "|" + r.mode
             let prev: Double = out[b]?[k] ?? Double.infinity
             out[b, default: [:]][k] = Swift.min(prev, s)
         }
@@ -417,13 +421,8 @@ private func knownYears(_ roster: RosterStore, _ results: ResultsStore) -> [Int:
 /// тренировке (или промежутке) в том же виде, в том числе тех, у кого в карточке показана другая тренировка.
 /// Тренировки до 09.12.2026 не записаны — их сегодняшние попытки вне текущей идут одним промежутком.
 struct TodayAttempts {
-    enum Source: Hashable {
-        case current
-        /// Прошлая тренировка дня — по её началу.
-        case training(Date)
-        /// Вне тренировок — после конца какой тренировки (nil — до первой).
-        case outside(after: Date?)
-    }
+    /// Тренировка или промежуток вне тренировок (общее правило `TrainingBounds`).
+    typealias Source = TrainingBounds.Key
     struct Group: Hashable { let source: Source; let mode: String; let demo: Bool }
     /// Попытки спортсмена по времени.
     private(set) var attempts: [Int: [RaceResult]] = [:]
@@ -433,17 +432,9 @@ struct TodayAttempts {
          pastTrainings: [ResultsStore.TrainingSpan] = [], now: Date = Date(), calendar: Calendar = .current) {
         let dayStart = calendar.startOfDay(for: now)
         let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? now.addingTimeInterval(86_400)
-        let started = trainingStart != .distantPast
-        // Тренировки, задевающие сегодня; текущая (если закончена) — тоже граница промежутков.
-        var spans = pastTrainings.filter { $0.end >= dayStart && $0.start < dayEnd && $0.start != trainingStart }
-        if started, let end = trainingEnd { spans.append(.init(start: trainingStart, end: end)) }
-        func source(_ d: Date) -> Source {
-            if started, d >= trainingStart, trainingEnd.map({ d <= $0 }) ?? true { return .current }
-            if let t = spans.last(where: { d >= $0.start && d <= $0.end }) {
-                return t.start == trainingStart ? .current : .training(t.start)
-            }
-            return .outside(after: spans.filter { $0.end < d }.map(\.end).max())
-        }
+        let bounds = TrainingBounds(past: pastTrainings, currentStart: trainingStart, currentEnd: trainingEnd)
+        let current: Source? = trainingStart == .distantPast ? nil : .training(trainingStart)
+        func source(_ d: Date) -> Source { bounds.key(d, calendar: calendar) }
         var bySource: [Source: [Int: [RaceResult]]] = [:]
         var groups: [Group: [Int: [RaceResult]]] = [:]
         for r in items where r.date >= dayStart && r.date < dayEnd {
@@ -453,19 +444,23 @@ struct TodayAttempts {
             groups[Group(source: src, mode: r.mode, demo: r.demo == true), default: [:]][bib, default: []].append(r)
         }
         var shown: [Int: Group] = [:]
-        var lastBySource: [Int: (Date, Source)] = [:]
+        // Какую часть дня показать: текущую тренировку, если в ней есть его время; иначе последнюю, где у него есть
+        // время (одни DNF в текущей не прячут утреннее время); времени нет нигде — последнюю по дате.
+        var lastBySource: [Int: (Int, Date, Source)] = [:]
         for (src, byBib) in bySource {
             for (bib, runs) in byBib {
                 guard let d = runs.map(\.date).max() else { continue }
-                if src == .current { lastBySource[bib] = (.distantFuture, src) }     // текущая — в приоритете
-                else if (lastBySource[bib]?.0 ?? .distantPast) < d { lastBySource[bib] = (d, src) }
+                let timed = runs.contains { $0.seconds != nil }
+                let rank = timed ? (src == current ? 2 : 1) : 0
+                if let p = lastBySource[bib], (p.0, p.1) >= (rank, d) { continue }
+                lastBySource[bib] = (rank, d, src)
             }
         }
         for (bib, pick) in lastBySource {
-            let mine = (bySource[pick.1]?[bib] ?? []).sorted { $0.date < $1.date }
+            let mine = (bySource[pick.2]?[bib] ?? []).sorted { $0.date < $1.date }
             // Вид для карточки — по последнему заезду со временем: DNF в другом виде не прячет лыжное время.
             guard let last = mine.last(where: { $0.seconds != nil }) ?? mine.last else { continue }
-            let g = Group(source: pick.1, mode: last.mode, demo: last.demo == true)
+            let g = Group(source: pick.2, mode: last.mode, demo: last.demo == true)
             shown[bib] = g
             attempts[bib] = (groups[g]?[bib] ?? []).sorted { $0.date < $1.date }
         }
@@ -511,7 +506,7 @@ private func athleteDetails(_ a: Athlete) -> String {
 private func gapSummary(refName: String, count: Int, last: Double) -> String {
     let sign = last > 0 ? "+" : ""
     let num = String(format: "%.1f", last).replacingOccurrences(of: ".", with: ",")
-    return "Отставание от \(refName) в те же дни (\(count) трен.): сейчас \(sign)\(num) %. Ниже пунктира — быстрее ориентира."
+    return "Отставание от \(refName) в тех же тренировках (\(count) трен.): сейчас \(sign)\(num) %. Ниже пунктира — быстрее ориентира."
 }
 
 /// Вкладка «Спортсмены»: состав на сегодня, лучшее сегодня и место, цель, прогресс к ориентиру; карточка по касанию.
@@ -535,8 +530,9 @@ struct AthletesTab: View {
                 let today = TodayAttempts(results)
                 let years = knownYears(roster, results)
                 let benchmarks = AthleteBenchmark.all()
-                let days = SeasonSeries.perDay(results.items)
-                let demoDays = SeasonSeries.perDay(results.items, demo: true)
+                let bounds = results.bounds
+                let days = SeasonSeries.perDay(results.items, bounds: bounds)
+                let demoDays = SeasonSeries.perDay(results.items, demo: true, bounds: bounds)
                 // Добавить спортсмена и отметить, кто сегодня, — вверху, над списком (раньше было в самом низу, 08.12.2026).
                 Section {
                     if roster.source == .temporary {
@@ -610,8 +606,9 @@ struct AthleteCardView: View {
         let mine = today.attempts[athlete.bib] ?? []
         let place = today.places[athlete.bib]
         let best = mine.compactMap(\.seconds).min()
-        let source = SeasonSeries.days(for: athlete.bib, real: SeasonSeries.perDay(results.items),
-                                       demo: SeasonSeries.perDay(results.items, demo: true))
+        let bounds = results.bounds
+        let source = SeasonSeries.days(for: athlete.bib, real: SeasonSeries.perDay(results.items, bounds: bounds),
+                                       demo: SeasonSeries.perDay(results.items, demo: true, bounds: bounds))
         let series = SeasonSeries.compute(bib: athlete.bib, days: source.days, years: knownYears(roster, results),
                                           benchmark: AthleteBenchmark.ref(athlete.bib))
         let refName: String? = series.ref.map(refTitle)
@@ -640,7 +637,7 @@ struct AthleteCardView: View {
                 }
                 if let place { LabeledContent("Место сегодня", value: "\(place)") }
                 Button { editGoal = true } label: {
-                    LabeledContent("Цель на сегодня", value: AthleteGoals.goal(athlete.bib).map(TimeParser.format) ?? "не задана")
+                    LabeledContent("Цель на тренировку", value: AthleteGoals.goal(athlete.bib).map(TimeParser.format) ?? "не задана")
                 }
             } header: {
                 Text("Сегодня")

@@ -530,12 +530,14 @@ struct SkiRaceView: View {
         let start = results.trainingStart
         let mode = items.first?.mode
         let earlier = results.items.filter { $0.date < start && !$0.isDemo && $0.seconds != nil && $0.mode == mode }
-        let cal = Calendar.current
+        let bounds = results.bounds
         let rows: [TrainingSummary.Row] = ranked.map { a in
-            // Прошлая тренировка спортсмена — последний день до этой, когда у него было время.
+            // Прошлая тренировка спортсмена — последняя до этой, где у него было время: по границам тренировок,
+            // а не по дню (утренняя и дневная тренировки одного дня — разные). Без записанных границ — по дню.
             let mine = earlier.filter { $0.athlete == a.athlete }
-            let lastDay = mine.map { cal.startOfDay(for: $0.date) }.max()
-            let prev = lastDay.flatMap { d in mine.filter { cal.startOfDay(for: $0.date) == d }.compactMap(\.seconds).min() }
+            let prev = mine.max { $0.date < $1.date }.flatMap { last in
+                mine.filter { bounds.same($0.date, last.date) }.compactMap(\.seconds).min()
+            }
             return TrainingSummary.Row(bib: a.athlete ?? 0, label: a.label, best: a.best, attempts: a.attempts, previous: prev)
         }
         return TrainingSummary(date: start == .distantPast ? Date() : start, mode: mode ?? variant.title, rows: rows,
@@ -819,18 +821,20 @@ struct SkiRaceView: View {
         if !want && listeningVolume { VolumeButtons.shared.stop(); listeningVolume = false }
     }
 
-    /// «цель 1:01.50 · лучшая сегодня 1:00.98» или «Поставить цель». Только эта тренировка: на другой трассе время другое.
+    /// «цель 1:01.50 · лучшая в тренировке 1:00.98» или «Поставить цель». Только эта тренировка: на другой трассе время другое.
     private func goalLine(_ bib: Int) -> String {
         let now = Date()
         let mode = variant.title
+        // Лучшая — в этой же тренировке (по её границам), а не за весь день: вечером может быть другой склон.
+        let bounds = results.bounds
         var pb: Double? = nil
         for r in results.items where r.athlete == bib && r.mode == mode && r.demo != true {
-            guard Calendar.current.isDate(r.date, inSameDayAs: now), let s = r.seconds else { continue }
+            guard bounds.same(r.date, now), let s = r.seconds else { continue }
             pb = Swift.min(pb ?? s, s)
         }
         var parts: [String] = []
         if let g = AthleteGoals.goal(bib) { parts.append("цель " + TimeParser.format(g)) }
-        if let pb { parts.append("лучшая сегодня " + TimeParser.format(pb)) }
+        if let pb { parts.append("лучшая в тренировке " + TimeParser.format(pb)) }
         return parts.isEmpty ? "Поставить цель на заезд" : parts.joined(separator: " · ")
     }
 

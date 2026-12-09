@@ -70,7 +70,7 @@ struct FotoFinishApp: App {
             let copy = ResultsStore.observerCopyMode
             return LiveSnapshot.make(items: store.items.filter { $0.mode != copy }, boardItems: store.boardItems.filter { $0.mode != copy },
                                      competition: CompetitionStore.shared.active, bracket: BracketStore.shared.bracket,
-                                     onCourse: race.onCourse, name: { names?.name($0) })
+                                     onCourse: race.onCourse, name: { names?.name($0) }, bounds: store.bounds)
         }
         LiveServer.shared.restoreIfNeeded()
         // Общая сессия для тренеров: результаты текущей тренировки или соревнования, «На трассе», условия.
