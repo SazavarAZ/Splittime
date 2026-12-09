@@ -2810,6 +2810,38 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(s.gaps[0].gap, (31.0 / 30.0 - 1) * 100, accuracy: 0.001)
         demo.append(RaceResult(date: d.addingTimeInterval(-86400), athlete: 3, mode: "Лыжи", text: "32.00"))
         XCTAssertFalse(SeasonSeries.days(for: 3, real: SeasonSeries.perDay(demo), demo: SeasonSeries.perDay(demo, demo: true)).isDemo)
+        // Настоящий результат есть только у другого спортсмена — демо всё равно больше не берётся ни у кого.
+        XCTAssertFalse(SeasonSeries.days(for: 7, real: SeasonSeries.perDay(demo), demo: SeasonSeries.perDay(demo, demo: true)).isDemo)
+    }
+
+    // 09.12.2026, проверка: «сегодня» в карточке — у каждого спортсмена отдельно, без смешения видов, демо и тренировок.
+    func testTodayAttemptsPerAthlete() {
+        let cal = Calendar.current
+        let now = cal.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        let start = now.addingTimeInterval(-40 * 60)
+        func r(_ min: Double, _ bib: Int, _ t: String, mode: String = "Лыжи", demo: Bool? = nil) -> RaceResult {
+            RaceResult(date: now.addingTimeInterval(-min * 60), athlete: bib, mode: mode, text: t, demo: demo)
+        }
+        let items = [
+            r(48, 3, "31.00", demo: true), r(30, 3, "30.50", demo: true),   // демо частью до начала, частью в тренировке
+            r(45, 7, "29.00", demo: true), r(44, 7, "29.50", demo: true),   // демо целиком до начала
+            r(10, 5, "33.00"),                                               // настоящий финиш в текущей тренировке
+            r(200, 9, "28.00"), r(190, 9, "40.00", mode: "Сноуборд"),       // утренняя тренировка, последний — другой вид
+            r(60 * 24 * 3, 11, "27.00"),                                     // три дня назад
+        ]
+        let t = TodayAttempts(items: items, trainingStarted: true, inCurrent: { $0 >= start }, now: now, calendar: cal)
+        XCTAssertEqual(t.attempts[3]?.map(\.text), ["30.50"])            // есть в тренировке — только её попытки
+        XCTAssertEqual(t.attempts[7]?.count, 2)                             // в тренировке нет — его попытки за сегодня
+        XCTAssertEqual(t.attempts[9]?.map(\.text), ["40.00"])            // вид последнего заезда, без смешения видов
+        XCTAssertNil(t.attempts[11])
+        XCTAssertEqual(t.places[3], 1)
+        XCTAssertEqual(t.places[5], 1)                                      // демо и настоящие — разные выборки
+        XCTAssertEqual(t.places[7], 1)                                      // вне тренировки — свой рейтинг
+        XCTAssertEqual(t.best(7), 29.0)
+        // Тренировку не начинали: только сегодняшние, без истории.
+        let none = TodayAttempts(items: items, trainingStarted: false, inCurrent: { _ in true }, now: now, calendar: cal)
+        XCTAssertNil(none.attempts[11])
+        XCTAssertEqual(none.attempts[3]?.count, 2)
     }
 
     @MainActor func testGoTrainingClosesSheetAndOpensFirstTab() {

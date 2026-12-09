@@ -291,11 +291,11 @@ enum SeasonSeries {
         return out
     }
 
-    /// Какие дни брать для спортсмена: настоящие; а если настоящих результатов у него нет совсем — демо, чтобы в демо
-    /// было видно, как работает сравнение (09.12.2026: в демо «Общих тренировок с ориентиром пока нет»). Как только
-    /// появятся настоящие, демо в прогресс не входит.
+    /// Какие дни брать: настоящие; а пока в приложении нет ни одного настоящего результата — демо, чтобы в демо
+    /// было видно, как работает сравнение (09.12.2026: в демо «Общих тренировок с ориентиром пока нет»). С первым
+    /// настоящим результатом демо в прогресс не входит ни у кого — и у спортсмена, чей номер совпал с демо-номером.
     static func days(for bib: Int, real: [Int: [String: Double]], demo: [Int: [String: Double]]) -> (days: [Int: [String: Double]], isDemo: Bool) {
-        if (real[bib] ?? [:]).isEmpty, !(demo[bib] ?? [:]).isEmpty { return (demo, true) }
+        if real.isEmpty, !(demo[bib] ?? [:]).isEmpty { return (demo, true) }
         return (real, false)
     }
 
@@ -407,13 +407,44 @@ private func knownYears(_ roster: RosterStore, _ results: ResultsStore) -> [Int:
     return y
 }
 
-/// Попытки «сегодня» для вкладки «Спортсмены» и карточки: текущая тренировка, а если в ней попыток ещё нет — все
-/// сегодняшние. Раньше только текущая тренировка: заезды дня до её начала (демо, прошлая тренировка) в карточке
-/// не показывались — «Сегодня ещё не ехал», хотя в «Протоколе» за день они есть (09.12.2026).
-func todayPool(_ results: ResultsStore, now: Date = Date(), calendar: Calendar = .current) -> [RaceResult] {
-    let current = results.currentItems
-    if !current.isEmpty { return current }
-    return results.items.filter { calendar.isDate($0.date, inSameDayAs: now) }
+/// Попытки «сегодня» для вкладки «Спортсмены» и карточки — у каждого спортсмена отдельно (09.12.2026):
+/// попытки текущей тренировки, а если в ней его финишей ещё нет — его сегодняшние попытки вне её (прошлая
+/// тренировка дня, демо). Тренировку не начинали — только сегодняшние (раньше — вся история).
+/// Берутся попытки одного вида гонки и без смешения демо с настоящими — как у последнего заезда спортсмена;
+/// место — только среди тех, у кого та же выборка (текущая или вне её, вид, демо): время разных тренировок
+/// не сравнивается. Раньше выбор «тренировка или день» был один на всех: финиш одного спортсмена в новой
+/// тренировке прятал у остальных утренние попытки, а демо, попавшее частью в тренировку, — часть демо.
+struct TodayAttempts {
+    struct Group: Hashable { let current: Bool; let mode: String; let demo: Bool }
+    /// Попытки спортсмена по времени.
+    private(set) var attempts: [Int: [RaceResult]] = [:]
+    private(set) var places: [Int: Int] = [:]
+
+    init(items: [RaceResult], trainingStarted: Bool, inCurrent: (Date) -> Bool,
+         now: Date = Date(), calendar: Calendar = .current) {
+        let current = trainingStarted ? items.filter { inCurrent($0.date) } : []
+        let other = items.filter { calendar.isDate($0.date, inSameDayAs: now) && !(trainingStarted && inCurrent($0.date)) }
+        var groups: [Group: [Int]] = [:]
+        for bib in Set((current + other).compactMap(\.athlete)) {
+            let inCur = current.contains { $0.athlete == bib }
+            let mine = (inCur ? current : other).filter { $0.athlete == bib }
+            guard let last = mine.max(by: { $0.date < $1.date }) else { continue }
+            let g = Group(current: inCur, mode: last.mode, demo: last.demo == true)
+            attempts[bib] = mine.filter { $0.mode == g.mode && ($0.demo == true) == g.demo }.sorted { $0.date < $1.date }
+            groups[g, default: []].append(bib)
+        }
+        for bibs in groups.values {
+            let ranked = TrainingStats(bibs.flatMap { attempts[$0] ?? [] }).athletes.filter { TrainingStats.isRanked($0) }
+            for (i, a) in ranked.enumerated() { if let b = a.athlete { places[b] = i + 1 } }
+        }
+    }
+
+    init(_ results: ResultsStore, now: Date = Date(), calendar: Calendar = .current) {
+        self.init(items: results.items, trainingStarted: results.trainingStart != .distantPast,
+                  inCurrent: results.inCurrentTraining, now: now, calendar: calendar)
+    }
+
+    func best(_ bib: Int) -> Double? { attempts[bib]?.compactMap(\.seconds).min() }
 }
 
 /// Строка под именем: год · сегодня X · N место · цель.
@@ -465,8 +496,7 @@ struct AthletesTab: View {
     var body: some View {
         NavigationStack {
             List {
-                let today = TrainingStats(todayPool(results))
-                let ranked = today.athletes.filter { TrainingStats.isRanked($0) }
+                let today = TodayAttempts(results)
                 let years = knownYears(roster, results)
                 let benchmarks = AthleteBenchmark.all()
                 let days = SeasonSeries.perDay(results.items)
@@ -489,8 +519,8 @@ struct AthletesTab: View {
                     }
                     ForEach(rows) { a in
                         NavigationLink { AthleteCardView(athlete: a) } label: {
-                            let best = today.athletes.first { $0.athlete == a.bib }?.times.min()
-                            let place = ranked.firstIndex { $0.athlete == a.bib }.map { $0 + 1 }
+                            let best = today.best(a.bib)
+                            let place = today.places[a.bib]
                             let series = SeasonSeries.compute(bib: a.bib, days: SeasonSeries.days(for: a.bib, real: days, demo: demoDays).days,
                                                               years: years, benchmark: benchmarks[a.bib])
                             HStack(spacing: 12) {
@@ -540,11 +570,9 @@ struct AthleteCardView: View {
     @State private var editGoal = false
 
     var body: some View {
-        let pool = todayPool(results)
-        let mine = pool.filter { $0.athlete == athlete.bib }.sorted { $0.date < $1.date }
-        let today = TrainingStats(pool)
-        let ranked = today.athletes.filter { TrainingStats.isRanked($0) }
-        let place = ranked.firstIndex { $0.athlete == athlete.bib }.map { $0 + 1 }
+        let today = TodayAttempts(results)
+        let mine = today.attempts[athlete.bib] ?? []
+        let place = today.places[athlete.bib]
         let best = mine.compactMap(\.seconds).min()
         let source = SeasonSeries.days(for: athlete.bib, real: SeasonSeries.perDay(results.items),
                                        demo: SeasonSeries.perDay(results.items, demo: true))
