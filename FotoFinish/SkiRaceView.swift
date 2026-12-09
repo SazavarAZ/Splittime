@@ -243,7 +243,7 @@ struct SkiRaceView: View {
             // Связь с датчиком вернулась — снять у него тех, кого сняли в приложении без связи, сразу, а не со следующим
             // финишем (его датчик посчитал бы от их старта).
             .onChange(of: ble.canSendToSensor) { ok in if ok { dropSensorGhosts() } }
-            .sheet(isPresented: $showConditions) { ConditionsEditor(date: results.currentDay) }
+            .sheet(isPresented: $showConditions) { ConditionsEditor(date: results.currentDay, followsCurrent: true) }
             .alert("№ 999 — номер пробного заезда", isPresented: $trialBibTyped) {
                 Button("Понятно", role: .cancel) {}
             } message: {
@@ -541,8 +541,14 @@ struct SkiRaceView: View {
         // Дата итога — начало тренировки, а если её не закончили вчера — первый результат сегодняшнего дня.
         let first = items.map(\.date).min() ?? Date()
         let date = (start != .distantPast && Calendar.current.isDate(start, inSameDayAs: first)) ? start : first
-        return TrainingSummary(date: date, mode: mode ?? variant.title, rows: rows,
-                               items: items, conditions: results.conditions(for: results.currentDay).summary)
+        // Условия — той тренировки, чей итог: по её последнему результату. Итог открыли назавтра (тренировка
+        // закончилась сама ночью) — не сегодняшние и не пустые (проверка 09.12.2026).
+        let last = items.map(\.date).max() ?? results.currentDay
+        var s = TrainingSummary(date: date, mode: mode ?? variant.title, rows: rows,
+                                items: items, conditions: results.conditions(for: last).summary)
+        // Одна страница на тренировку и вид: повторный итог перезаписывает её, а не выкладывает новую ссылку.
+        s.slug = TrainingSummary.slug(for: start != .distantPast ? start : first, mode: s.mode)
+        return s
     }
 
     private func setupRow(icon: String, title: String, value: String) -> some View {
@@ -1144,21 +1150,47 @@ struct SkiRaceView: View {
     }
 
     /// Тренировка закончилась сама: 2 часа без стартов и финишей. Итог — по кнопке (лист итога сам не открывается:
-    /// телефон могли не держать в руках).
+    /// телефон могли не держать в руках). Пришли заезды после конца — плашка «начать с них новую тренировку?»
+    /// (решение Алексея 09.12.2026).
     private func autoEndedCard(_ at: Date) -> some View {
-        let f = DateFormatter(); f.locale = Locale(identifier: "ru_RU"); f.dateFormat = "H:mm"
+        let after = role == .watch ? [] : results.resultsAfterAutoEnd
         return VStack(alignment: .leading, spacing: 8) {
-            Label("Тренировка закончена автоматически в \(f.string(from: at))", systemImage: "moon.zzz")
+            Label("Тренировка закончена автоматически \(IdleTraining.when(at))", systemImage: "moon.zzz")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-            Text("2 часа не было ни стартов, ни финишей. Конец тренировки — время последнего заезда; новые заезды в неё не попадут.")
+            Text("2 часа не было ни стартов, ни финишей. Конец тренировки — последний заезд перед перерывом.")
                 .font(.footnote).foregroundStyle(Theme.secondary)
-            Button("Итог тренировки") { summary = makeSummary() }
+            Button("Итог тренировки") { openAutoEndedSummary() }
                 .buttonStyle(.bordered).font(.subheadline.weight(.semibold))
-                .disabled(results.boardItems.isEmpty)
+                .disabled(!results.boardItems.contains { $0.athlete != nil })
+            if !after.isEmpty {
+                Divider()
+                Text("Пришло \(after.count) \(IdleTraining.runsWord(after.count)) после окончания — начать с них новую тренировку?")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                HStack {
+                    Button("Начать новую тренировку") {
+                        results.startTrainingFromResultsAfterAutoEnd(starts: session.onCourse.map(\.startedAt))
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Не надо") { results.dismissResultsAfterAutoEnd() }
+                        .buttonStyle(.bordered)
+                }
+                .font(.subheadline.weight(.semibold))
+                Text("«Не надо» — заезды останутся вне тренировки, их видно в «Протоколе».")
+                    .font(.caption).foregroundStyle(Theme.secondary)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.card))
+    }
+
+    /// Итог тренировки, закончившейся самой. Наблюдатель на мосту и «Я смотрю» его не публикуют (одна страница
+    /// у тренировки — с ведущего телефона); повторное нажатие перезаписывает ту же страницу.
+    private func openAutoEndedSummary() {
+        var s = makeSummary()
+        s?.autoPublish = !ble.isBridgeObserver && role != .watch
+        summary = s
     }
 
     /// Раз в неделю: полная копия (результаты и списки одним файлом) давно не сохранялась.
@@ -1595,14 +1627,26 @@ struct TrainingSummary: Identifiable {
     /// Публиковать ли страницу результатов в облако. Наблюдатель на мосту — нет: выкладывает ведущий телефон.
     var autoPublish = true
     /// Имя страницы в хранилище: дата и случайный хвост, чтобы ссылку нельзя было подобрать.
-    let slug: String = {
+    var slug: String = TrainingSummary.newSlug(Date())
+
+    static func newSlug(_ d: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = Calendar(identifier: .gregorian)
         f.dateFormat = "yyyyMMdd-HHmm"
         let abc = Array("abcdefghijkmnpqrstuvwxyz23456789")
-        return f.string(from: Date()) + "-" + String((0..<8).map { _ in abc.randomElement()! })
-    }()
+        return f.string(from: d) + "-" + String((0..<8).map { _ in abc.randomElement()! })
+    }
+
+    /// Имя страницы тренировки (по её началу) и вида — одно и то же при каждом итоге (09.12.2026): раньше каждое
+    /// открытие итога выкладывало новую страницу с новой ссылкой.
+    static func slug(for start: Date, mode: String, defaults: UserDefaults = .standard) -> String {
+        let key = "summary.slug.\(Int(start.timeIntervalSince1970)).\(mode)"
+        if let s = defaults.string(forKey: key) { return s }
+        let s = newSlug(start)
+        defaults.set(s, forKey: key)
+        return s
+    }
 
     /// «9 декабря 2026, 18:00» — со временем начала: две тренировки одного дня различимы (09.12.2026).
     var dayText: String {
@@ -2063,8 +2107,30 @@ struct GoalTarget: Identifiable { let bib: Int; var id: Int { bib } }
 enum IdleTraining {
     static let limit: TimeInterval = ResultsStore.idleLimit
 
-    /// Последняя активность: начало тренировки, последний результат в ней, последний старт на трассе.
-    static func lastActivity(trainingStart: Date, results: [Date], starts: [Date]) -> Date {
-        ([trainingStart] + results + starts).max() ?? trainingStart
+    /// Можно ли решать, что тренировка простаивает. Мост был на связи в этой тренировке — только когда он снова
+    /// на связи и отдал журнал: финиши, записанные мостом без связи (телефон в кармане, Wi-Fi уснул), иначе ещё не
+    /// пришли, и тренировка закрылась бы раньше них (проверка 09.12.2026).
+    static func journalSettled(bridgeLastReady: Date?, trainingStart: Date, bridgeReady: Bool, logFresh: Bool) -> Bool {
+        guard let seen = bridgeLastReady, seen >= trainingStart else { return true }
+        return bridgeReady && logFresh
+    }
+
+    /// «1 заезд», «2 заезда», «5 заездов».
+    static func runsWord(_ n: Int) -> String {
+        let d = n % 100, u = n % 10
+        if (11...14).contains(d) { return "заездов" }
+        if u == 1 { return "заезд" }
+        if (2...4).contains(u) { return "заезда" }
+        return "заездов"
+    }
+
+    /// «в 19:00» — сегодня, «8 декабря в 19:00» — в другой день: пометка видна и назавтра.
+    static func when(_ d: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = calendar.timeZone
+        f.dateFormat = calendar.isDate(d, inSameDayAs: now) ? "в H:mm" : "d MMMM в H:mm"
+        return f.string(from: d)
     }
 }

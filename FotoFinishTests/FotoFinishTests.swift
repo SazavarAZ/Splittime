@@ -3356,21 +3356,21 @@ final class ScoreboardTests: XCTestCase {
         let st = tmpStore()
         st.startNewTraining(deletePrevious: false, now: t0)
         st.addManual("30.00", athlete: 1, mode: "Лыжи", now: t0 + 600)
-        let last = IdleTraining.lastActivity(trainingStart: t0, results: st.currentItems.map(\.date), starts: [t0 + 300])
-        XCTAssertEqual(last, t0 + 600)
-        XCTAssertFalse(st.endIfIdle(lastActivity: last, allowed: true, now: last + ResultsStore.idleLimit))   // ровно 2 ч — ещё нет
-        XCTAssertFalse(st.endIfIdle(lastActivity: last, allowed: false, now: last + 3 * 3600))
+        let acts = st.currentItems.map(\.date) + [t0 + 300]
+        XCTAssertEqual(ResultsStore.activeUntil(start: t0, activities: acts).end, t0 + 600)
+        XCTAssertFalse(st.endIfIdle(activities: acts, allowed: true, now: t0 + 600 + ResultsStore.idleLimit))   // ровно 2 ч — ещё нет
+        XCTAssertFalse(st.endIfIdle(activities: acts, allowed: false, now: t0 + 600 + 3 * 3600))
         XCTAssertTrue(st.isTrainingActive)
         XCTAssertNil(st.autoEndedAt)
-        XCTAssertTrue(st.endIfIdle(lastActivity: last, allowed: true, now: last + ResultsStore.idleLimit + 1))
+        XCTAssertTrue(st.endIfIdle(activities: acts, allowed: true, now: t0 + 600 + ResultsStore.idleLimit + 1))
         XCTAssertFalse(st.isTrainingActive)
         XCTAssertEqual(st.trainingEnd, t0 + 600)
         XCTAssertEqual(st.autoEndedAt, t0 + 600)
         XCTAssertEqual(st.currentItems.map(\.text), ["30.00"])            // последний заезд — внутри
         XCTAssertEqual(st.pastTrainings.last, .init(start: t0, end: t0 + 600))
-        XCTAssertFalse(st.endIfIdle(lastActivity: last, allowed: true, now: last + 5 * 3600))   // уже закончена
-        XCTAssertEqual(IdleTraining.lastActivity(trainingStart: t0, results: [], starts: []), t0)
-        // Пометка переживает перезапуск, снимается новой тренировкой; «Закончить» кнопкой её не ставит.
+        XCTAssertFalse(st.endIfIdle(activities: acts, allowed: true, now: t0 + 5 * 3600))   // уже закончена
+        XCTAssertEqual(ResultsStore.activeUntil(start: t0, activities: []).end, t0)
+        // Пометка снимается новой тренировкой; «Закончить» кнопкой её не ставит.
         st.startNewTraining(deletePrevious: false, now: t0 + 9 * 3600)
         XCTAssertNil(st.autoEndedAt)
         st.endTraining(now: t0 + 10 * 3600)
@@ -3384,8 +3384,155 @@ final class ScoreboardTests: XCTestCase {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         let st = ResultsStore(fileURL: url, defaults: ud)
         st.startNewTraining(deletePrevious: false, now: t0)
-        st.endIfIdle(lastActivity: t0, allowed: true, now: t0 + 3 * 3600)
+        st.endIfIdle(activities: [], allowed: true, now: t0 + 3 * 3600)
         XCTAssertEqual(ResultsStore(fileURL: url, defaults: ud).autoEndedAt, t0)
+    }
+
+    // Перерыв больше 2 ч, после него заезды (обед, телефон в кармане, проверка не успела): тренировка кончается на
+    // последнем заезде до перерыва, а не склеивает утро с вечером (проверка 09.12.2026).
+    func testGapLongerThanTwoHoursEndsTrainingBeforeIt() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: at(10))
+        st.addManual("31.00", athlete: 2, mode: "Лыжи", now: at(11.5))
+        st.addManual("29.00", athlete: 1, mode: "Лыжи", now: at(14))          // после обеда 2,5 ч
+        let acts = st.currentItems.map(\.date) + [at(13.9)]                   // старт после перерыва
+        let chain = ResultsStore.activeUntil(start: at(9), activities: acts)
+        XCTAssertEqual(chain.end, at(11.5)); XCTAssertTrue(chain.broken)
+        XCTAssertTrue(st.endIfIdle(activities: acts, allowed: true, now: at(14.01)))
+        XCTAssertEqual(st.trainingEnd, at(11.5))
+        XCTAssertEqual(st.currentItems.map(\.text).sorted(), ["30.00", "31.00"])
+        // Ровно 2 ч перерыва — та же тренировка; старт до начала тренировки не считается.
+        XCTAssertFalse(ResultsStore.activeUntil(start: at(9), activities: [at(10), at(12)]).broken)
+        XCTAssertEqual(ResultsStore.activeUntil(start: at(9), activities: [at(6), at(10)]).end, at(10))
+        XCTAssertTrue(ResultsStore.activeUntil(start: at(9), activities: [at(11.5)]).broken)   // от начала 2,5 ч
+    }
+
+    // Плашка «Пришло N заездов после окончания — начать с них новую тренировку?» (решение Алексея 09.12.2026).
+    func testResultsAfterAutoEndOfferNewTraining() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: at(10))
+        XCTAssertTrue(st.resultsAfterAutoEnd.isEmpty)
+        st.endIfIdle(activities: st.currentItems.map(\.date), allowed: true, now: at(12.5))
+        XCTAssertTrue(st.resultsAfterAutoEnd.isEmpty)
+        st.addManual("28.00", athlete: 1, mode: "Лыжи", now: at(13))
+        st.addManual("28.50", athlete: 2, mode: "Лыжи", now: at(13.2))
+        XCTAssertEqual(st.resultsAfterAutoEnd.count, 2)
+        XCTAssertEqual(IdleTraining.runsWord(2), "заезда"); XCTAssertEqual(IdleTraining.runsWord(1), "заезд")
+        XCTAssertEqual(IdleTraining.runsWord(11), "заездов"); XCTAssertEqual(IdleTraining.runsWord(21), "заезд")
+        // «Не надо» — до новых заездов.
+        st.dismissResultsAfterAutoEnd()
+        XCTAssertTrue(st.resultsAfterAutoEnd.isEmpty)
+        st.addManual("27.00", athlete: 3, mode: "Лыжи", now: at(13.5))
+        XCTAssertEqual(st.resultsAfterAutoEnd.map(\.text), ["27.00"])
+        // «Начать новую тренировку» — с первого заезда после конца (или старта на трассе после конца, если раньше).
+        XCTAssertEqual(st.startTrainingFromResultsAfterAutoEnd(starts: [at(12.9), at(9.5)]), at(12.9))
+        XCTAssertTrue(st.isTrainingActive)
+        XCTAssertEqual(st.trainingStart, at(12.9))
+        XCTAssertEqual(st.currentItems.map(\.text).sorted(), ["27.00", "28.00", "28.50"])
+        XCTAssertTrue(st.resultsAfterAutoEnd.isEmpty)
+        XCTAssertNil(st.afterEndDismissed)
+        XCTAssertFalse(st.bounds.same(at(10), at(13)))                       // утро и после обеда не сравниваются
+        // После «Закончить» кнопкой плашки нет.
+        st.endTraining(now: at(14))
+        st.addManual("26.00", athlete: 1, mode: "Лыжи", now: at(15))
+        XCTAssertTrue(st.resultsAfterAutoEnd.isEmpty)
+        XCTAssertNil(st.startTrainingFromResultsAfterAutoEnd())
+    }
+
+    // Мост был на связи в тренировке — решать «2 часа без заездов» только после его журнала.
+    func testIdleWaitsForBridgeJournal() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(IdleTraining.journalSettled(bridgeLastReady: nil, trainingStart: t0, bridgeReady: false, logFresh: false))
+        XCTAssertTrue(IdleTraining.journalSettled(bridgeLastReady: t0 - 3600, trainingStart: t0, bridgeReady: false, logFresh: false))
+        XCTAssertFalse(IdleTraining.journalSettled(bridgeLastReady: t0 + 60, trainingStart: t0, bridgeReady: false, logFresh: false))
+        XCTAssertFalse(IdleTraining.journalSettled(bridgeLastReady: t0 + 60, trainingStart: t0, bridgeReady: true, logFresh: false))
+        XCTAssertTrue(IdleTraining.journalSettled(bridgeLastReady: t0 + 60, trainingStart: t0, bridgeReady: true, logFresh: true))
+        // Журнал пришёл: финиши без связи с их временем держат тренировку.
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: t0)
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: t0 + 3600)
+        for k in 1...4 { st.addManual("31.00", athlete: k, mode: "Лыжи", now: t0 + 3600 + Double(k) * 3000) }
+        XCTAssertFalse(st.endIfIdle(activities: st.currentItems.map(\.date), allowed: true, now: t0 + 3600 + 4 * 3000 + 600))
+        XCTAssertEqual(st.boardItems.count, 5)
+    }
+
+    // Пометка «закончена автоматически» — с датой, если не сегодня.
+    func testAutoEndedWhenText() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        XCTAssertEqual(IdleTraining.when(at(19), now: at(20)), "в 19:00")
+        XCTAssertTrue(IdleTraining.when(at(19), now: at(24 + 9)).hasSuffix("в 19:00"))
+        XCTAssertNotEqual(IdleTraining.when(at(19), now: at(24 + 9)), "в 19:00")
+    }
+
+    // Итог той же тренировки — одна страница: имя постоянное для начала тренировки и вида.
+    func testSummarySlugStablePerTraining() {
+        let ud = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = TrainingSummary.slug(for: t0, mode: "Лыжи", defaults: ud)
+        XCTAssertEqual(TrainingSummary.slug(for: t0, mode: "Лыжи", defaults: ud), a)
+        XCTAssertNotEqual(TrainingSummary.slug(for: t0, mode: "Челнок", defaults: ud), a)
+        XCTAssertNotEqual(TrainingSummary.slug(for: t0 + 3600, mode: "Лыжи", defaults: ud), a)
+    }
+
+    // Тренировка за полночь: условия после «Закончить» — в её часть с результатами.
+    func testCurrentDayIsLastResultOfTrainingEndedToday() {
+        let st = tmpStore()
+        let now = Date()
+        st.startNewTraining(deletePrevious: false, now: now.addingTimeInterval(-3 * 3600))
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: now.addingTimeInterval(-2 * 3600))
+        st.endTraining(now: now.addingTimeInterval(-60))
+        if Calendar.current.isDateInToday(now.addingTimeInterval(-60)) {
+            XCTAssertEqual(st.currentDay, now.addingTimeInterval(-2 * 3600))
+        }
+    }
+
+    // Своя пустая тренировка, закончившаяся сама (длина ноль), не мешает перенести тренировку ведущего.
+    func testZeroLengthOwnTrainingDoesNotBlockMerge() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(10))
+        st.endIfIdle(activities: [], allowed: true, now: at(12.5))
+        XCTAssertEqual(st.trainingEnd, at(10))
+        st.mergeTrainings([.init(start: at(9.9), end: at(12))])
+        XCTAssertTrue(st.pastTrainings.contains(.init(start: at(9.9), end: at(12))))
+        XCTAssertTrue(st.bounds.same(at(10.5), at(11.5)))
+    }
+
+    // Новый телефон (тренировку не начинали) с копией двух тренировок дня — табло только последняя из них.
+    func testNeverStartedBoardIsLastTrainingOfDay() {
+        let st = tmpStore()
+        let now = Date()
+        let m = now.addingTimeInterval(-6 * 3600), e = now.addingTimeInterval(-3600)
+        guard Calendar.current.isDate(m, inSameDayAs: now) else { return }
+        st.addManual("40.00", athlete: 1, mode: "Лыжи", now: m)
+        st.addManual("25.00", athlete: 1, mode: "Лыжи", now: e)
+        st.mergeTrainings([.init(start: m.addingTimeInterval(-600), end: m.addingTimeInterval(600)),
+                           .init(start: e.addingTimeInterval(-600), end: e.addingTimeInterval(600))])
+        XCTAssertEqual(st.boardItems().map(\.text), ["25.00"])
+        XCTAssertEqual(st.sharedItems().map(\.text), ["25.00"])
+    }
+
+    // Записи «на день» прежних версий переходят копией и остаются запасными на другом телефоне.
+    func testBackupCarriesLegacyConditionDays() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        var old = TrainingConditions(); old.track = "старая запись дня"
+        let day = ResultsStore.dayKey(at(9))
+        let bundle = BackupBundle(results: [], conditions: [day: old], trainings: [.init(start: at(9), end: at(11))])
+        XCTAssertEqual(bundle.legacyDays, [day])                               // копия без списка — прежние все «на день»
+        var withList = bundle; withList.legacyConditionDays = []
+        XCTAssertEqual(withList.legacyDays, [])
+        let st = tmpStore()
+        st.mergeTrainings(bundle.trainings ?? [])
+        st.mergeConditions(bundle.conditions ?? [:], legacyDays: bundle.legacyDays)
+        XCTAssertEqual(st.conditions(for: at(10)).track, "старая запись дня")
+        let other = tmpStore()
+        other.mergeTrainings(withList.trainings ?? [])
+        other.mergeConditions(withList.conditions ?? [:], legacyDays: withList.legacyDays)
+        XCTAssertEqual(other.conditions(for: at(10)).track, "")
     }
 
     // «Сохранить к себе»: спрашивать и тогда, когда чужие результаты ложатся в свою уже законченную тренировку.
@@ -4096,3 +4243,181 @@ final class ReviewRoundProbeTests: XCTestCase {
         XCTAssertEqual(a.attempts[1]?.map(\.text), ["30.00"])
     }
 }
+
+/// Проверки мутационного тестирования 4-го круга (09.12.2026): ловят изменения, которые прежние тесты пропускали.
+final class MutationKillTests: XCTestCase {
+    private func day0(_ cal: Calendar = .current) -> Date {
+        cal.date(bySettingHour: 0, minute: 0, second: 0, of: Date(timeIntervalSince1970: 1_800_000_000))!
+    }
+    private func tmpStore() -> ResultsStore {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+    }
+
+    // Гонщик стартовал после последнего финиша и ещё на трассе — тренировка не кончается; старт, оставшийся на трассе
+    // с прошлой тренировки (раньше «Новая тренировка»), не активность новой.
+    func testIdleCountsLaterStartNotStaleOne() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(ResultsStore.activeUntil(start: t0, activities: [t0 + 600, t0 + 5400]).end, t0 + 5400)
+        XCTAssertEqual(ResultsStore.activeUntil(start: t0, activities: [t0 - 3 * 3600]).end, t0)
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: t0)
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: t0 + 600)
+        let acts = st.currentItems.map(\.date) + [t0 + 5400]
+        XCTAssertFalse(st.endIfIdle(activities: acts, allowed: true, now: t0 + 600 + ResultsStore.idleLimit + 60))
+        XCTAssertTrue(st.isTrainingActive)
+    }
+
+    // Порог — ровно 2 часа (просьба Алексея), а не «примерно».
+    func testIdleLimitIsTwoHours() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(ResultsStore.idleLimit, 2 * 3600)
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: t0)
+        XCTAssertFalse(st.endIfIdle(activities: [], allowed: true, now: t0 + 2 * 3600 - 30))
+        XCTAssertTrue(st.endIfIdle(activities: [], allowed: true, now: t0 + 2 * 3600 + 1))
+    }
+
+    // Пометка «закончена сама» снимается новой тренировкой и на диске — после перезапуска её нет.
+    func testAutoEndedMarkClearedOnDiskByNewTraining() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let ud = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let st = ResultsStore(fileURL: url, defaults: ud)
+        st.startNewTraining(deletePrevious: false, now: t0)
+        st.endIfIdle(activities: [], allowed: true, now: t0 + 3 * 3600)
+        st.startNewTraining(deletePrevious: false, now: t0 + 4 * 3600)
+        XCTAssertNil(ResultsStore(fileURL: url, defaults: ud).autoEndedAt)
+    }
+
+    // Запись «на день» этой версии не становится «прежней» после перезапуска и к тренировке не подставляется.
+    func testNewDayConditionsStayNonLegacyAfterRestart() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let ud = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let st = ResultsStore(fileURL: url, defaults: ud)
+        var morning = TrainingConditions(); morning.track = "утро до старта"
+        st.setConditions(morning, for: at(7))
+        let again = ResultsStore(fileURL: url, defaults: ud)
+        again.startNewTraining(deletePrevious: false, now: at(9))
+        XCTAssertEqual(again.conditions(for: at(10)).track, "")
+        XCTAssertEqual(again.conditions(for: at(7)).track, "утро до старта")
+    }
+
+    // Чужая тренировка: в пределах 15 минут — своя ближайшая; дальше — не своя.
+    func testMergeConditionsWindowAndNearestOwn() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        func key(_ d: Date) -> String { ResultsStore.dayKey(d) + "|" + String(Int(d.timeIntervalSince1970)) }
+        var x = TrainingConditions(); x.track = "чужие"
+        // Две свои рядом (9:00 и «Новая» поверх в 9:08) — чужая 9:10 ложится в ближайшую, 9:08.
+        let two = tmpStore()
+        two.startNewTraining(deletePrevious: false, now: at(9))
+        two.startNewTraining(deletePrevious: false, now: at(9 + 8.0 / 60))
+        two.mergeConditions([key(at(9 + 10.0 / 60)): x])
+        XCTAssertEqual(two.conditions(for: at(9 + 9.0 / 60)).track, "чужие")
+        XCTAssertEqual(two.conditions(for: at(9 + 2.0 / 60)).track, "")
+        // 12 минут — та же тренировка; ровно 15 — тоже; 30 — уже нет.
+        for (minutes, expected) in [(12.0, "чужие"), (15.0, "чужие"), (30.0, "")] {
+            let st = tmpStore()
+            st.startNewTraining(deletePrevious: false, now: at(9))
+            st.mergeConditions([key(at(9 + minutes / 60)): x])
+            XCTAssertEqual(st.conditions(for: at(10)).track, expected, "\(minutes) мин")
+        }
+    }
+
+    // Точный ключ своей тренировки главнее сопоставленного чужого, даже если тот раньше по сортировке.
+    func testMergeConditionsExactKeyWinsOverMapped() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        func key(_ d: Date) -> String { ResultsStore.dayKey(d) + "|" + String(Int(d.timeIntervalSince1970)) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        var exact = TrainingConditions(); exact.track = "точно эта"
+        var near = TrainingConditions(); near.track = "соседний телефон"
+        st.mergeConditions([key(at(9 - 5.0 / 60)): near, key(at(9)): exact])
+        XCTAssertEqual(st.conditions(for: at(9.5)).track, "точно эта")
+    }
+
+    // Тренировку закончили вчера — сегодняшние условия не уходят во вчерашнюю.
+    func testCurrentDayAfterTrainingEndedYesterday() {
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: Date().addingTimeInterval(-30 * 3600))
+        st.endTraining(now: Date().addingTimeInterval(-26 * 3600))
+        XCTAssertLessThan(abs(st.currentDay.timeIntervalSinceNow), 5)
+    }
+
+    // Забытую тренировку закончили наутро — табло показывает её последний день с результатами, а не пусто.
+    func testBoardAfterForgottenTrainingEndedNextMorning() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(18))
+        st.addManual("28.00", athlete: 1, mode: "Лыжи", now: at(19))
+        st.endTraining(now: at(24 + 9))
+        XCTAssertEqual(st.boardItems(now: at(24 + 10)).map(\.text), ["28.00"])
+    }
+
+    // Тренировку не начинали ни разу — вчерашнее не на табло и не у родителей.
+    func testNeverStartedBoardIsTodayOnly() {
+        let st = tmpStore()
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: Date().addingTimeInterval(-86_400))
+        XCTAssertTrue(st.boardItems().isEmpty)
+        XCTAssertTrue(st.sharedItems().isEmpty)
+    }
+
+    // «Удалить этот протокол»: только выбранный вид; без начатой тренировки — только показанное, не вся история.
+    func testProtocolDeletionModeAndNeverStarted() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: t0)
+        st.addManual("30.00", athlete: 1, mode: "Лыжи", now: t0 + 60)
+        st.addManual("9.80", athlete: 2, mode: "Челнок", now: t0 + 120)
+        let shown = st.currentItems.filter { $0.mode == "Лыжи" }
+        XCTAssertEqual(st.protocolDeletion(current: true, shown: shown, mode: "Лыжи").map(\.athlete), [1])
+        let fresh = tmpStore()
+        fresh.addManual("30.00", athlete: 1, mode: "Лыжи", now: t0)
+        fresh.addManual("31.00", athlete: 1, mode: "Лыжи", now: t0 + 86_400)
+        let today = fresh.items.filter { $0.text == "31.00" }
+        XCTAssertEqual(fresh.protocolDeletion(current: true, shown: today, mode: "Лыжи").map(\.text), ["31.00"])
+    }
+
+    // Прежняя запись «на день» — запасная только для тренировок того дня, не для промежутка после тренировки.
+    func testLegacyDayConditionsNotForGapAfterTraining() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let ud = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        var old = TrainingConditions(); old.track = "старая запись дня"
+        ud.set(try? JSONEncoder().encode([ResultsStore.dayKey(at(9)): old]), forKey: ResultsStore.conditionsKey)
+        let st = ResultsStore(fileURL: url, defaults: ud)
+        st.startNewTraining(deletePrevious: false, now: at(9))
+        st.endTraining(now: at(11))
+        XCTAssertEqual(st.conditions(for: at(10)).track, "старая запись дня")
+        XCTAssertEqual(st.conditions(for: at(14)).track, "")
+    }
+
+    // Чужой результат ровно в момент начала своей тренировки — в ней (граница включительно).
+    func testOwnTrainingStartInclusive() {
+        let base = day0(); func at(_ h: Double) -> Date { base.addingTimeInterval(h * 3600) }
+        let st = tmpStore()
+        st.startNewTraining(deletePrevious: false, now: at(9)); st.endTraining(now: at(11))
+        XCTAssertEqual(st.ownTraining(containing: [at(9)], now: at(20))?.start, at(9))
+        st.startNewTraining(deletePrevious: false, now: at(17))
+        XCTAssertEqual(st.ownTraining(containing: [at(10), at(18)], now: at(19))?.start, at(17))   // в окне — последняя
+    }
+}
+extension MutationKillTests { static var allTests: [(String, (MutationKillTests) -> () throws -> Void)] { [
+    ("testIdleCountsLaterStartNotStaleOne", MutationKillTests.testIdleCountsLaterStartNotStaleOne),
+    ("testIdleLimitIsTwoHours", MutationKillTests.testIdleLimitIsTwoHours),
+    ("testAutoEndedMarkClearedOnDiskByNewTraining", MutationKillTests.testAutoEndedMarkClearedOnDiskByNewTraining),
+    ("testNewDayConditionsStayNonLegacyAfterRestart", MutationKillTests.testNewDayConditionsStayNonLegacyAfterRestart),
+    ("testMergeConditionsWindowAndNearestOwn", MutationKillTests.testMergeConditionsWindowAndNearestOwn),
+    ("testMergeConditionsExactKeyWinsOverMapped", MutationKillTests.testMergeConditionsExactKeyWinsOverMapped),
+    ("testCurrentDayAfterTrainingEndedYesterday", MutationKillTests.testCurrentDayAfterTrainingEndedYesterday),
+    ("testBoardAfterForgottenTrainingEndedNextMorning", MutationKillTests.testBoardAfterForgottenTrainingEndedNextMorning),
+    ("testNeverStartedBoardIsTodayOnly", MutationKillTests.testNeverStartedBoardIsTodayOnly),
+    ("testProtocolDeletionModeAndNeverStarted", MutationKillTests.testProtocolDeletionModeAndNeverStarted),
+    ("testLegacyDayConditionsNotForGapAfterTraining", MutationKillTests.testLegacyDayConditionsNotForGapAfterTraining),
+    ("testOwnTrainingStartInclusive", MutationKillTests.testOwnTrainingStartInclusive),
+] } }

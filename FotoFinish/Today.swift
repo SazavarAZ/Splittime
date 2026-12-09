@@ -183,7 +183,7 @@ struct TrainingSettingsView: View {
         .navigationDestination(isPresented: Binding(get: { tile != nil }, set: { if !$0 { tile = nil } })) {
             if let tile { destination(tile) }
         }
-        .sheet(isPresented: $showConditions) { ConditionsEditor(date: results.currentDay) }
+        .sheet(isPresented: $showConditions) { ConditionsEditor(date: results.currentDay, followsCurrent: true) }
     }
 
     @ViewBuilder

@@ -6,6 +6,9 @@ struct ConditionsEditor: View {
     @EnvironmentObject var results: ResultsStore
     @Environment(\.dismiss) private var dismiss
     let date: Date
+    /// Открыты «текущие» условия (с экрана тренировки): сохраняются туда, куда они относятся в момент «Сохранить».
+    /// Пока окно было открыто, тренировка могла закончиться сама — запись иначе ушла бы мимо неё (проверка 09.12.2026).
+    var followsCurrent = false
     @State private var c = TrainingConditions()
     @ObservedObject private var weather = WeatherService.shared
     @State private var autoFilled = false
@@ -57,12 +60,18 @@ struct ConditionsEditor: View {
                 } header: { Text("Заметка") }
             }
             .navigationTitle("Условия · " + Self.titleFormat.string(from: date))
+            // К какой тренировке дня относятся: утро и вечер — разные условия (проверка 09.12.2026).
+            .safeAreaInset(edge: .top) {
+                Text(results.bounds.title(results.bounds.key(date)))
+                    .font(.footnote).foregroundStyle(Theme.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 4)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Сохранить") {
-                        results.setConditions(c, for: date)
+                        results.setConditions(c, for: followsCurrent ? results.currentDay : date)
                         dismiss()
                     }
                 }

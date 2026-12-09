@@ -12,6 +12,15 @@ struct BackupBundle: Codable {
     var conditions: [String: TrainingConditions]?
     /// Границы тренировок (09.12.2026): без них после переноса утренняя и вечерняя тренировки дня слились бы.
     var trainings: [ResultsStore.TrainingSpan]?
+    /// Дни с записями условий «на день» прежних версий (09.12.2026): на другом телефоне они остаются запасными для
+    /// тренировок того дня. Нет поля (копия старее) — все записи «на день» из копии считаются прежними.
+    var legacyConditionDays: [String]?
+
+    /// Какие записи «на день» из копии — прежние.
+    var legacyDays: Set<String> {
+        if let l = legacyConditionDays { return Set(l) }
+        return Set((conditions ?? [:]).keys.filter { !$0.contains("|") })
+    }
 
     /// Файл копии или просто список результатов (страховочная копия за день).
     static func read(_ data: Data) -> BackupBundle? {
@@ -98,7 +107,8 @@ struct BackupView: View {
 
     private func export() {
         let bundle = BackupBundle(results: results.items, rosters: roster.backupData(),
-                                  conditions: results.conditionsByDay, trainings: results.trainingsForBackup())
+                                  conditions: results.conditionsByDay, trainings: results.trainingsForBackup(),
+                                  legacyConditionDays: Array(results.legacyConditionDays).sorted())
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd_HHmm"
@@ -131,7 +141,7 @@ struct BackupView: View {
         let added = results.importShared(p.results)
         // Сначала границы тренировок, потом условия: условия сопоставляются со своими тренировками.
         if let t = p.trainings { results.mergeTrainings(t) }
-        if let c = p.conditions { results.mergeConditions(c) }
+        if let c = p.conditions { results.mergeConditions(c, legacyDays: p.legacyDays) }
         var text = "Добавлено результатов: \(added)."
         if withRosters, let d = p.rosters {
             text += roster.restore(from: d) ? " Списки спортсменов заменены." : " Списки спортсменов в файле не читаются — оставлены прежние."

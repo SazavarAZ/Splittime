@@ -14,6 +14,10 @@ struct FotoFinishApp: App {
     @ObservedObject private var coachLink = CoachSessionLink.shared
     @AppStorage(SettingKey.appearance) private var appearanceRaw = Appearance.dark.rawValue
     private var appearance: Appearance { Appearance(rawValue: appearanceRaw) ?? .dark }
+    /// Раз в минуту — проверка «2 часа без заездов». Один таймер на всё время работы: созданный в `body`, он
+    /// пересоздавался при каждом обновлении экрана (заряд моста раз в минуту) и мог не сработать ни разу
+    /// (проверка 09.12.2026).
+    private let idleTick = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     init() {
         CrashReporting.start()
@@ -44,7 +48,7 @@ struct FotoFinishApp: App {
                     endIdleTraining()
                 }
                 // Раз в минуту: тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026).
-                .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in endIdleTraining() }
+                .onReceive(idleTick) { _ in endIdleTraining() }
                 // QR общей сессии, отсканированный камерой iPhone: fotofinish://coach?…
                 .onOpenURL { CoachSessionLink.shared.handle($0) }
                 .sheet(item: $coachLink.pending) { p in
@@ -55,14 +59,21 @@ struct FotoFinishApp: App {
     }
 
     /// Тренировка закончится сама, если 2 часа не было ни стартов, ни финишей (предложение Алексея 09.12.2026).
-    /// Не в роли «Я смотрю» и не во время соревнования (его заканчивают в его карточке). Конец — последний заезд.
+    /// Не в роли «Я смотрю» и не во время соревнования (его заканчивают в его карточке); пока мост, работавший в
+    /// тренировке, не на связи или не отдал журнал — не решаем. Конец — последний заезд перед перерывом.
     private func endIdleTraining(now: Date = Date()) {
-        let last = IdleTraining.lastActivity(trainingStart: results.trainingStart,
-                                             results: results.currentItems.map(\.date),
-                                             starts: session.onCourse.map(\.startedAt))
-        let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil
+        guard results.isTrainingActive else { return }
+        let activities = results.currentItems.map(\.date) + session.onCourse.map(\.startedAt)
+            + [parallel.heatStartedAt].compactMap { $0 }
+        let journal = IdleTraining.journalSettled(bridgeLastReady: ble.lastBridgeReadyAt, trainingStart: results.trainingStart,
+                                                  bridgeReady: ble.isBridge && ble.status.isReady, logFresh: ble.bridgeLogFresh)
+        let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil && journal
         let hadRiders = !session.onCourse.isEmpty
-        guard results.endIfIdle(lastActivity: last, allowed: allowed, now: now) else { return }
+        guard results.endIfIdle(activities: activities, allowed: allowed, now: now) else { return }
+        // После перерыва уже снова катаются (пульт, телефон в кармане) — трассу и датчик не трогаем: их финиши
+        // придут после конца, и плашка предложит начать с них новую тренировку.
+        let end = results.trainingEnd ?? now
+        guard !session.onCourse.contains(where: { $0.startedAt > end }) else { return }
         session.clearCourse()
         ble.resetAfterClearingCourse(hadRiders: hadRiders, watching: false)
     }

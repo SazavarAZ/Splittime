@@ -109,6 +109,8 @@ struct StatsView: View {
     /// иначе протокол «залипал» пустым (проверка 09.12.2026).
     private func ensureSingleMode() {
         let modes = periodModes
+        // Выбран список журнала моста (или копий наблюдателя) — оставить, пока такие записи в периоде есть.
+        if let m = mode, ResultsStore.serviceModes.contains(m), !computeFiltered(mode: m).isEmpty { return }
         if let m = mode {
             if !modes.isEmpty, !modes.contains(m) { mode = modes.count > 1 ? modes.first : nil }
         } else if modes.count > 1 {
@@ -116,22 +118,33 @@ struct StatsView: View {
         }
     }
 
-    private func computeFiltered(mode: String?) -> [RaceResult] {
+    private func computeFiltered(mode: String?, keepService: Bool = false) -> [RaceResult] {
         // Онлайн у второго тренера выбора вида нет — один вид, последнего результата: места видов не смешиваются.
         if let remote { return mode == nil ? RaceResult.latestModeOnly(remote) : remote.filter { $0.mode == mode } }
         let cal = Calendar.current
         let bounds = results.bounds
         let shown = current ? nil : activePart
         let lastTrainingDay = current ? results.currentItems.map(\.date).max() : nil
-        return results.items.filter { r in
+        // Тренировку на этом телефоне не начинали, а из копии пришли тренировки дня — «Текущая» только последняя
+        // из них, как табло (проверка 09.12.2026: утро и вечер в одной таблице).
+        let neverStarted = current && results.trainingStart == .distantPast
+        let lastKey = neverStarted ? lastTrainingDay.map { bounds.key($0) } : nil
+        let list = results.items.filter { r in
             guard mode == nil || r.mode == mode else { return false }
             if current {
                 guard results.inCurrentTraining(r.date) else { return false }
+                if let lastKey, bounds.key(r.date) != lastKey { return false }
                 return lastTrainingDay.map { cal.isDate(r.date, inSameDayAs: $0) } ?? true
             }
             guard let day, cal.isDate(r.date, inSameDayAs: day) else { return false }
             return shown.map { bounds.key(r.date) == $0 } ?? true
         }
+        // «Все виды»: записи «Журнал моста» и копии наблюдателя рядом с настоящим видом не ранжируются с ним —
+        // при одном настоящем виде они вставали первыми среди лыжников (проверка 09.12.2026). Только служебные
+        // записи в периоде — показываются они.
+        guard mode == nil, !keepService else { return list }
+        let real = list.filter { !ResultsStore.serviceModes.contains($0.mode) }
+        return real.isEmpty ? list : real
     }
 
     /// Пример тренировки (демо) ложится в последние 50 минут: только если там нет ни тренировки, ни настоящих
@@ -560,6 +573,13 @@ struct StatsView: View {
                     if periodModes.count <= 1 { Button("Все виды") { mode = nil } }
                     ForEach(RaceVariant.allCases) { v in
                         Button(v.title) { mode = v.title }
+                    }
+                    // Записи журнала моста и копии наблюдателя — отдельно, своим списком (в «Все виды» их нет).
+                    let service = Set(computeFiltered(mode: nil, keepService: true).map(\.mode))
+                        .intersection(ResultsStore.serviceModes).sorted()
+                    if !service.isEmpty {
+                        Divider()
+                        ForEach(service, id: \.self) { m in Button(m) { mode = m } }
                     }
                 } label: {
                     filterLabel(icon: "flag.checkered", text: disciplineTitle)
