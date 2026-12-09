@@ -218,6 +218,50 @@ final class ResultsTests: XCTestCase {
         XCTAssertEqual(reopened.items.map(\.athlete), [9])
     }
 
+    /// «Удалить этот протокол» (проверяющий 09.12.2026): тренировку ни разу не начинали — только показанный день,
+    /// а не вся история; начатая вчера и идущая сегодня — вся, с пояснением, с какого дня и за сколько дней.
+    func testProtocolDeletionScope() {
+        let suite = "pd-\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: suite)!
+        defer { ud.removePersistentDomain(forName: suite) }
+        let store = ResultsStore(fileURL: url, defaults: ud)
+        let cal = Calendar.current
+        let today = cal.date(bySettingHour: 10, minute: 0, second: 0, of: Date())!
+        let yesterday = today.addingTimeInterval(-86400), old = today.addingTimeInterval(-5 * 86400)
+        let o = store.consider("40.00", athlete: 1, mode: "Classic", lastCommand: nil, now: old)!
+        let shown = [store.consider("31.20", athlete: 3, mode: "Classic", lastCommand: nil, now: today)!]
+        XCTAssertEqual(store.protocolDeletion(current: true, shown: shown, mode: nil).map(\.id), shown.map(\.id))
+        store.startNewTraining(deletePrevious: false, now: yesterday.addingTimeInterval(-60))
+        let y = store.consider("32.40", athlete: 7, mode: "Classic", lastCommand: nil, now: yesterday)!
+        let other = store.consider("29.10", athlete: 9, mode: "Slalom", lastCommand: nil, now: today)!
+        let all = store.protocolDeletion(current: true, shown: shown, mode: "Classic")
+        XCTAssertEqual(Set(all.map(\.id)), Set([shown[0].id, y.id]))      // без старой истории и без другого вида
+        XCTAssertFalse(all.contains { $0.id == o.id || $0.id == other.id })
+        XCTAssertEqual(store.protocolDeletion(current: false, shown: shown, mode: "Classic").count, 1)
+        let note = store.trainingSpanNote(current: true, deletable: all, shown: shown)
+        XCTAssertTrue(note.contains("2 дня"), note)
+        XCTAssertEqual(store.trainingSpanNote(current: true, deletable: shown, shown: shown), "")
+    }
+
+    /// Удалённые не узнаются по случайному совпадению номера записи после очистки журнала (другая дата),
+    /// а финиш пульта с тысячными узнаётся по сотым журнала. Очистка роликов не трогает чужие файлы.
+    func testDeletedMatchingDateAndPultPrecision() {
+        let store = ResultsStore(fileURL: url)
+        let now = Date()
+        let a = store.consider("31.20", athlete: 3, mode: "Classic", lastCommand: nil, now: now, bridgeSeq: 5)!
+        let p = store.consider("28.482", athlete: 4, mode: "Classic", lastCommand: nil, now: now.addingTimeInterval(30))!
+        store.delete(ids: [a.id, p.id])
+        XCTAssertTrue(store.wasDeleted(seq: 5, text: "31.20", near: now.addingTimeInterval(5)))
+        XCTAssertFalse(store.wasDeleted(seq: 5, text: "31.20", near: now.addingTimeInterval(3 * 86400)))   // журнал очищен, номера заново
+        XCTAssertTrue(store.wasDeleted(seq: 9, text: "Fin: 00-00-28-48", near: now.addingTimeInterval(31)))
+        let dir = FinishVideoRecorder.directory
+        let foreign = dir.appendingPathComponent("не-видео-\(UUID().uuidString).txt")
+        try? "x".write(to: foreign, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: foreign) }
+        store.pruneVideos()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreign.path))
+    }
+
     func testCSV() {
         let store = ResultsStore(fileURL: url)
         store.consider("00:12.345", athlete: 7, mode: "Classic · hand", lastCommand: nil)
@@ -3072,6 +3116,27 @@ final class ScoreboardTests: XCTestCase {
         // Ответы датчика «DNF» на несколько «#u» подряд — не сходы.
         s.expectSensorDNF(); s.expectSensorDNF()
         XCTAssertTrue(s.consumeSensorDNF()); XCTAssertTrue(s.consumeSensorDNF()); XCTAssertFalse(s.consumeSensorDNF())
+    }
+
+    /// Сход с пульта (проверяющий 09.12.2026): «#u» шлёт пульт, телефон только ждёт ответ датчика «DNF» — и не
+    /// записывает сход тому, кто реально едет. Не первый — ждёт своей очереди, даже когда телефон слать не может.
+    func testPultDNFExpectsSensorReplyNotAnotherDNF() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "tp-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = .turn
+        let t0 = Date()
+        for (i, b) in [1, 2, 3].enumerated() { s.started(b, at: t0.addingTimeInterval(Double(i) * 10), crossed: true) }
+        s.pultDNF(2, now: t0)                          // не первый: пульт пошлёт «#u» позже
+        XCTAssertFalse(s.onCourse.contains { $0.bib == 2 })
+        XCTAssertFalse(s.consumeSensorDNF(now: t0))    // датчику пока ничего не уходило
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: false, now: t0), 0)
+        s.finished(1)
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: false, now: t0), 0)   // за № 2 «#u» шлёт пульт, не телефон…
+        XCTAssertTrue(s.consumeSensorDNF(now: t0))     // …а его ответ «DNF» — не сход № 3
+        XCTAssertEqual(s.sensorHead, 3)
+        s.pultDNF(3, now: t0)                          // первый: пульт шлёт «#u» сразу
+        XCTAssertTrue(s.consumeSensorDNF(now: t0))
+        XCTAssertFalse(s.consumeSensorDNF(now: t0))
+        XCTAssertTrue(s.onCourse.isEmpty)
     }
 
     /// Отмена DNF возвращает спортсмена — за него «#u» уже не уйдёт.

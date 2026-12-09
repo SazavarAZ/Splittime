@@ -1427,8 +1427,8 @@ struct SkiRaceView: View {
     /// Последовательный старт: снятые раньше в приложении стали первыми у датчика — снять их и у него («#u»),
     /// его ответы «DNF» на это — не сходы.
     private func dropSensorGhosts() {
-        guard variant.timerMode == .turn, ble.canSendToSensor, !ble.demoMode else { return }
-        for _ in 0..<session.sensorGhostsToDrop() { session.expectSensorDNF(); ble.send(Cmd.dnf) }
+        guard variant.timerMode == .turn, !ble.demoMode else { return }
+        for _ in 0..<session.sensorGhostsToDrop(canSend: ble.canSendToSensor) { session.expectSensorDNF(); ble.send(Cmd.dnf) }
     }
 
     /// Ручной финиш: время от старта до нажатия — по часам телефона (в протоколе помечается как ручное).

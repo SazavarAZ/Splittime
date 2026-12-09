@@ -254,7 +254,10 @@ void runsFromString(const String& s, Run* arr, int& n, uint32_t now, uint32_t un
     uint32_t ago = c > 0 ? (uint32_t)strtoul(item.substring(c + 1).c_str(), nullptr, 10) : 0;
     bool dup = false;
     for (int i = 0; i < n && !dup; i++) dup = arr[i].bib == b;
-    if (b > 0 && !dup) arr[n++] = {b, now - (ago < now / unit ? ago : now / unit) * unit};
+    // Без обрезки: после перезагрузки millis() идёт с нуля, и обрезанные «к нулю» старты становились одинаковыми —
+    // порядок едущих и сошедших не первыми терялся, и «#u» уходил не вовремя (проверяющий 09.12.2026). Время старта
+    // «до нуля» переходит через 2^32; все сравнения — разностью в int32, показ millis()−t0 тоже верный.
+    if (b > 0 && !dup) arr[n++] = {b, now - ago * unit};
     start = semi + 1;
   }
 }
@@ -792,6 +795,7 @@ void onSensorStart(const String& line) {
     sendEvent("O " + String(dropped));
     flash("ТРАССА ПОЛНА: " + String(dropped) + " УБРАН", 3000, true);
     beep(400);
+    dropGhosts();   // сошедшие не первыми могли стать первыми у датчика
   }
   if (cn < CMAX) course[cn++] = {bib, (uint32_t)millis()};
   saveCourse();
@@ -1001,7 +1005,7 @@ void handleAppCommand(String cmd) {
       if (colon > 0) {
         uint16_t b = item.substring(0, colon).toInt();
         uint32_t sec = item.substring(colon + 1).toInt();
-        if (b > 0) course[cn++] = {b, now - (sec < now / 1000UL ? sec : (uint32_t)(now / 1000UL)) * 1000UL};
+        if (b > 0) course[cn++] = {b, now - sec * 1000UL};   // без обрезки — см. runsFromString
         // Он уже на трассе (строка «Start» до пульта не дошла, пока не было связи) — из очереди его убрать,
         // иначе пульт снова и снова давал бы ему «СТАРТ» (сквозной стенд 08.12.2026).
         bool queued = false;
@@ -1011,6 +1015,7 @@ void handleAppCommand(String cmd) {
       pos = end + 1;
     }
     saveCourse();
+    dropGhosts();   // сошедшие не первыми, стартовавшие раньше всех из списка приложения, — снять у датчика
   }
 }
 

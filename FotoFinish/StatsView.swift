@@ -237,7 +237,7 @@ struct StatsView: View {
                     deleteProtocol()
                 }
             } message: {
-                Text((deletable.count > filtered.count ? "Тренировка идёт с прошлого дня — удалятся результаты за все её дни. " : "")
+                Text(results.trainingSpanNote(current: current, deletable: deletable, shown: filtered)
                      + "Результаты пропадут из протокола, табло и статистики, восстановить их нельзя. Если протокол может понадобиться — сначала выгрузите его (значок вверху справа).")
             }
             .confirmationDialog(deleteAttempt.map { "Удалить попытку \($0.athleteLabel) · \($0.seconds.map { TimeParser.format($0) } ?? $0.text)?" } ?? "",
@@ -496,8 +496,7 @@ struct StatsView: View {
     /// хотя окно называло всю тренировку (аудит 09.12.2026).
     private var deletable: [RaceResult] {
         if remote != nil { return [] }
-        guard current else { return filtered }
-        return results.items.filter { results.inCurrentTraining($0.date) && (mode == nil || $0.mode == mode) }
+        return results.protocolDeletion(current: current, shown: filtered, mode: mode)
     }
 
     /// Удалить показанный протокол (см. `deletable`). Затем показать последний оставшийся день,

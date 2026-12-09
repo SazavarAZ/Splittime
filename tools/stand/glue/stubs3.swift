@@ -33,7 +33,7 @@ extension Array {
 }
 
 enum BLEManager { static func demoTimeString(_ s: Double) -> String { String(format: "%.2f", s) } }
-final class FinishVideoRecorder { static let shared = FinishVideoRecorder(); static let directory = FileManager.default.temporaryDirectory
+final class FinishVideoRecorder { static let shared = FinishVideoRecorder(); static let directory: URL = { let d = FileManager.default.temporaryDirectory.appendingPathComponent("splittime-stand-finish-videos", isDirectory: true); try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); return d }()   // своя папка: очистка роликов однажды стёрла всю временную папку (09.12.2026)
     func captureFinish(at: Date, total: Double?, name: String, completion: @escaping (String) -> Void) {} }
 enum FinishSignal { static func play() {} }
 final class Announcer { static var voiceOn = false; static let shared = Announcer(); func result(_ r: RaceResult, place: Int?) {} }

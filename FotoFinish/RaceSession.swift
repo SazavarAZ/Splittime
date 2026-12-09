@@ -519,7 +519,8 @@ final class RaceSession: ObservableObject {
     /// Спортсмены, снятые в приложении не первыми (DNF, ручной финиш), у датчика ещё в очереди: «#u» за них
     /// уходит, когда они станут первыми. Раньше «#u» уходил сразу — датчик снимал первого, и DNF записывался
     /// первому на трассе, а не выбранному в диалоге (аудит 08.12.2026).
-    private(set) var sensorGhosts: [(bib: Int, crossedAt: Date)] = []
+    /// `byPult` — сошёл с пульта: «#u» за него пошлёт сам пульт (2.3), телефон только ждёт ответ датчика «DNF».
+    private(set) var sensorGhosts: [(bib: Int, crossedAt: Date, byPult: Bool)] = []
 
     /// Первый в очереди датчика: самый ранний подтверждённый датчиком старт среди едущих и ещё не снятых у датчика.
     var sensorHead: Int? {
@@ -529,21 +530,37 @@ final class RaceSession: ObservableObject {
 
     /// `bib` снимают в приложении. true — он первый у датчика: «#u» можно слать сейчас. Иначе он остаётся
     /// у датчика в очереди до своей очереди (`sensorGhostsToDrop`).
-    func dropFromSensorQueue(_ bib: Int) -> Bool {
+    func dropFromSensorQueue(_ bib: Int, byPult: Bool = false) -> Bool {
         guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return false }
         if sensorHead == bib { return true }
         sensorGhosts.removeAll { $0.bib == bib }
-        sensorGhosts.append((bib, crossed))
+        sensorGhosts.append((bib, crossed, byPult))
         return false
     }
 
-    /// Сколько «#u» послать сейчас: снятые раньше в приложении стали первыми у датчика.
-    func sensorGhostsToDrop() -> Int {
+    /// Сколько «#u» послать сейчас: снятые раньше в приложении стали первыми у датчика. За сошедших с пульта «#u»
+    /// шлёт пульт — телефон их не считает, только ждёт ответ датчика «DNF», чтобы не принять его за сход едущего.
+    /// `canSend: false` — телефон сейчас не может слать датчику: свои сошедшие ждут, а сошедших с пульта
+    /// (за них шлёт пульт) это не держит.
+    func sensorGhostsToDrop(canSend: Bool = true, now: Date = Date()) -> Int {
         var n = 0
         while let head = sensorHead, let g = sensorGhosts.firstIndex(where: { $0.bib == head }) {
-            sensorGhosts.remove(at: g); n += 1
+            if sensorGhosts[g].byPult { expectSensorDNF(now: now) }
+            else if canSend { n += 1 }
+            else { break }
+            sensorGhosts.remove(at: g)
         }
         return n
+    }
+
+    /// Пульт сообщил сход («N»). Последовательный старт: пульт сам снимает спортсмена у датчика («#u» сразу, если
+    /// он первый, иначе — когда станет первым), а датчик ответит «DNF». Раньше телефон этот ответ принимал за сход
+    /// первого у датчика и записывал DNF тому, кто реально едет (проверяющий 09.12.2026).
+    func pultDNF(_ bib: Int, now: Date = Date()) {
+        if variant == .turn, onCourse.contains(where: { $0.bib == bib && $0.crossedAt != nil }) {
+            if dropFromSensorQueue(bib, byPult: true) { expectSensorDNF(now: now) }
+        }
+        remove(bib, at: now)
     }
 
     /// Спортсмен сошёл (DNF) — убираем его с трассы.

@@ -127,8 +127,8 @@ struct FotoFinishApp: App {
         // Последовательный старт: снятые раньше в приложении (не первыми) стали первыми у датчика — снять их и у
         // него («#u»); его ответы «DNF» на это — не сходы (аудит 08.12.2026).
         let dropSensorGhosts: () -> Void = { [weak race, weak manager] in
-            guard let race, let manager, race.variant == .turn, manager.canSendToSensor, !manager.demoMode else { return }
-            for _ in 0..<race.sensorGhostsToDrop() { race.expectSensorDNF(); manager.send(Cmd.dnf) }
+            guard let race, let manager, race.variant == .turn, !manager.demoMode else { return }
+            for _ in 0..<race.sensorGhostsToDrop(canSend: manager.canSendToSensor) { race.expectSensorDNF(); manager.send(Cmd.dnf) }
         }
 
         // Новый финиш в реальном времени (датчик или пульт): ролик, отсечки, сигнал, голос.
@@ -174,8 +174,6 @@ struct FotoFinishApp: App {
             if rec.isNew, let date = rec.date, journalStart(rec.text, date, rec.athlete) { return false }
             guard let results = store, let session = race,
                   !results.hasBridgeSeq(rec.seq, text: rec.text), ResultDetector.looksLikeTime(rec.text) else { return false }
-            // Удалённый результат журнал не возвращает — ни «Загрузить всю историю», ни поздний «@logged» (аудит 09.12.2026).
-            if results.wasDeleted(seq: rec.seq, text: rec.text, near: rec.date) { return false }
             let when = rec.date ?? Date()
             // Этот финиш уже принят в реальном времени — запись журнала только помечает его,
             // «На трассе» не трогается (иначе его время досталось бы следующему).
@@ -184,6 +182,9 @@ struct FotoFinishApp: App {
                 results.tagBridgeSeq(rec.seq, for: id)
                 return false
             }
+            // Удалённый результат журнал не возвращает — ни «Загрузить всю историю», ни поздний «@logged» (аудит 09.12.2026).
+            // Проверка — после приклеивания к живым: живой результат с той же строкой не удалён, номер записи — ему.
+            if results.wasDeleted(seq: rec.seq, text: rec.text, near: rec.date) { return false }
             let queued = session.variant != .parallel
             let current = UserDefaults.standard.object(forKey: SettingKey.athlete) as? Int ?? 1
             // Очередь «на трассе» и текущий номер — только для свежих записей: старый финиш
@@ -511,8 +512,9 @@ struct FotoFinishApp: App {
                 session.started(bib, at: Date().addingTimeInterval(-(age ?? 0)), crossed: true)
             case .dnf(let bib):
                 guard session.onCourse.contains(where: { $0.bib == bib }) else { return }
-                session.remove(bib)
+                session.pultDNF(bib)
                 results.addManual("DNF", athlete: bib, mode: session.variant.title)
+                dropSensorGhosts()
             case .courseReset:
                 session.clearCourse()
             case .course(let list):

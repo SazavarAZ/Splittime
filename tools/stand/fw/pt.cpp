@@ -177,12 +177,14 @@ int main(int argc, char** argv) {
   V.cur = "пульт: сход по набранному номеру не первым";
   for (int run = 0; run < N; run++) {
     V.run(); boot(); step(2500);
-    std::deque<int> sensorQ, alive; size_t ci = 0; int nextBib = 300; std::map<int, uint32_t> startAt;
+    std::deque<int> sensorQ, alive; size_t ci = 0; int nextBib = 300; std::map<int, uint64_t> startAt;
+    uint64_t shift = 0;   // настоящее время = g_ms + shift: после перезагрузки часы пульта идут с нуля, а у датчика — нет
+    auto real = [&] { return (uint64_t)g_ms + shift; };
     auto pump = [&] { for (; ci < S.cmds.size(); ci++) if (S.cmds[ci] == "#u" && !sensorQ.empty()) sensorQ.pop_front(); };
     for (int k = 0; k < 60; k++) {
       int a = R(12);
       if (a < 4 && alive.size() < 8) {
-        int b = nextBib++; startAt[b] = g_ms; B.line(startLine(b)); sensorQ.push_back(b); alive.push_back(b); step(300 + R(2000));
+        int b = nextBib++; startAt[b] = real(); B.line(startLine(b)); sensorQ.push_back(b); alive.push_back(b); step(300 + R(2000));
       } else if (a < 7 && !alive.empty()) {
         int i = R((int)alive.size()), b = alive[i];
         if (R(3)) { for (char c : std::to_string(b)) key(c); }        // набранный номер
@@ -190,12 +192,15 @@ int main(int argc, char** argv) {
         key('B', 1200); step(300); pump();
         alive.erase(alive.begin() + i);
       } else if (a == 11) {
-        boot(false); ci = 0; step(2500); pump();                       // пульт перезагрузился, датчик — нет
+        // Пульт перезагрузился (часы ESP32 — с нуля), датчик — нет. Раньше стенд не обнулял часы и не видел, что старты
+        // «обрезаются к нулю» и порядок едущих и сошедших теряется (проверяющий 09.12.2026).
+        uint32_t fresh = 200 + R(3000); shift += (uint64_t)g_ms - fresh; g_ms = fresh;
+        boot(false); ci = 0; step(2500); pump();
       } else if (!alive.empty()) {
         pump();
         if (sensorQ.empty() || sensorQ.front() != alive.front())
           V.bad("финиширует № " + std::to_string(alive.front()) + ", а первым у датчика " + (sensorQ.empty() ? std::string("никого") : "№ " + std::to_string(sensorQ.front())));
-        B.line(finLine((g_ms - startAt[alive.front()]) / 1000.0)); if (!sensorQ.empty()) sensorQ.pop_front(); alive.pop_front(); step(300); pump();
+        B.line(finLine((real() - startAt[alive.front()]) / 1000.0)); if (!sensorQ.empty()) sensorQ.pop_front(); alive.pop_front(); step(300); pump();
       }
     }
   }

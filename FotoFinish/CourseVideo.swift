@@ -47,6 +47,9 @@ enum CourseClipMatch {
         var overlapping: [(r: RaceResult, overlap: Double, start: Date)] = []
         for r in items {
             if let b = clip.bib, r.athlete != b { continue }
+            // Финиш раньше начала ролика — заезд с ним не пересекается; сравнение дат дешевле разбора времени,
+            // а проверка идёт для каждой строки протокола (проверяющий 09.12.2026).
+            if r.date < clip.start.addingTimeInterval(-slack) { continue }
             guard let run = run(r) else { continue }
             let overlap = min(run.end, clip.end.addingTimeInterval(slack)).timeIntervalSince(max(run.start, clip.start.addingTimeInterval(-slack)))
             guard overlap > 0 else { continue }

@@ -215,6 +215,8 @@ struct GoalEditor: View {
 struct LastResultCard: View {
     @EnvironmentObject var ble: BLEManager
     @EnvironmentObject var results: ResultsStore
+    /// Цель поменяли после финиша — подпись «цель выполнена / до цели» обновляется сразу.
+    @ObservedObject private var prefs = AthletePrefsSignal.shared
     let mode: String
     @AppStorage(SettingKey.metric) private var metric = ResultMetric.time
     @AppStorage(SettingKey.distance) private var distance = 30.0

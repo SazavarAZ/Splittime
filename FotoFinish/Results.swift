@@ -317,21 +317,47 @@ final class ResultsStore: ObservableObject {
     /// нет — тогда по строке (или времени заезда) и моменту финиша ±2 мин, и номер записи запоминается.
     func wasDeleted(seq: Int, text: String, near date: Date?) -> Bool {
         let t = text.trimmingCharacters(in: .whitespaces)
-        func same(_ d: DeletedLine) -> Bool {
-            d.text == t || d.dsqFrom == t || (!t.isEmpty && (d.manualFrom?.hasSuffix(t) ?? false))
-        }
-        if deletedLines.contains(where: { $0.seq == seq && same($0) }) { return true }
-        guard let date else { return false }
         let sec = TimeParser.seconds(from: t)
-        guard let i = deletedLines.firstIndex(where: { d in
-            guard d.seq == nil, abs(d.date.timeIntervalSince(date)) < 120 else { return false }
-            if same(d) { return true }
-            if let a = sec, let b = d.raw { return abs(a - b) < 0.0005 }
+        func same(_ d: DeletedLine) -> Bool {
+            if d.text == t || d.dsqFrom == t || (!t.isEmpty && (d.manualFrom?.hasSuffix(t) ?? false)) { return true }
+            // Финиш с пульта хранится с тысячными («31.482»), в журнале моста — сотые датчика («31.48»): как в `consider`.
+            if let a = sec, let b = d.raw { return abs(a - b) < 0.02 }
             return false
+        }
+        // После «Очистить журнал» или с другим мостом номера записей идут заново: номер и время совпадут случайно —
+        // поэтому, если у записи есть дата, удалённый должен быть того же времени суток (±12 ч), иначе законную
+        // запись, пропущенную вживую, молча отбросили бы (проверяющий 09.12.2026).
+        if deletedLines.contains(where: { d in
+            d.seq == seq && same(d) && (date.map { abs(d.date.timeIntervalSince($0)) < 12 * 3600 } ?? true)
+        }) { return true }
+        guard let date else { return false }
+        guard let i = deletedLines.firstIndex(where: { d in
+            d.seq == nil && abs(d.date.timeIntervalSince(date)) < 120 && same(d)
         }) else { return false }
         deletedLines[i].seq = seq
         saveDeleted()
         return true
+    }
+
+    /// Что удалит «Удалить этот протокол» во вкладке «Протокол». Выбран день — показанные результаты.
+    /// Текущая тренировка — вся она за все её дни (выбранного вида): список показывает тренировку, идущую с прошлого
+    /// дня, только за последний день, а табло и родители — всю (аудит 09.12.2026). Если тренировку ни разу не начинали
+    /// («Начать тренировку»), у неё нет начала и «текущая» значила бы всю историю — тогда только показанный день
+    /// (проверяющий 09.12.2026).
+    func protocolDeletion(current: Bool, shown: [RaceResult], mode: String?) -> [RaceResult] {
+        guard current, trainingStart != .distantPast else { return shown }
+        return items.filter { inCurrentTraining($0.date) && (mode == nil || $0.mode == mode) }
+    }
+
+    /// Пояснение в окне удаления, если удалится больше, чем видно: с какого дня тренировка и за сколько дней.
+    func trainingSpanNote(current: Bool, deletable: [RaceResult], shown: [RaceResult], calendar: Calendar = .current) -> String {
+        guard current, deletable.count > shown.count else { return "" }
+        let days = Set(deletable.map { calendar.startOfDay(for: $0.date) })
+        let f = DateFormatter(); f.locale = Locale(identifier: "ru_RU"); f.dateFormat = "d MMMM"
+        let first = deletable.map(\.date).min() ?? trainingStart
+        let n = days.count
+        let word = (n % 10 == 1 && n % 100 != 11) ? "день" : ((2...4).contains(n % 10) && !(12...14).contains(n % 100)) ? "дня" : "дней"
+        return "Тренировка идёт с \(f.string(from: first)) — удалятся результаты за все её дни (\(n) \(word)), не только показанный. "
     }
 
     /// Результаты текущей тренировки.
@@ -632,10 +658,15 @@ final class ResultsStore: ObservableObject {
     }
 
     /// Удалить ролики финиша, у которых больше нет результата.
+    /// Удалить ролики финиша, на которые не ссылается ни один результат. Только файлы видео: если папка окажется
+    /// не своей (на стенде она указывала на всю временную папку), чужие файлы не трогаются — 09.12.2026 очистка
+    /// стёрла временную папку стенда целиком.
     func pruneVideos() {
         let used = Set(items.compactMap(\.video))
         let dir = FinishVideoRecorder.directory
-        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where !used.contains(f) {
+        let video: Set<String> = ["mp4", "mov", "m4v"]
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            where !used.contains(f) && video.contains((f as NSString).pathExtension.lowercased()) {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
         }
     }
