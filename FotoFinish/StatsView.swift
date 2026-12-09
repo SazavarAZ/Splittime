@@ -128,13 +128,15 @@ struct StatsView: View {
         // Тренировку на этом телефоне не начинали, а из копии пришли тренировки дня — «Текущая» только последняя
         // из них, как табло (проверка 09.12.2026: утро и вечер в одной таблице).
         let neverStarted = current && results.trainingStart == .distantPast
-        let lastKey = neverStarted ? lastTrainingDay.map { bounds.key($0) } : nil
+        // Часть дня — по последнему результату внутри тренировки: финиш после «Закончить» её не заменяет.
+        let lastKey = neverStarted ? lastTrainingDay.flatMap { d in
+            results.latestTrainingKey(results.items.filter { cal.isDate($0.date, inSameDayAs: d) }) } : nil
         let list = results.items.filter { r in
             guard mode == nil || r.mode == mode else { return false }
             if current {
                 guard results.inCurrentTraining(r.date) else { return false }
-                if let lastKey, bounds.key(r.date) != lastKey { return false }
-                return lastTrainingDay.map { cal.isDate(r.date, inSameDayAs: $0) } ?? true
+                guard lastTrainingDay.map({ cal.isDate(r.date, inSameDayAs: $0) }) ?? true else { return false }
+                return lastKey.map { bounds.key(r.date) == $0 } ?? true
             }
             guard let day, cal.isDate(r.date, inSameDayAs: day) else { return false }
             return shown.map { bounds.key(r.date) == $0 } ?? true

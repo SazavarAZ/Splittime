@@ -63,13 +63,7 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var bluetoothState: CBManagerState = .unknown
     @Published private(set) var isScanning = false
     @Published private(set) var devices: [DiscoveredDevice] = []
-    @Published private(set) var status: LinkStatus = .disconnected {
-        didSet {
-            // Связь сменилась — журнал моста надо получить заново, прежде чем решать «2 часа без заездов».
-            if status != oldValue { bridgeLogFresh = false }
-            if isBridge, case .ready = status { noteBridgeReady() }
-        }
-    }
+    @Published private(set) var status: LinkStatus = .disconnected
     @Published private(set) var log: [LogLine] = []
     @Published private(set) var lastReceived: String = ""
     @Published private(set) var recentReceived: [String] = []
@@ -486,17 +480,6 @@ final class BLEManager: NSObject, ObservableObject {
         var known = false         // мост ответил на @loginfo (прошивка с журналом)
     }
     @Published private(set) var bridgeLog = BridgeLogStatus()
-    /// Журнал моста получен после последнего подключения: финиши, записанные мостом без связи, уже в протоколе
-    /// (09.12.2026). До этого тренировка сама не заканчивается — иначе закрылась бы раньше них.
-    @Published private(set) var bridgeLogFresh = false
-    /// Когда мост последний раз был на связи (между запусками): был в этой тренировке — она сама заканчивается
-    /// только после его журнала.
-    private(set) var lastBridgeReadyAt: Date? = UserDefaults.standard.object(forKey: "bridge.lastReadyAt") as? Date
-
-    private func noteBridgeReady(_ now: Date = Date()) {
-        lastBridgeReadyAt = now
-        UserDefaults.standard.set(now, forKey: "bridge.lastReadyAt")
-    }
 
     // MARK: Выносной стартовый пульт
     @Published private(set) var pult = PultState()
@@ -837,7 +820,6 @@ final class BLEManager: NSObject, ObservableObject {
             if !isBridge || status == .disconnected { batteryTimer?.invalidate(); batteryTimer = nil; bridgeBattery = nil }
             return
         }
-        noteBridgeReady()
         send("@bat", quiet: true)
     }
 
@@ -876,8 +858,7 @@ final class BLEManager: NSObject, ObservableObject {
     /// Если мост перестал присылать записи (старая прошивка или связь пропала) — снять «загрузку».
     private func restartSyncTimeout() {
         syncTimeout?.cancel()
-        // Мост замолчал посреди загрузки (старая прошивка, связь) — дальше не ждём, иначе тренировка не закончилась бы.
-        let work = DispatchWorkItem { [weak self] in self?.bridgeLog.syncing = false; self?.bridgeLogFresh = true }
+        let work = DispatchWorkItem { [weak self] in self?.bridgeLog.syncing = false }
         syncTimeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
     }
@@ -1837,7 +1818,6 @@ final class BLEManager: NSObject, ObservableObject {
         case .error(let text):
             if text.contains("неизвестная команда моста: @time") || text.contains("неизвестная команда моста: @log") {
                 bridgeLog.syncing = false
-                bridgeLogFresh = true   // прошивка без журнала — ждать нечего
                 if !oldFirmwareWarned {
                     oldFirmwareWarned = true
                     addLog(.error, "мост: прошивка без журнала результатов. Прошейте новую версию FotoFinishBridge.ino")
@@ -1955,7 +1935,6 @@ final class BLEManager: NSObject, ObservableObject {
                 send("@log 0")
             } else {
                 bridgeLog.syncing = false
-                bridgeLogFresh = true
             }
         case .pong:
             break

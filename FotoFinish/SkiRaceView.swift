@@ -517,7 +517,7 @@ struct SkiRaceView: View {
 
     // MARK: Итог тренировки
 
-    /// Итог идущей тренировки: лучший, результаты каждого и сравнение с его прошлой тренировкой.
+    /// Итог тренировки: лучший и результаты каждого (сравнения с прошлой тренировкой нет — решение 09.12.2026).
     private func makeSummary() -> TrainingSummary? {
         // Демо с настоящими не смешивается: есть настоящие результаты — итог только по ним (09.12.2026).
         // За последний день тренировки (как табло): забытое «Закончить» не сводит в итог два дня и два склона.
@@ -547,7 +547,7 @@ struct SkiRaceView: View {
         var s = TrainingSummary(date: date, mode: mode ?? variant.title, rows: rows,
                                 items: items, conditions: results.conditions(for: last).summary)
         // Одна страница на тренировку и вид: повторный итог перезаписывает её, а не выкладывает новую ссылку.
-        s.slug = TrainingSummary.slug(for: start != .distantPast ? start : first, mode: s.mode)
+        s.slug = TrainingSummary.slug(for: start != .distantPast ? start : first, day: last, mode: s.mode)
         return s
     }
 
@@ -1153,7 +1153,8 @@ struct SkiRaceView: View {
     /// телефон могли не держать в руках). Пришли заезды после конца — плашка «начать с них новую тренировку?»
     /// (решение Алексея 09.12.2026).
     private func autoEndedCard(_ at: Date) -> some View {
-        let after = role == .watch ? [] : results.resultsAfterAutoEnd
+        let starts = session.onCourse.map(\.startedAt)
+        let runs = results.runsAfterAutoEnd(starts: starts)
         return VStack(alignment: .leading, spacing: 8) {
             Label("Тренировка закончена автоматически \(IdleTraining.when(at))", systemImage: "moon.zzz")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
@@ -1161,14 +1162,18 @@ struct SkiRaceView: View {
                 .font(.footnote).foregroundStyle(Theme.secondary)
             Button("Итог тренировки") { openAutoEndedSummary() }
                 .buttonStyle(.bordered).font(.subheadline.weight(.semibold))
-                .disabled(!results.boardItems.contains { $0.athlete != nil })
-            if !after.isEmpty {
+                .disabled(makeSummary() == nil)
+            if role != .watch, runs.start != nil {
                 Divider()
-                Text("Пришло \(after.count) \(IdleTraining.runsWord(after.count)) после окончания — начать с них новую тренировку?")
+                // Спортсмены уже на трассе, а финишей ещё нет — тоже спросить: обычное «Начать тренировку» сняло бы
+                // их с трассы и сбросило датчик (проверка 09.12.2026).
+                let riders = runs.riders > 0 ? (runs.results.isEmpty ? "На трассе \(runs.riders)" : ", на трассе \(runs.riders)") : ""
+                Text((runs.results.isEmpty ? "" : IdleTraining.cameText(runs.results.count)) + riders
+                     + " после окончания — начать с них новую тренировку?")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 HStack {
                     Button("Начать новую тренировку") {
-                        results.startTrainingFromResultsAfterAutoEnd(starts: session.onCourse.map(\.startedAt))
+                        results.startTrainingFromResultsAfterAutoEnd(starts: starts)
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                     }
                     .buttonStyle(.borderedProminent)
@@ -1640,8 +1645,9 @@ struct TrainingSummary: Identifiable {
 
     /// Имя страницы тренировки (по её началу) и вида — одно и то же при каждом итоге (09.12.2026): раньше каждое
     /// открытие итога выкладывало новую страницу с новой ссылкой.
-    static func slug(for start: Date, mode: String, defaults: UserDefaults = .standard) -> String {
-        let key = "summary.slug.\(Int(start.timeIntervalSince1970)).\(mode)"
+    /// День итога — в ключе: тренировку не закончили и она шла два дня — у каждого дня своя страница.
+    static func slug(for start: Date, day: Date, mode: String, defaults: UserDefaults = .standard) -> String {
+        let key = "summary.slug.\(Int(start.timeIntervalSince1970)).\(ResultsStore.dayKey(day)).\(mode)"
         if let s = defaults.string(forKey: key) { return s }
         let s = newSlug(start)
         defaults.set(s, forKey: key)
@@ -1867,7 +1873,7 @@ struct TrainingSummaryView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("ССЫЛКА НА РЕЗУЛЬТАТЫ").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
             if !s.autoPublish {
-                Text("Этот телефон — наблюдатель на мосту: страницу результатов для родителей выкладывает ведущий телефон.")
+                Text("Страницу результатов для родителей выкладывает ведущий телефон (этот — наблюдатель на мосту или «Я смотрю»).")
                     .font(.footnote).foregroundStyle(Theme.secondary)
             } else if !cloud.canPublishArchive {
                 Text("Страница результатов в интернете — её откроет любой, у кого есть ссылка, без приложения. Нужно один раз подключить Яндекс Облако.")
@@ -2107,15 +2113,12 @@ struct GoalTarget: Identifiable { let bib: Int; var id: Int { bib } }
 enum IdleTraining {
     static let limit: TimeInterval = ResultsStore.idleLimit
 
-    /// Можно ли решать, что тренировка простаивает. Мост был на связи в этой тренировке — только когда он снова
-    /// на связи и отдал журнал: финиши, записанные мостом без связи (телефон в кармане, Wi-Fi уснул), иначе ещё не
-    /// пришли, и тренировка закрылась бы раньше них (проверка 09.12.2026).
-    static func journalSettled(bridgeLastReady: Date?, trainingStart: Date, bridgeReady: Bool, logFresh: Bool) -> Bool {
-        guard let seen = bridgeLastReady, seen >= trainingStart else { return true }
-        return bridgeReady && logFresh
+    /// «1 заезд», «2 заезда», «5 заездов».
+    /// «Пришёл 1 заезд», «Пришло 5 заездов».
+    static func cameText(_ n: Int) -> String {
+        (n % 10 == 1 && n % 100 != 11 ? "Пришёл" : "Пришло") + " \(n) " + runsWord(n)
     }
 
-    /// «1 заезд», «2 заезда», «5 заездов».
     static func runsWord(_ n: Int) -> String {
         let d = n % 100, u = n % 10
         if (11...14).contains(d) { return "заездов" }
@@ -2130,7 +2133,9 @@ enum IdleTraining {
         f.locale = Locale(identifier: "ru_RU")
         f.calendar = Calendar(identifier: .gregorian)
         f.timeZone = calendar.timeZone
-        f.dateFormat = calendar.isDate(d, inSameDayAs: now) ? "в H:mm" : "d MMMM в H:mm"
+        let g = Calendar(identifier: .gregorian)
+        f.dateFormat = calendar.isDate(d, inSameDayAs: now) ? "в H:mm"
+            : g.component(.year, from: d) == g.component(.year, from: now) ? "d MMMM в H:mm" : "d MMMM yyyy в H:mm"
         return f.string(from: d)
     }
 }

@@ -59,21 +59,24 @@ struct FotoFinishApp: App {
     }
 
     /// Тренировка закончится сама, если 2 часа не было ни стартов, ни финишей (предложение Алексея 09.12.2026).
-    /// Не в роли «Я смотрю» и не во время соревнования (его заканчивают в его карточке); пока мост, работавший в
-    /// тренировке, не на связи или не отдал журнал — не решаем. Конец — последний заезд перед перерывом.
+    /// Не в роли «Я смотрю» и не во время соревнования (его заканчивают в его карточке). Конец — последний заезд
+    /// перед перерывом. Финиши пришли поздно (журнал моста после связи), а по времени они в пределах 2 часов от
+    /// конца — тренировка сама продолжается, а не делится (вместо ожидания журнала, проверка 09.12.2026).
     private func endIdleTraining(now: Date = Date()) {
+        let starts = session.onCourse.map(\.startedAt) + [parallel.heatStartedAt].compactMap { $0 }
+        let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil
+        if allowed { results.reopenIfContinued(starts: starts, now: now) }
         guard results.isTrainingActive else { return }
-        let activities = results.currentItems.map(\.date) + session.onCourse.map(\.startedAt)
-            + [parallel.heatStartedAt].compactMap { $0 }
-        let journal = IdleTraining.journalSettled(bridgeLastReady: ble.lastBridgeReadyAt, trainingStart: results.trainingStart,
-                                                  bridgeReady: ble.isBridge && ble.status.isReady, logFresh: ble.bridgeLogFresh)
-        let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil && journal
+        let activities = ResultsStore.activityDates(results.currentItems) + starts
         let hadRiders = !session.onCourse.isEmpty
         guard results.endIfIdle(activities: activities, allowed: allowed, now: now) else { return }
-        // После перерыва уже снова катаются (пульт, телефон в кармане) — трассу и датчик не трогаем: их финиши
-        // придут после конца, и плашка предложит начать с них новую тренировку.
+        // После перерыва уже снова катаются (пульт, телефон в кармане) — их не трогаем и датчик не сбрасываем: их
+        // финиши придут после конца, и плашка предложит начать с них новую тренировку. Забытые до конца — снять.
         let end = results.trainingEnd ?? now
-        guard !session.onCourse.contains(where: { $0.startedAt > end }) else { return }
+        if session.onCourse.contains(where: { $0.startedAt > end }) {
+            for s in session.onCourse where s.startedAt <= end { session.remove(s.bib, at: now) }
+            return
+        }
         session.clearCourse()
         ble.resetAfterClearingCourse(hadRiders: hadRiders, watching: false)
     }

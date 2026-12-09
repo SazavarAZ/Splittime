@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Окно «Условия тренировки»: трасса, погода и снег, температура, мазь, заметка.
-/// Сохраняется на день и попадает в статистику, Excel, PDF и опубликованный протокол.
+/// Сохраняется для тренировки (вне тренировок — на день) и попадает в статистику, Excel, PDF и опубликованный протокол.
 struct ConditionsEditor: View {
     @EnvironmentObject var results: ResultsStore
     @Environment(\.dismiss) private var dismiss
