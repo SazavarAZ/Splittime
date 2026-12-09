@@ -2829,7 +2829,7 @@ final class ScoreboardTests: XCTestCase {
             r(200, 9, "28.00"), r(190, 9, "40.00", mode: "Сноуборд"),       // утренняя тренировка, последний — другой вид
             r(60 * 24 * 3, 11, "27.00"),                                     // три дня назад
         ]
-        let t = TodayAttempts(items: items, trainingStarted: true, inCurrent: { $0 >= start }, now: now, calendar: cal)
+        let t = TodayAttempts(items: items, trainingStart: start, trainingEnd: nil, now: now, calendar: cal)
         XCTAssertEqual(t.attempts[3]?.map(\.text), ["30.50"])            // есть в тренировке — только её попытки
         XCTAssertEqual(t.attempts[7]?.count, 2)                             // в тренировке нет — его попытки за сегодня
         XCTAssertEqual(t.attempts[9]?.map(\.text), ["40.00"])            // вид последнего заезда, без смешения видов
@@ -2839,9 +2839,42 @@ final class ScoreboardTests: XCTestCase {
         XCTAssertEqual(t.places[7], 1)                                      // вне тренировки — свой рейтинг
         XCTAssertEqual(t.best(7), 29.0)
         // Тренировку не начинали: только сегодняшние, без истории.
-        let none = TodayAttempts(items: items, trainingStarted: false, inCurrent: { _ in true }, now: now, calendar: cal)
+        let none = TodayAttempts(items: items, trainingStart: .distantPast, trainingEnd: nil, now: now, calendar: cal)
         XCTAssertNil(none.attempts[11])
         XCTAssertEqual(none.attempts[3]?.count, 2)
+        // Тренировка идёт со вчера: в «сегодня» только её сегодняшние попытки.
+        let y = [r(60 * 22, 4, "29.00"), r(5, 4, "31.00")]
+        let fromYesterday = TodayAttempts(items: y, trainingStart: now.addingTimeInterval(-86_400), trainingEnd: nil, now: now, calendar: cal)
+        XCTAssertEqual(fromYesterday.attempts[4]?.map(\.text), ["31.00"])
+        // Последний заезд — другой вид: лыжное время всё равно в лыжном рейтинге.
+        let m = [r(30, 5, "28.00"), r(20, 5, "40.00", mode: "Сноуборд"), r(25, 6, "31.00")]
+        let modes = TodayAttempts(items: m, trainingStart: start, trainingEnd: nil, now: now, calendar: cal)
+        XCTAssertEqual(modes.places[6], 2)
+        XCTAssertEqual(modes.places[5], 1)                                  // в сноуборде он один
+        XCTAssertEqual(modes.attempts[5]?.map(\.text), ["40.00"])
+        // Финиши после «Закончить» — отдельно от попыток до начала тренировки.
+        let ended = [r(39, 8, "30.00"), r(5, 8, "35.00"), r(50, 10, "29.00")]
+        let after = TodayAttempts(items: ended, trainingStart: start, trainingEnd: now.addingTimeInterval(-38 * 60), now: now, calendar: cal)
+        XCTAssertEqual(after.attempts[8]?.map(\.text), ["30.00"])           // есть в тренировке
+        XCTAssertEqual(after.places[10], 1)                                 // до начала — свой рейтинг
+    }
+
+    // 09.12.2026: тренировку без заездов больше 2 ч предлагается закончить — только ведущему телефону.
+    func testIdleTrainingOffer() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let start = now.addingTimeInterval(-5 * 3600)
+        let last = IdleTraining.lastActivity(trainingStart: start, results: [now.addingTimeInterval(-2.5 * 3600)],
+                                             starts: [now.addingTimeInterval(-3 * 3600)])
+        XCTAssertEqual(last, now.addingTimeInterval(-2.5 * 3600))
+        XCTAssertTrue(IdleTraining.shouldOffer(active: true, leading: true, lastActivity: last, snooze: 0, now: now))
+        XCTAssertFalse(IdleTraining.shouldOffer(active: true, leading: false, lastActivity: last, snooze: 0, now: now))
+        XCTAssertFalse(IdleTraining.shouldOffer(active: false, leading: true, lastActivity: last, snooze: 0, now: now))
+        XCTAssertFalse(IdleTraining.shouldOffer(active: true, leading: true, lastActivity: now.addingTimeInterval(-3600), snooze: 0, now: now))
+        XCTAssertFalse(IdleTraining.shouldOffer(active: true, leading: true, lastActivity: last,
+                                                snooze: now.timeIntervalSince1970 + 60, now: now))   // «Ещё идёт»
+        XCTAssertEqual(IdleTraining.lastActivity(trainingStart: start, results: [], starts: []), start)
+        XCTAssertEqual(IdleTraining.idleText(since: last, now: now), "2 ч 30 мин")
+        XCTAssertEqual(IdleTraining.idleText(since: now.addingTimeInterval(-3 * 3600), now: now), "3 ч")
     }
 
     @MainActor func testGoTrainingClosesSheetAndOpensFirstTab() {

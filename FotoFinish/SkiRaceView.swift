@@ -47,6 +47,9 @@ struct SkiRaceView: View {
     @AppStorage(BackupReminder.savedKey) private var lastFullBackup = 0.0
     @AppStorage(BackupReminder.snoozeKey) private var backupSnooze = 0.0
     @State private var showBackup = false
+    /// До какого времени отложено предложение закончить тренировку без заездов («Ещё идёт»).
+    @AppStorage(IdleTraining.snoozeKey) private var idleSnooze = 0.0
+    @State private var confirmIdleEnd = false
     /// Когда в последний раз сработал «СТАРТ» — защита от двойного нажатия (в перчатках).
     @State private var lastStartTap = Date.distantPast
     /// До какого момента уходит пачка команд прошлого «СТАРТ» (режим, подрежим, номер, «старт готов»).
@@ -150,6 +153,8 @@ struct SkiRaceView: View {
                     // Связь пропала посреди работы — подсказка, что проверить, прямо на рабочем экране.
                     if sessionOpen, !ble.demoMode, !ble.canSendToSensor { StartVerdictCard { showWizard = true } }
                     if sessionOpen {
+                        // Тренировка идёт, а заездов больше 2 ч — предложить её закончить (только ведущему телефону).
+                        TimelineView(.periodic(from: .now, by: 60)) { tl in idleTrainingCard(now: tl.date) }
                         // Идёт тренировка или соревнование — рабочий экран: номеронабиратель, СТАРТ, табло.
                         // Рабочий экран вынесен в отдельное свойство: в одном body Xcode не успевал проверить типы (08.12.2026).
                         workScreen
@@ -1130,6 +1135,39 @@ struct SkiRaceView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.worst.opacity(0.7), lineWidth: 1))
     }
 
+    /// Тренировку забыли закончить: заездов больше 2 ч. Предлагает только ведущий телефон — не «Я смотрю»,
+    /// не наблюдатель на мосту и не во время соревнования (его заканчивают в его карточке) (09.12.2026).
+    @ViewBuilder private func idleTrainingCard(now: Date) -> some View {
+        let last = IdleTraining.lastActivity(trainingStart: results.trainingStart,
+                                             results: results.currentItems.map(\.date),
+                                             starts: session.onCourse.map(\.startedAt))
+        let leading = role != .watch && !ble.isBridgeObserver && competitions.active == nil
+        if IdleTraining.shouldOffer(active: results.isTrainingActive, leading: leading, lastActivity: last,
+                                    snooze: idleSnooze, now: now) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Заездов нет уже " + IdleTraining.idleText(since: last, now: now), systemImage: "moon.zzz")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                Text("Тренировка ещё идёт. Если она закончилась — закончите её: итог сохранится, а новые заезды не попадут в эту тренировку.")
+                    .font(.footnote).foregroundStyle(Theme.secondary)
+                HStack(spacing: 10) {
+                    Button("Закончить") { confirmIdleEnd = true }.buttonStyle(.borderedProminent)
+                    Button("Ещё идёт") { idleSnooze = now.timeIntervalSince1970 + IdleTraining.limit }
+                        .buttonStyle(.bordered)
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Theme.card))
+            // Своё подтверждение: диалог полосы «Закончить» в режиме «В перчатках» может быть не на экране.
+            .confirmationDialog("Закончить тренировку?", isPresented: $confirmIdleEnd, titleVisibility: .visible) {
+                Button("Закончить тренировку", role: .destructive) { endTraining() }
+            } message: {
+                Text(endTrainingNote)
+            }
+        }
+    }
+
     /// Раз в неделю: полная копия (результаты и списки одним файлом) давно не сохранялась.
     private var backupReminderCard: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2034,3 +2072,24 @@ struct ParentsQRView: View {
 
 /// Номер для окна «Цель на заезд».
 struct GoalTarget: Identifiable { let bib: Int; var id: Int { bib } }
+
+/// Тренировка идёт, а заездов нет больше 2 ч — ведущему телефону предлагается её закончить (09.12.2026).
+enum IdleTraining {
+    static let limit: TimeInterval = 2 * 3600
+    static let snoozeKey = "training.idleSnoozeUntil"
+
+    /// Последняя активность: начало тренировки, последний результат в ней, последний старт на трассе.
+    static func lastActivity(trainingStart: Date, results: [Date], starts: [Date]) -> Date {
+        ([trainingStart] + results + starts).max() ?? trainingStart
+    }
+
+    static func shouldOffer(active: Bool, leading: Bool, lastActivity: Date, snooze: Double, now: Date = Date()) -> Bool {
+        active && leading && now.timeIntervalSince(lastActivity) > limit && now.timeIntervalSince1970 > snooze
+    }
+
+    /// «2 ч 15 мин».
+    static func idleText(since: Date, now: Date = Date()) -> String {
+        let m = max(0, Int(now.timeIntervalSince(since) / 60))
+        return m % 60 == 0 ? "\(m / 60) ч" : "\(m / 60) ч \(m % 60) мин"
+    }
+}

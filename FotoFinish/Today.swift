@@ -408,40 +408,61 @@ private func knownYears(_ roster: RosterStore, _ results: ResultsStore) -> [Int:
 }
 
 /// Попытки «сегодня» для вкладки «Спортсмены» и карточки — у каждого спортсмена отдельно (09.12.2026):
-/// попытки текущей тренировки, а если в ней его финишей ещё нет — его сегодняшние попытки вне её (прошлая
-/// тренировка дня, демо). Тренировку не начинали — только сегодняшние (раньше — вся история).
-/// Берутся попытки одного вида гонки и без смешения демо с настоящими — как у последнего заезда спортсмена;
-/// место — только среди тех, у кого та же выборка (текущая или вне её, вид, демо): время разных тренировок
-/// не сравнивается. Раньше выбор «тренировка или день» был один на всех: финиш одного спортсмена в новой
-/// тренировке прятал у остальных утренние попытки, а демо, попавшее частью в тренировку, — часть демо.
+/// его сегодняшние попытки текущей тренировки, а если в ней его финишей ещё нет — его сегодняшние попытки до её
+/// начала (прошлая тренировка дня, демо) или после «Закончить». Тренировку не начинали — только сегодняшние
+/// (раньше — вся история); тренировка идёт со вчера — только её сегодняшние попытки (как в «Протоколе»).
+/// В карточке — попытки одного вида гонки, без смешения демо с настоящими — как у последнего заезда спортсмена.
+/// Место — среди тех, кто ехал в той же выборке (текущая / до неё / после, вид, демо); спортсмен входит в рейтинг
+/// каждого вида, в котором ехал, а не только последнего. Прошлые тренировки одного дня между собой не
+/// разделяются — их границы не хранятся.
 struct TodayAttempts {
-    struct Group: Hashable { let current: Bool; let mode: String; let demo: Bool }
+    enum Source: Hashable { case current, before, after }
+    struct Group: Hashable { let source: Source; let mode: String; let demo: Bool }
     /// Попытки спортсмена по времени.
     private(set) var attempts: [Int: [RaceResult]] = [:]
     private(set) var places: [Int: Int] = [:]
 
-    init(items: [RaceResult], trainingStarted: Bool, inCurrent: (Date) -> Bool,
+    init(items: [RaceResult], trainingStart: Date, trainingEnd: Date?,
          now: Date = Date(), calendar: Calendar = .current) {
-        let current = trainingStarted ? items.filter { inCurrent($0.date) } : []
-        let other = items.filter { calendar.isDate($0.date, inSameDayAs: now) && !(trainingStarted && inCurrent($0.date)) }
-        var groups: [Group: [Int]] = [:]
-        for bib in Set((current + other).compactMap(\.athlete)) {
-            let inCur = current.contains { $0.athlete == bib }
-            let mine = (inCur ? current : other).filter { $0.athlete == bib }
-            guard let last = mine.max(by: { $0.date < $1.date }) else { continue }
-            let g = Group(current: inCur, mode: last.mode, demo: last.demo == true)
-            attempts[bib] = mine.filter { $0.mode == g.mode && ($0.demo == true) == g.demo }.sorted { $0.date < $1.date }
-            groups[g, default: []].append(bib)
+        let dayStart = calendar.startOfDay(for: now)
+        let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? now.addingTimeInterval(86_400)
+        let started = trainingStart != .distantPast
+        var bySource: [Source: [Int: [RaceResult]]] = [:]
+        for r in items where r.date >= dayStart && r.date < dayEnd {
+            guard let bib = r.athlete else { continue }
+            let src: Source
+            if !started || r.date < trainingStart { src = .before }
+            else if let end = trainingEnd, r.date > end { src = .after }
+            else { src = .current }
+            bySource[src, default: [:]][bib, default: []].append(r)
         }
-        for bibs in groups.values {
-            let ranked = TrainingStats(bibs.flatMap { attempts[$0] ?? [] }).athletes.filter { TrainingStats.isRanked($0) }
-            for (i, a) in ranked.enumerated() { if let b = a.athlete { places[b] = i + 1 } }
+        var shown: [Int: Group] = [:]
+        var groups: [Group: [Int: [RaceResult]]] = [:]
+        let bibs = Set(bySource.values.flatMap(\.keys))
+        for bib in bibs {
+            let src: Source
+            if bySource[.current]?[bib] != nil { src = .current }
+            else {
+                let b = bySource[.before]?[bib]?.map(\.date).max() ?? .distantPast
+                let a = bySource[.after]?[bib]?.map(\.date).max() ?? .distantPast
+                src = a > b ? .after : .before
+            }
+            let mine = (bySource[src]?[bib] ?? []).sorted { $0.date < $1.date }
+            guard let last = mine.last else { continue }
+            for r in mine { groups[Group(source: src, mode: r.mode, demo: r.demo == true), default: [:]][bib, default: []].append(r) }
+            let g = Group(source: src, mode: last.mode, demo: last.demo == true)
+            shown[bib] = g
+            attempts[bib] = groups[g]?[bib] ?? []
+        }
+        for (g, runs) in groups {
+            let ranked = TrainingStats(runs.values.flatMap { $0 }).athletes.filter { TrainingStats.isRanked($0) }
+            for (i, a) in ranked.enumerated() { if let b = a.athlete, shown[b] == g { places[b] = i + 1 } }
         }
     }
 
     init(_ results: ResultsStore, now: Date = Date(), calendar: Calendar = .current) {
-        self.init(items: results.items, trainingStarted: results.trainingStart != .distantPast,
-                  inCurrent: results.inCurrentTraining, now: now, calendar: calendar)
+        self.init(items: results.items, trainingStart: results.trainingStart, trainingEnd: results.trainingEnd,
+                  now: now, calendar: calendar)
     }
 
     func best(_ bib: Int) -> Double? { attempts[bib]?.compactMap(\.seconds).min() }
