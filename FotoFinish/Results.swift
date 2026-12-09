@@ -1026,7 +1026,7 @@ struct ResultsView: View {
                                  + (r.bibCheck.map { " · проверить номер: \($0)" } ?? ""))
                                 .font(.caption2).foregroundStyle(Theme.secondary)
                             Spacer()
-                            if let clip = CourseClipStore.shared.clips(for: r).first {
+                            if let clip = CourseClipStore.shared.clips(for: r, in: results.items).first {
                                 Button { courseClip = clip } label: {
                                     Label("Трасса", systemImage: "film").font(.caption.weight(.semibold))
                                 }

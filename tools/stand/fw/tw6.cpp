@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
   V.cur = "мост+пульт: испорченная память настроек";
   for (int r = 0; r < N * 4; r++) { uint64_t sd = rng(); forked([&] { rng.seed(sd);
     bd = Dev(); pd = Dev(); g_fs.clear();
-    const char* pk[] = {"queue", "course", "ivals"}; for (auto* k : pk) pd.nvs["pult"][k] = junk(R(600));
+    const char* pk[] = {"queue", "course", "course_ms", "ghost_ms", "ivals"}; for (auto* k : pk) pd.nvs["pult"][k] = junk(R(600));
     pd.nvs["pult"]["brMac"] = junk(R(9)); pd.nvs["pult"]["defSec"] = junk(3); pd.nvs["pult"]["ch"] = junk(2);
     const char* bk[] = {"pass", "admin", "mac", "name", "lmac", "appass", "stassid", "stapass"}; for (auto* k : bk) bd.nvs["bridge"][k] = junk(R(80));
     bd.nvs["bridge"]["pultmac"] = junk(R(9)); g_fs["/log.txt"] = junk(R(3000)); g_fs["/log.old"] = junk(R(3000));

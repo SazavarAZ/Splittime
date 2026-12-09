@@ -1,3 +1,4 @@
+#include <deque>
 // Прогоны пульта: настоящая прошивка FotoFinishPult.ino на поддельном мосту.
 #include "pultsim.h"
 #include <sstream>
@@ -169,6 +170,34 @@ int main(int argc, char** argv) {
     if (starts < 3) V.bad("за 90 с стартовали " + std::to_string(starts) + " из 3 (время пульта " + std::to_string(g_ms) + ")");
     if (cn) { B.line(finLine(1.0)); step(300); }
     g_ms = 1000;
+  }
+  // П7б. Сход по набранному номеру (последовательный старт, аудит 09.12.2026): датчик держит очередь стартовавших и по «#u»
+  // снимает только первого. Перед каждым финишем первым у датчика должен стоять тот, кто реально финиширует
+  // (первый из едущих — без обгонов). Раньше «#u» уходил сразу и за сошедшего не первым: датчик снимал едущего.
+  V.cur = "пульт: сход по набранному номеру не первым";
+  for (int run = 0; run < N; run++) {
+    V.run(); boot(); step(2500);
+    std::deque<int> sensorQ, alive; size_t ci = 0; int nextBib = 300; std::map<int, uint32_t> startAt;
+    auto pump = [&] { for (; ci < S.cmds.size(); ci++) if (S.cmds[ci] == "#u" && !sensorQ.empty()) sensorQ.pop_front(); };
+    for (int k = 0; k < 60; k++) {
+      int a = R(12);
+      if (a < 4 && alive.size() < 8) {
+        int b = nextBib++; startAt[b] = g_ms; B.line(startLine(b)); sensorQ.push_back(b); alive.push_back(b); step(300 + R(2000));
+      } else if (a < 7 && !alive.empty()) {
+        int i = R((int)alive.size()), b = alive[i];
+        if (R(3)) { for (char c : std::to_string(b)) key(c); }        // набранный номер
+        else { i = 0; b = alive[0]; }                                  // без номера — первый на трассе
+        key('B', 1200); step(300); pump();
+        alive.erase(alive.begin() + i);
+      } else if (a == 11) {
+        boot(false); ci = 0; step(2500); pump();                       // пульт перезагрузился, датчик — нет
+      } else if (!alive.empty()) {
+        pump();
+        if (sensorQ.empty() || sensorQ.front() != alive.front())
+          V.bad("финиширует № " + std::to_string(alive.front()) + ", а первым у датчика " + (sensorQ.empty() ? std::string("никого") : "№ " + std::to_string(sensorQ.front())));
+        B.line(finLine((g_ms - startAt[alive.front()]) / 1000.0)); if (!sensorQ.empty()) sensorQ.pop_front(); alive.pop_front(); step(300); pump();
+      }
+    }
   }
   // П8. Экран: все надписи помещаются в 256 точек (крупный шрифт 10 точек, мелкий 6).
   V.cur = "пульт: надписи помещаются";

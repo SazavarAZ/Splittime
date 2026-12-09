@@ -33,18 +33,31 @@ enum CourseClipMatch {
         return (r.date.addingTimeInterval(-s), r.date)
     }
 
+    /// Насколько старт при съёмке может отличаться от старта по результату (часы телефона и датчика).
+    static let startTolerance: TimeInterval = 1.5
+
+    /// Один результат на ролик — по этому же правилу и значок «Трасса» у результата, и время в кадре.
+    /// С номером на ролике — заезд этого номера с наибольшим пересечением. Без номера — только однозначно:
+    /// старт, известный при съёмке, совпал (±1,5 с) ровно с одним заездом, а если он не известен — с роликом
+    /// пересёкся ровно один заезд. Иначе ролик остаётся без результата: номер назначают вручную («Номер»).
+    /// Раньше ролик без номера брал заезд с наибольшим пересечением и показывался у каждого подошедшего
+    /// результата — в последовательном старте к заезду прилипало чужое видео и чужое время (аудит 09.12.2026).
     static func result(for clip: CourseClip, in items: [RaceResult]) -> RaceResult? {
         let slack: TimeInterval = 5
-        var best: (RaceResult, Double)?
+        var overlapping: [(r: RaceResult, overlap: Double, start: Date)] = []
         for r in items {
             if let b = clip.bib, r.athlete != b { continue }
             guard let run = run(r) else { continue }
             let overlap = min(run.end, clip.end.addingTimeInterval(slack)).timeIntervalSince(max(run.start, clip.start.addingTimeInterval(-slack)))
             guard overlap > 0 else { continue }
-            // Без номера на ролике — только если заезд один; с номером — наибольшее пересечение.
-            if best == nil || overlap > best!.1 { best = (r, overlap) }
+            overlapping.append((r, overlap, run.start))
         }
-        return best?.0
+        if clip.bib != nil { return overlapping.max { $0.overlap < $1.overlap }?.r }
+        if let rs = clip.runStart {
+            let near = overlapping.filter { abs($0.start.timeIntervalSince(rs)) <= startTolerance }
+            return near.count == 1 ? near[0].r : nil
+        }
+        return overlapping.count == 1 ? overlapping[0].r : nil
     }
 
     /// Момент старта для отсчёта времени на видео.
@@ -136,11 +149,14 @@ final class CourseClipStore: ObservableObject {
         save()
     }
 
-    /// Ролики этого результата (для значка у результата).
-    func clips(for r: RaceResult) -> [CourseClip] {
+    /// Ролики этого результата (для значка у результата) — те, для которых именно он и есть результат ролика
+    /// (`CourseClipMatch.result`), чтобы значок и время в кадре не расходились.
+    func clips(for r: RaceResult, in items: [RaceResult]) -> [CourseClip] {
         guard let run = CourseClipMatch.run(r) else { return [] }
         return clips.filter { c in
-            (c.bib == nil || c.bib == r.athlete) && c.end > run.start.addingTimeInterval(-5) && c.start < run.end.addingTimeInterval(5)
+            guard (c.bib == nil || c.bib == r.athlete) && c.end > run.start.addingTimeInterval(-5)
+                    && c.start < run.end.addingTimeInterval(5) else { return false }
+            return CourseClipMatch.result(for: c, in: items)?.id == r.id
         }
     }
 }

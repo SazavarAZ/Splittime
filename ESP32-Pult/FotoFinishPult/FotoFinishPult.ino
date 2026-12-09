@@ -43,8 +43,8 @@
 // ---------- Настройки ----------
 #define PULT_LR 1                         // 1 — радио в режиме Long Range (так же должен быть собран мост)
 static const char* PULT_ID = "FFPULT1";
-static const char* FW_VERSION = "2.2";          // версия прошивки пульта (экран, сервис, событие «V»)
-static const char* FW_DATE    = "08.12.2026";
+static const char* FW_VERSION = "2.3";          // версия прошивки пульта (экран, сервис, событие «V»)
+static const char* FW_DATE    = "09.12.2026";
 // 2.2 — 08.12.2026: после сброса (#c — «Сброс» на пульте или из приложения) датчик 2–3 с занят и отвергает команды
 // (проверено на датчике 25.11.2026). Раньше пульт тут же слал следующему в очереди номер и «старт готов» — датчик мог
 // их не принять, а спортсмен уходил без времени. Теперь 3 с после сброса отсчёт не начинается. Таймеры экрана,
@@ -87,6 +87,10 @@ struct Res   { uint16_t bib; char txt[14]; };
 static const int QMAX = 60, CMAX = 30, RMAX = 12, IMAX = 200;
 QItem queueArr[QMAX]; int qn = 0;
 Run course[CMAX];     int cn = 0;
+// Сошли с пульта не первыми (последовательный старт): у датчика они ещё в очереди, а «#u» снимает только первого.
+// «#u» за такого уходит, когда он станет первым у датчика — все, кто стартовал раньше, финишировали или сошли.
+// Раньше «#u» уходил сразу: датчик снимал того, кто реально едет, и следующий финиш доставался не тому (аудит 09.12.2026).
+Run ghost[CMAX];      int gn = 0;
 Res results[RMAX];    int rn = 0;           // [0] — самый свежий
 uint16_t ivBib[IMAX], ivSec[IMAX]; int ivn = 0;   // интервалы по номерам (из приложения)
 uint16_t defaultSec = DEFAULT_SEC;
@@ -229,31 +233,61 @@ void saveQueue() {
 // Время выключения пульта не считается — после связи приложение пришлёт точное «O».
 uint32_t courseSavedAt = 0;
 
-void saveCourse() {
+// Сохраняется в миллисекундах (2.3): порядок стартов сошедших не первыми и едущих должен пережить перезагрузку —
+// с точностью до секунды два старта за одну секунду менялись местами, и «#u» уходил не вовремя (стенд 09.12.2026).
+String runsToString(const Run* arr, int n, uint32_t now) {
   String s;
-  uint32_t now = millis();
-  for (int i = 0; i < cn; i++) s += String(course[i].bib) + ":" + String((now - course[i].t0) / 1000UL) + ";";
-  prefs.putString("course", s);
-  courseSavedAt = now;
+  for (int i = 0; i < n; i++) s += String(arr[i].bib) + ":" + String(now - arr[i].t0) + ";";
+  return s;
 }
 
-void loadCourse() {
-  String s = prefs.getString("course", "");
-  cn = 0;
-  uint32_t now = millis();
+// unit — во сколько миллисекунд единица сохранённого времени (1000 — старый формат «секунды»).
+void runsFromString(const String& s, Run* arr, int& n, uint32_t now, uint32_t unit = 1) {
+  n = 0;
   int start = 0;
-  while (start < (int)s.length() && cn < CMAX) {
+  while (start < (int)s.length() && n < CMAX) {
     int semi = s.indexOf(';', start);
     if (semi < 0) break;
     String item = s.substring(start, semi);
     int c = item.indexOf(':');
     uint16_t b = (c > 0 ? item.substring(0, c) : item).toInt();
-    uint32_t sec = c > 0 ? item.substring(c + 1).toInt() : 0;
+    uint32_t ago = c > 0 ? (uint32_t)strtoul(item.substring(c + 1).c_str(), nullptr, 10) : 0;
     bool dup = false;
-    for (int i = 0; i < cn && !dup; i++) dup = course[i].bib == b;
-    if (b > 0 && !dup) course[cn++] = {b, now - (sec < now / 1000UL ? sec : (uint32_t)(now / 1000UL)) * 1000UL};
+    for (int i = 0; i < n && !dup; i++) dup = arr[i].bib == b;
+    if (b > 0 && !dup) arr[n++] = {b, now - (ago < now / unit ? ago : now / unit) * unit};
     start = semi + 1;
   }
+}
+
+void saveCourse() {
+  uint32_t now = millis();
+  prefs.putString("course_ms", runsToString(course, cn, now));
+  prefs.putString("ghost_ms", runsToString(ghost, gn, now));
+  courseSavedAt = now;
+}
+
+void loadCourse() {
+  uint32_t now = millis();
+  if (prefs.isKey("course_ms")) runsFromString(prefs.getString("course_ms", ""), course, cn, now);
+  else runsFromString(prefs.getString("course", ""), course, cn, now, 1000);   // сохранено прошивкой 2.2
+  runsFromString(prefs.getString("ghost_ms", ""), ghost, gn, now);
+}
+
+// Сошедшие не первыми стали первыми у датчика (раньше них на трассе никого) — снять их и у датчика.
+void dropGhosts() {
+  bool changed = false;
+  while (gn > 0) {
+    int g = 0;
+    for (int i = 1; i < gn; i++) if ((int32_t)(ghost[i].t0 - ghost[g].t0) < 0) g = i;
+    bool earlier = false;
+    for (int i = 0; i < cn && !earlier; i++) earlier = (int32_t)(course[i].t0 - ghost[g].t0) < 0;
+    if (earlier) break;
+    sendSensor("#u");
+    for (int j = g; j < gn - 1; j++) ghost[j] = ghost[j + 1];
+    gn--;
+    changed = true;
+  }
+  if (changed) saveCourse();
 }
 
 // Пока кто-то на трассе — раз в 30 с обновить сохранённое время.
@@ -800,6 +834,7 @@ void onSensorFinish(const String& line) {
     for (int j = idx; j < cn - 1; j++) course[j] = course[j + 1];
     cn--;
     saveCourse();
+    dropGhosts();
   }
   addResult(bib, txt);
   if (cs < bestCs) { bestCs = cs; bestTxt = "" + String(bib) + " " + txt; }
@@ -822,12 +857,22 @@ void markDnf() {
     entryLen = 0; entry[0] = 0;
     return;
   }
-  bib = course[idx].bib;
+  Run gone = course[idx];
+  bib = gone.bib;
   for (int j = idx; j < cn - 1; j++) course[j] = course[j + 1];
   cn--;
-  saveCourse();
+  // Первым у датчика стоит тот, кто стартовал раньше всех среди едущих и сошедших не первыми.
+  bool first = true;
+  for (int i = 0; i < cn && first; i++) first = (int32_t)(course[i].t0 - gone.t0) >= 0;
+  if (first) {
+    sendSensor("#u");
+    saveCourse();
+    dropGhosts();
+  } else {
+    if (gn < CMAX) ghost[gn++] = gone;
+    saveCourse();
+  }
   addResult(bib, "DNF");
-  sendSensor("#u");
   sendEvent("N " + String(bib));
   flash("СОШЁЛ " + String(bib), 2000, true);
   entryLen = 0; entry[0] = 0;
@@ -837,6 +882,7 @@ void clearCourseState() {
   settleUntil = millis() + RESET_SETTLE_MS;   // приложение прислало «C» после своего #c — датчик занят
   if (!settleUntil) settleUntil = 1;
   cn = 0;
+  gn = 0;
   saveCourse();
   armed = false;
   armAt = 0;
@@ -850,6 +896,7 @@ void resetCourse() {
   if (!settleUntil) settleUntil = 1;
   sendEvent("C");             // приложение тоже очищает «На трассе»
   cn = 0;
+  gn = 0;
   saveCourse();
   armed = false;
   armAt = 0;

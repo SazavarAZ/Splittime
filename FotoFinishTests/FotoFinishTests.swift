@@ -1697,6 +1697,23 @@ final class CourseVideoTests: XCTestCase {
         XCTAssertNil(CourseClipMatch.result(for: other, in: [r1, r2]))
     }
 
+    /// Ролик без номера (аудит 09.12.2026): двое на трассе одновременно — ролик ничей, пока не назначат номер;
+    /// старт, известный при съёмке, выбирает свой заезд; значок у результата — по тому же правилу.
+    func testClipWithoutBibOnlyWhenUnambiguous() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = RaceResult(date: t0.addingTimeInterval(30), athlete: 7, mode: "m", text: "30.000")   // t0…t0+30
+        let b = RaceResult(date: t0.addingTimeInterval(41), athlete: 9, mode: "m", text: "31.000")   // t0+10…t0+41
+        let items = [a, b]
+        let both = CourseClip(file: "x.mov", start: t0.addingTimeInterval(12), duration: 15, bib: nil)
+        XCTAssertNil(CourseClipMatch.result(for: both, in: items))
+        var known = both; known.runStart = t0.addingTimeInterval(10.4)
+        XCTAssertEqual(CourseClipMatch.result(for: known, in: items)?.id, b.id)
+        var far = both; far.runStart = t0.addingTimeInterval(5)
+        XCTAssertNil(CourseClipMatch.result(for: far, in: items))
+        let alone = CourseClip(file: "y.mov", start: t0.addingTimeInterval(1), duration: 6, bib: nil)   // до старта второго (−5 с запаса)
+        XCTAssertEqual(CourseClipMatch.result(for: alone, in: [a, RaceResult(date: t0.addingTimeInterval(60), athlete: 9, mode: "m", text: "20.000")])?.id, a.id)
+    }
+
     func testOverlayClockSplitsAndFinish() {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         var r = RaceResult(date: t0.addingTimeInterval(30), athlete: 7, mode: "m", text: "30.000")

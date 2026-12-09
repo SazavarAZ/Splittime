@@ -70,7 +70,7 @@ static int readHook(int p) {
 static void boot(bool wipe = true) {
   if (wipe) { g_nvs.clear(); }
   // сбросить глобальные переменные прошивки к начальным
-  qn = cn = rn = ivn = 0; defaultSec = DEFAULT_SEC; armed = false; armAt = 0; armedFor = 0; cdState = CD_IDLE; cdEnd = gateSince = lastStartMs = lastEnqueueMs = 0;
+  qn = cn = gn = rn = ivn = 0; defaultSec = DEFAULT_SEC; armed = false; armAt = 0; armedFor = 0; cdState = CD_IDLE; cdEnd = gateSince = lastStartMs = lastEnqueueMs = 0;
   autoPaused = false; lastBeepSec = -1; lastSplit = ""; bestTxt = ""; bestCs = 0xFFFFFFFF; screen = SCR_START; menuMode = false; menuEdit = 0;
   clearConfirmUntil = settleUntil = 0; entryLen = 0; entry[0] = 0; flashText = ""; flashUntil = 0; buzzUntil = 0;
   haveBridge = false; bridgeOnline = false; lastPong = lastPing = lastHello = helloStart = 0; sensorConnected = phoneConnected = false;
