@@ -3003,9 +3003,11 @@ final class ScoreboardTests: XCTestCase {
         // Часы датчика сдвинулись на 6 с: первый такой старт ещё считается опоздавшим…
         let r3 = base.addingTimeInterval(40 - 13 + 0.3 + 6)
         XCTAssertNotEqual(clock.crossing(line: "Start 3: 26/11/26  10-00-40", receivedAt: r3), r3)
-        // …второй, пришедший отдельно и с тем же сдвигом, — новый сдвиг, а не опоздание.
+        // …второй, пришедший отдельно и с тем же сдвигом, без отметки моста — тоже ещё опоздание: две строки, по отдельности
+        // задержанные рывками Wi-Fi на похожее время, раньше принимались за сдвиг часов (стенд 08.12.2026, правило с 08.12 22:20)…
         let r4 = base.addingTimeInterval(60 - 13 + 0.5 + 6)
-        XCTAssertEqual(clock.crossing(line: "Start 4: 26/11/26  10-01-00", receivedAt: r4), r4)
+        XCTAssertNotEqual(clock.crossing(line: "Start 4: 26/11/26  10-01-00", receivedAt: r4), r4)
+        // …третий подряд — новый сдвиг, а не опоздание.
         let r5 = base.addingTimeInterval(80 - 13 + 0.4 + 6)
         XCTAssertEqual(clock.crossing(line: "Start 5: 26/11/26  10-01-20", receivedAt: r5), r5)
         // Пачка после обрыва (две строки одновременно) — по-прежнему опоздание.
@@ -3015,6 +3017,14 @@ final class ScoreboardTests: XCTestCase {
         // Часы датчика сброшены (батарея) — разница в часы: сразу новая оценка.
         let r8 = base.addingTimeInterval(150)
         XCTAssertEqual(clock.crossing(line: "Start 8: 26/11/26  00-00-05", receivedAt: r8), r8)
+        // Строки с отметкой моста («trusted»: опоздать по Wi-Fi не могли) — сдвиг признаётся со второй.
+        let t = SensorStartClock()
+        let q1 = base.addingTimeInterval(20 - 13 + 0.3)
+        XCTAssertEqual(t.crossing(line: "Start 2: 26/11/26  10-00-20", receivedAt: q1, trusted: true), q1)
+        let q2 = base.addingTimeInterval(40 - 13 + 0.3 + 6)
+        XCTAssertNotEqual(t.crossing(line: "Start 3: 26/11/26  10-00-40", receivedAt: q2, trusted: true), q2)
+        let q3 = base.addingTimeInterval(60 - 13 + 0.5 + 6)
+        XCTAssertEqual(t.crossing(line: "Start 4: 26/11/26  10-01-00", receivedAt: q3, trusted: true), q3)
     }
 
     // MARK: Аудит Cursor 08.12 (вечер, пункты 6–10)
