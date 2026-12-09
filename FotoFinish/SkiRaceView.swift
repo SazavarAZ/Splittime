@@ -47,9 +47,6 @@ struct SkiRaceView: View {
     @AppStorage(BackupReminder.savedKey) private var lastFullBackup = 0.0
     @AppStorage(BackupReminder.snoozeKey) private var backupSnooze = 0.0
     @State private var showBackup = false
-    /// До какого времени отложено предложение закончить тренировку без заездов («Ещё идёт»).
-    @AppStorage(IdleTraining.snoozeKey) private var idleSnooze = 0.0
-    @State private var confirmIdleEnd = false
     /// Когда в последний раз сработал «СТАРТ» — защита от двойного нажатия (в перчатках).
     @State private var lastStartTap = Date.distantPast
     /// До какого момента уходит пачка команд прошлого «СТАРТ» (режим, подрежим, номер, «старт готов»).
@@ -153,8 +150,6 @@ struct SkiRaceView: View {
                     // Связь пропала посреди работы — подсказка, что проверить, прямо на рабочем экране.
                     if sessionOpen, !ble.demoMode, !ble.canSendToSensor { StartVerdictCard { showWizard = true } }
                     if sessionOpen {
-                        // Тренировка идёт, а заездов больше 2 ч — предложить её закончить (только ведущему телефону).
-                        TimelineView(.periodic(from: .now, by: 60)) { tl in idleTrainingCard(now: tl.date) }
                         // Идёт тренировка или соревнование — рабочий экран: номеронабиратель, СТАРТ, табло.
                         // Рабочий экран вынесен в отдельное свойство: в одном body Xcode не успевал проверить типы (08.12.2026).
                         workScreen
@@ -162,6 +157,8 @@ struct SkiRaceView: View {
                         // При запуске — короткая плашка: настройка, «Начать», и только потом рабочий экран.
                         // Ответ на «можно ли стартовать?»: зелёная строка или что сделать, чтобы связь появилась.
                         StartVerdictCard { showWizard = true }
+                        // Тренировка закончилась сама: 2 часа без заездов (09.12.2026).
+                        if let auto = results.autoEndedAt, !results.isTrainingActive { autoEndedCard(auto) }
                         if ble.demoMode { DemoBanner() }
                         startBanner
                         homeHint
@@ -677,7 +674,8 @@ struct SkiRaceView: View {
         // Наблюдатель на мосту заканчивает свою тренировку на своём телефоне (на датчик ничего не уходит):
         // «Закончить» на ведущем её не завершает, а без кнопки утро и вечер у него сливались (проверка 09.12.2026).
         guard role != .watch else { return }
-        let done = makeSummary()          // до окончания: считаем по идущей тренировке
+        var done = makeSummary()          // до окончания: считаем по идущей тренировке
+        done?.autoPublish = !ble.isBridgeObserver
         results.endTraining()
         summary = done
         let hadRiders: Bool = !session.onCourse.isEmpty
@@ -1145,39 +1143,22 @@ struct SkiRaceView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.worst.opacity(0.7), lineWidth: 1))
     }
 
-    /// Тренировку забыли закончить: заездов больше 2 ч. Предлагает только ведущий телефон — не «Я смотрю»,
-    /// не наблюдатель на мосту и не во время соревнования (его заканчивают в его карточке) (09.12.2026).
-    @ViewBuilder private func idleTrainingCard(now: Date) -> some View {
-        let last = IdleTraining.lastActivity(trainingStart: results.trainingStart,
-                                             results: results.currentItems.map(\.date),
-                                             starts: session.onCourse.map(\.startedAt))
-        let leading = role != .watch && !ble.isBridgeObserver && competitions.active == nil
-        if IdleTraining.shouldOffer(active: results.isTrainingActive, leading: leading, lastActivity: last,
-                                    snooze: idleSnooze, now: now) {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Заездов нет уже " + IdleTraining.idleText(since: last, now: now), systemImage: "moon.zzz")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-                Text("Тренировка ещё идёт. Если она закончилась — закончите её: итог сохранится, а новые заезды не попадут в эту тренировку.")
-                    .font(.footnote).foregroundStyle(Theme.secondary)
-                HStack(spacing: 10) {
-                    Button("Закончить") { confirmIdleEnd = true }.buttonStyle(.borderedProminent)
-                    Button("Ещё идёт") { idleSnooze = now.timeIntervalSince1970 + IdleTraining.limit }
-                        .buttonStyle(.bordered)
-                }
-                .font(.subheadline.weight(.semibold))
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Theme.card))
-            // Своё подтверждение: диалог полосы «Закончить» в режиме «В перчатках» может быть не на экране.
-            .confirmationDialog("Закончить тренировку?", isPresented: $confirmIdleEnd, titleVisibility: .visible) {
-                Button("Закончить тренировку", role: .destructive) { endTraining() }
-            } message: {
-                Text(endTrainingNote)
-            }
-            // Пришёл финиш, пока открыто подтверждение, — карточка исчезла; через 2 ч оно не должно открыться само.
-            .onDisappear { confirmIdleEnd = false }
+    /// Тренировка закончилась сама: 2 часа без стартов и финишей. Итог — по кнопке (лист итога сам не открывается:
+    /// телефон могли не держать в руках).
+    private func autoEndedCard(_ at: Date) -> some View {
+        let f = DateFormatter(); f.locale = Locale(identifier: "ru_RU"); f.dateFormat = "H:mm"
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Тренировка закончена автоматически в \(f.string(from: at))", systemImage: "moon.zzz")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+            Text("2 часа не было ни стартов, ни финишей. Конец тренировки — время последнего заезда; новые заезды в неё не попадут.")
+                .font(.footnote).foregroundStyle(Theme.secondary)
+            Button("Итог тренировки") { summary = makeSummary() }
+                .buttonStyle(.bordered).font(.subheadline.weight(.semibold))
+                .disabled(results.boardItems.isEmpty)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.card))
     }
 
     /// Раз в неделю: полная копия (результаты и списки одним файлом) давно не сохранялась.
@@ -1611,6 +1592,8 @@ struct TrainingSummary: Identifiable {
     /// Результаты тренировки — для PDF и CSV.
     let items: [RaceResult]
     let conditions: String
+    /// Публиковать ли страницу результатов в облако. Наблюдатель на мосту — нет: выкладывает ведущий телефон.
+    var autoPublish = true
     /// Имя страницы в хранилище: дата и случайный хвост, чтобы ссылку нельзя было подобрать.
     let slug: String = {
         let f = DateFormatter()
@@ -1771,7 +1754,7 @@ struct TrainingSummaryView: View {
     }
 
     private func publish(_ chosen: ProtocolGrouping? = nil) async {
-        guard cloud.canPublishArchive, !publishing else { return }
+        guard s.autoPublish, cloud.canPublishArchive, !publishing else { return }
         publishing = true
         linkError = nil
         let r = await cloud.publishArchive(slug: s.slug, html: s.html(), pdf: pdf(chosen ?? grouping))
@@ -1831,7 +1814,7 @@ struct TrainingSummaryView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Готово") { onClose() } }
             }
             .sheet(item: $share) { ShareSheet(items: $0.items) }
-            .task { await publish() }
+            .task { if s.autoPublish { await publish() } }
         }
     }
 
@@ -1839,7 +1822,10 @@ struct TrainingSummaryView: View {
     private var linkCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("ССЫЛКА НА РЕЗУЛЬТАТЫ").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
-            if !cloud.canPublishArchive {
+            if !s.autoPublish {
+                Text("Этот телефон — наблюдатель на мосту: страницу результатов для родителей выкладывает ведущий телефон.")
+                    .font(.footnote).foregroundStyle(Theme.secondary)
+            } else if !cloud.canPublishArchive {
                 Text("Страница результатов в интернете — её откроет любой, у кого есть ссылка, без приложения. Нужно один раз подключить Яндекс Облако.")
                     .font(.footnote).foregroundStyle(Theme.secondary)
                 Button("Настроить публикацию") { onClose(); hub.openAfterDismiss(.live) }.buttonStyle(.bordered)
@@ -2073,23 +2059,12 @@ struct ParentsQRView: View {
 /// Номер для окна «Цель на заезд».
 struct GoalTarget: Identifiable { let bib: Int; var id: Int { bib } }
 
-/// Тренировка идёт, а заездов нет больше 2 ч — ведущему телефону предлагается её закончить (09.12.2026).
+/// Тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026, предложение Алексея).
 enum IdleTraining {
-    static let limit: TimeInterval = 2 * 3600
-    static let snoozeKey = "training.idleSnoozeUntil"
+    static let limit: TimeInterval = ResultsStore.idleLimit
 
     /// Последняя активность: начало тренировки, последний результат в ней, последний старт на трассе.
     static func lastActivity(trainingStart: Date, results: [Date], starts: [Date]) -> Date {
         ([trainingStart] + results + starts).max() ?? trainingStart
-    }
-
-    static func shouldOffer(active: Bool, leading: Bool, lastActivity: Date, snooze: Double, now: Date = Date()) -> Bool {
-        active && leading && now.timeIntervalSince(lastActivity) > limit && now.timeIntervalSince1970 > snooze
-    }
-
-    /// «2 ч 15 мин».
-    static func idleText(since: Date, now: Date = Date()) -> String {
-        let m = max(0, Int(now.timeIntervalSince(since) / 60))
-        return m % 60 == 0 ? "\(m / 60) ч" : "\(m / 60) ч \(m % 60) мин"
     }
 }

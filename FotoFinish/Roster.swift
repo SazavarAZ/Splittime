@@ -39,7 +39,11 @@ struct Athlete: Codable, Identifiable, Equatable {
             && Athlete.validYears.contains(birthYear)
     }
 
-    static var validYears: ClosedRange<Int> { 1930...Calendar.current.component(.year, from: Date()) }
+    /// Год — по григорианскому календарю: с японским календарём на iPhone «текущий год» = 8, и диапазон
+    /// 1930...8 ронял приложение при проверке и импорте списка (проверка 09.12.2026).
+    static var validYears: ClosedRange<Int> {
+        1930...max(1930, Calendar(identifier: .gregorian).component(.year, from: Date()))
+    }
 
     /// «М · 2014 · КМС · СШОР» — подробности для списков.
     var details: String {

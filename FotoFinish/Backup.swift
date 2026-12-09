@@ -129,8 +129,9 @@ struct BackupView: View {
     private func apply(withRosters: Bool) {
         guard let p = pending else { return }
         let added = results.importShared(p.results)
-        if let c = p.conditions { results.mergeConditions(c) }
+        // Сначала границы тренировок, потом условия: условия сопоставляются со своими тренировками.
         if let t = p.trainings { results.mergeTrainings(t) }
+        if let c = p.conditions { results.mergeConditions(c) }
         var text = "Добавлено результатов: \(added)."
         if withRosters, let d = p.rosters {
             text += roster.restore(from: d) ? " Списки спортсменов заменены." : " Списки спортсменов в файле не читаются — оставлены прежние."

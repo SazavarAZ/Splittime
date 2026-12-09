@@ -313,18 +313,29 @@ final class ResultsStore: ObservableObject {
     }
 
     /// Условия — на тренировку, а не на день (09.12.2026): утром склон A, вечером склон B, и вечерняя запись не
-    /// затирает утреннюю. Ключ «ГГГГ-ММ-ДД|начало тренировки»; вне тренировок — день, как раньше.
+    /// затирает утреннюю. Ключи: тренировка — «ГГГГ-ММ-ДД|начало» (день — день её части: забытую тренировку
+    /// условия тоже делят по дням); вне тренировок после тренировки — «ГГГГ-ММ-ДД|после|конец»; до первой
+    /// тренировки дня — «ГГГГ-ММ-ДД».
     func conditionsKey(for date: Date) -> String {
-        // День — день части тренировки, а не её начала: тренировку, которую забыли закончить, условия тоже
-        // делят по дням (другой день — другая трасса, проверка 09.12.2026).
-        let k = bounds.key(date)
-        if let s = k.trainingStart { return Self.dayKey(k.day) + "|" + String(Int(s.timeIntervalSince1970)) }
-        return Self.dayKey(date)
+        switch bounds.key(date) {
+        case .training(let s, let day): return Self.dayKey(day) + "|" + String(Int(s.timeIntervalSince1970))
+        case .outside(let day, let after?): return Self.dayKey(day) + "|после|" + String(Int(after.timeIntervalSince1970))
+        case .outside(let day, nil): return Self.dayKey(day)
+        }
     }
 
-    /// Записи до 09.12.2026 — на день: для тренировки того дня без своей записи берётся она.
+    /// Дни, у которых условия записаны «на день» прежними версиями (до 09.12.2026): только для них запись дня —
+    /// запасная для тренировок того дня. Новые записи «на день» к тренировкам не подставляются.
+    private(set) var legacyConditionDays: Set<String> = []
+    static let legacyConditionDaysKey = "training.conditions.legacyDays"
+
     func conditions(for date: Date) -> TrainingConditions {
-        conditionsByDay[conditionsKey(for: date)] ?? conditionsByDay[Self.dayKey(date)] ?? TrainingConditions()
+        if let c = conditionsByDay[conditionsKey(for: date)] { return c }
+        let k = bounds.key(date)
+        if k.trainingStart != nil, legacyConditionDays.contains(Self.dayKey(k.day)), let c = conditionsByDay[Self.dayKey(k.day)] {
+            return c
+        }
+        return TrainingConditions()
     }
 
     func setConditions(_ c: TrainingConditions, for date: Date) {
@@ -397,30 +408,37 @@ final class ResultsStore: ObservableObject {
         return list.filter { !have.contains($0.id) }.count
     }
 
-    /// Условия тренировок из копии — только для дней, где своих записей нет.
+    /// Условия тренировок из копии — только для ключей, где своих записей нет; свои не перезаписываются.
     func mergeConditions(_ other: [String: TrainingConditions]) {
         var changed = false
-        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd"
-        for (key, c) in other where !c.isEmpty {
+        // Своя тренировка, начатая в пределах 15 минут от тренировки другого телефона, — та же тренировка:
+        // условия кладутся и в неё (у двух телефонов «Новая тренировка» нажата не в одну секунду). Никогда — «на
+        // день»: запись дня к тренировкам не подставляется. Сначала точные ключи, потом сопоставленные.
+        let own = pastTrainings.map(\.start) + (trainingStart == .distantPast ? [] : [trainingStart])
+        var mapped: [(key: String, c: TrainingConditions)] = []
+        for (key, c) in other.sorted(by: { $0.key < $1.key }) where !c.isEmpty {
             if conditionsByDay[key] == nil { conditionsByDay[key] = c; changed = true }
-            // Тренировка другого телефона началась на секунды раньше или позже своей — условия кладутся и в свою
-            // тренировку того же времени (иначе их не было бы видно, проверка 09.12.2026).
-            let parts = key.split(separator: "|")
+            let parts = key.split(separator: "|", omittingEmptySubsequences: false)
             guard parts.count == 2, let epoch = Double(parts[1]) else { continue }
             let start = Date(timeIntervalSince1970: epoch)
-            let at = Self.dayKey(start) == parts[0] ? start
-                : (df.date(from: String(parts[0]))?.addingTimeInterval(12 * 3600) ?? start)
-            let local = conditionsKey(for: at)
-            if local != key, conditionsByDay[local] == nil { conditionsByDay[local] = c; changed = true }
+            let near = own.filter { abs($0.timeIntervalSince(start)) <= 15 * 60 }
+            guard let mine = near.min(by: { abs($0.timeIntervalSince(start)) < abs($1.timeIntervalSince(start)) }) else { continue }
+            let local = String(parts[0]) + "|" + String(Int(mine.timeIntervalSince1970))
+            if local != key { mapped.append((local, c)) }
         }
+        for m in mapped where conditionsByDay[m.key] == nil { conditionsByDay[m.key] = m.c; changed = true }
         if changed { defaults.set(try? JSONEncoder().encode(conditionsByDay), forKey: Self.conditionsKey) }
     }
 
-    /// День текущей тренировки (если тренировка не начата — сегодня).
-    /// К чему относятся условия «сейчас»: идущая тренировка (её сегодняшняя часть), а если тренировка не идёт —
-    /// сегодняшний день; при «Новая тренировка» условия дня переходят в неё. Раньше это было начало последней
-    /// тренировки — условия, вписанные между тренировками, затирали утренние (проверка 09.12.2026).
-    var currentDay: Date { Date() }
+    /// К чему относятся условия «сейчас»: идущая тренировка (её сегодняшняя часть); тренировка закончена сегодня —
+    /// она; иначе — сегодняшний день. Условия дня в следующую тренировку не переходят.
+    var currentDay: Date {
+        // Тренировка идёт — её сегодняшняя часть; закончена сегодня — она (решение Алексея 09.12.2026, вариант «а»:
+        // условия на вечер вписываются после «Новая тренировка»); иначе — сегодняшний день.
+        if isTrainingActive { return Date() }
+        if trainingStart != .distantPast, let end = trainingEnd, Calendar.current.isDateInToday(end) { return end }
+        return Date()
+    }
 
     /// Началась новая тренировка (задаётся при запуске приложения): цели дня переходят в неё.
     var onTrainingStart: ((Date) -> Void)?
@@ -467,6 +485,14 @@ final class ResultsStore: ObservableObject {
         if let data = defaults.data(forKey: Self.conditionsKey),
            let c = try? JSONDecoder().decode([String: TrainingConditions].self, from: data) {
             conditionsByDay = c
+        }
+        autoEndedAt = defaults.object(forKey: Self.autoEndedKey) as? Date
+        // Один раз запомнить дни с записями «на день» прежних версий (запасные для тренировок того дня).
+        if let saved = defaults.stringArray(forKey: Self.legacyConditionDaysKey) {
+            legacyConditionDays = Set(saved)
+        } else {
+            legacyConditionDays = Set(conditionsByDay.keys.filter { !$0.contains("|") })
+            defaults.set(Array(legacyConditionDays), forKey: Self.legacyConditionDaysKey)
         }
         load()
         loadDeleted()
@@ -555,7 +581,10 @@ final class ResultsStore: ObservableObject {
     /// (проверяющий 09.12.2026).
     func protocolDeletion(current: Bool, shown: [RaceResult], mode: String?) -> [RaceResult] {
         guard current, trainingStart != .distantPast else { return shown }
-        return items.filter { inCurrentTraining($0.date) && (mode == nil || $0.mode == mode) }
+        // Скрытые демо (или настоящие) при показанных других не удаляются — только тот вид, что на экране.
+        let kinds = Set(shown.map(\.isDemo))
+        return items.filter { inCurrentTraining($0.date) && (mode == nil || $0.mode == mode)
+            && (kinds.isEmpty || kinds.contains($0.isDemo)) }
     }
 
     /// Пояснение в окне удаления, если удалится больше, чем видно: с какого дня тренировка и за сколько дней.
@@ -593,31 +622,47 @@ final class ResultsStore: ObservableObject {
         defaults.set(now, forKey: Self.trainingKey)
         trainingEnd = nil
         defaults.removeObject(forKey: Self.trainingEndKey)
-        adoptDayConditions(now)
+        autoEndedAt = nil
+        defaults.removeObject(forKey: Self.autoEndedKey)
     }
 
     /// Закончить текущую тренировку. Её результаты остаются «последней тренировкой».
-    func endTraining(now: Date = Date()) {
+    /// `auto` — закончена сама: 2 часа без стартов и финишей (предложение Алексея 09.12.2026); конец — последний заезд.
+    func endTraining(now: Date = Date(), auto: Bool = false) {
         guard isTrainingActive else { return }
         // Часы телефона ушли назад раньше начала — конец не раньше начала, иначе тренировка не запишется.
         let end = Swift.max(now, trainingStart)
         trainingEnd = end
         defaults.set(end, forKey: Self.trainingEndKey)
         rememberTraining(TrainingSpan(start: trainingStart, end: end))
+        autoEndedAt = auto ? end : nil
+        if auto { defaults.set(end, forKey: Self.autoEndedKey) } else { defaults.removeObject(forKey: Self.autoEndedKey) }
+    }
+
+    /// Тренировка закончилась сама (без заездов 2 часа) — когда; nil — закончили кнопкой или она идёт.
+    @Published private(set) var autoEndedAt: Date?
+    static let autoEndedKey = "training.autoEnded"
+    /// Сколько без стартов и финишей тренировка идёт, прежде чем закончиться сама.
+    static let idleLimit: TimeInterval = 2 * 3600
+
+    /// Закончить тренировку самой, если 2 часа не было ни стартов, ни финишей. Конец — время последнего заезда:
+    /// поздние записи после него в тренировку не входят. true — закончена.
+    @discardableResult
+    func endIfIdle(lastActivity: Date, allowed: Bool, now: Date = Date()) -> Bool {
+        guard allowed, isTrainingActive, now.timeIntervalSince(lastActivity) > Self.idleLimit else { return false }
+        endTraining(now: lastActivity, auto: true)
+        return true
     }
 
     /// Границы тренировок для сравнения «та же тренировка» (см. `TrainingBounds`).
     var bounds: TrainingBounds { TrainingBounds(past: pastTrainings, currentStart: trainingStart, currentEnd: trainingEnd) }
 
-    /// Новая тренировка: условия, вписанные сегодня до неё (на день), переходят в неё — тренер готовит вечер
-    /// заранее. Прошлым тренировкам дня они не достаются: их вписывали уже после них.
-    private func adoptDayConditions(_ start: Date) {
-        let dk = Self.dayKey(start)
-        guard let c = conditionsByDay[dk] else { return }
-        let mine = dk + "|" + String(Int(start.timeIntervalSince1970))
-        if conditionsByDay[mine] == nil { conditionsByDay[mine] = c }
-        conditionsByDay[dk] = nil
-        defaults.set(try? JSONEncoder().encode(conditionsByDay), forKey: Self.conditionsKey)
+    /// Своя тренировка (идущая или прошлая), в которую попадут чужие результаты при «Сохранить к себе»: их время —
+    /// внутри неё (09.12.2026). nil — чужие результаты своих тренировок не задевают.
+    func ownTraining(containing dates: [Date], now: Date = Date()) -> TrainingSpan? {
+        var own = pastTrainings
+        if trainingStart != .distantPast { own.append(TrainingSpan(start: trainingStart, end: trainingEnd ?? now)) }
+        return own.sorted { $0.start > $1.start }.first { t in dates.contains { $0 >= t.start && $0 <= t.end } }
     }
 
     /// Для полной копии: прошлые тренировки и текущая (идущая — до момента копии).
@@ -658,7 +703,11 @@ final class ResultsStore: ObservableObject {
     }
 
     /// Сохранить прошлые тренировки: по началу, не больше 1000 (выбрасываются самые старые).
+    /// Растёт при каждом изменении границ тренировок (и когда их число не меняется — продление из копии).
+    private(set) var spansRevision = 0
+
     private func storeTrainings(_ list: [TrainingSpan]) {
+        spansRevision &+= 1
         var sorted = list.sorted { $0.start < $1.start }
         if sorted.count > 1000 { sorted.removeFirst(sorted.count - 1000) }
         pastTrainings = sorted
@@ -875,14 +924,18 @@ final class ResultsStore: ObservableObject {
     /// Табло, страница для родителей и места — та же тренировка, что в списке и итоге: после «Закончить» поздние
     /// финиши (датчик или пульт ещё работали) туда не попадают. Раньше табло брало всё с начала тренировки, и время
     /// без номера, пришедшее после «Закончить», висело на табло и у родителей, хотя в итоге его нет (аудит 08.12.2026).
-    /// Табло: текущая тренировка — за её последний день (09.12.2026). Тренировку забыли закончить вечером —
-    /// назавтра табло, место, голос, итог и родители не сравнивают вчерашний склон с сегодняшним; тренировку не
-    /// начинали — только сегодняшние. Так же «Протокол» показывает «Текущую тренировку».
+    /// Табло: текущая тренировка — за день её последнего результата (09.12.2026). Тренировку забыли закончить
+    /// вечером — назавтра с первым финишем табло, место, голос, итог и родители не сравнивают вчерашний склон с
+    /// сегодняшним. Так же «Протокол» показывает «Текущую тренировку».
     var boardItems: [RaceResult] { boardItems() }
 
     func boardItems(now: Date = Date(), calendar: Calendar = .current) -> [RaceResult] {
-        let day = trainingEnd ?? now
-        return items.filter { inCurrentTraining($0.date) && calendar.isDate($0.date, inSameDayAs: day) }
+        // Последний день — день последнего результата тренировки (а не «сейчас»): забытую тренировку закончили
+        // наутро — табло и итог показывают её последний день, а не пусто (проверка 09.12.2026).
+        let mine = items.filter { inCurrentTraining($0.date) }
+        // Тренировку на этом телефоне не начинали — только сегодняшние, а не вся история.
+        let day = trainingStart == .distantPast ? now : (mine.map(\.date).max() ?? trainingEnd ?? now)
+        return mine.filter { calendar.isDate($0.date, inSameDayAs: day) }
     }
 
     /// Что видят другие (родители, тренеры в сессии): табло тренировки, а если тренировку на этом телефоне ни разу
@@ -896,11 +949,9 @@ final class ResultsStore: ObservableObject {
     /// после «Закончить», которых в числе не было; а если тренировку ни разу не начинали — вся история вида
     /// (проверяющий 09.12.2026). Без начатой тренировки — только сегодняшние.
     func boardDeletion(mode: String? = nil, now: Date = Date(), calendar: Calendar = .current) -> [RaceResult] {
-        if trainingStart == .distantPast {
-            let today = calendar.startOfDay(for: now)
-            return items.filter { $0.date >= today && (mode == nil || $0.mode == mode) }
-        }
-        return boardItems(for: mode)
+        // Ровно то, что на табло: скрытые демо (или настоящие) табло не показывает — их корзина не трогает
+        // (проверка 09.12.2026: 5 настоящих удалялись вместе с одним видимым демо).
+        return items(for: mode)
     }
 
     /// Удалить результаты с табло насовсем (без сохранения в истории) — см. `boardDeletion`.
@@ -1041,6 +1092,10 @@ final class ResultsStore: ObservableObject {
     /// Режим копий: финиши, которые этот телефон записал, пока тренировкой управлял другой (протокол — на старте).
     /// Отдельный вид гонки — в «Статистике» они не смешиваются со своими тренировками.
     static let observerCopyMode = "Копия · протокол на старте"
+    /// Записи журнала моста без даты и вида (догруженные старые) — служебный вид, не вид гонки.
+    static let journalMode = "Журнал моста"
+    /// Служебные «виды»: в выборе вида гонки и местах их не предлагаем.
+    static let serviceModes: Set<String> = [observerCopyMode, journalMode]
 
     /// Сменить номер результата (на старте или с финиша) с учётом соревнования.
     private func applyBib(_ bib: Int?, at i: Int) {

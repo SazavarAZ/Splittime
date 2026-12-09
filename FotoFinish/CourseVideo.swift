@@ -934,7 +934,9 @@ struct CourseVideosView: View {
         for (bib, all) in byBib {
             // Только ролики одной тренировки (09.12.2026): вчерашний склон и сегодняшний не сравниваются.
             // Берётся последняя тренировка спортсмена, где роликов хотя бы два.
-            let groups = Dictionary(grouping: all) { bounds.key($0.start) }.values
+            // И один вид гонки: лучшая лыжная попытка не встаёт рядом с челноком.
+            struct G: Hashable { let k: TrainingBounds.Key; let mode: String }
+            let groups = Dictionary(grouping: all) { G(k: bounds.key($0.start), mode: CourseClipMatch.result(for: $0, in: results.items)?.mode ?? "") }.values
                 .filter { $0.count >= 2 }
                 .sorted { ($0.map(\.start).max() ?? .distantPast) < ($1.map(\.start).max() ?? .distantPast) }
             guard let clips = groups.last else { continue }

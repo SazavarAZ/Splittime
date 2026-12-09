@@ -82,8 +82,10 @@ struct ExternalBoardView: View {
     var body: some View {
         let c = competitions.active
         // Тренировка — табло своего вида гонки (как в заголовке): места разных видов не смешиваются (09.12.2026).
-        let items = LiveActivityController.pool(items: results.items, boardItems: results.boardItems, competition: c)
-            .filter { c != nil || $0.mode == session.variant.title }
+        // Сначала вид гонки экрана, потом «демо или настоящие» — как табло телефона (иначе демо другого вида
+        // опустошало табло настоящих).
+        let items = c != nil ? LiveActivityController.pool(items: results.items, boardItems: results.boardItems, competition: c)
+            : RaceResult.sameKindAsLatest(results.boardItems.filter { $0.mode == session.variant.title })
         let ranking = Self.ranking(items)
         let best = ranking.first?.seconds
         let last = items.max { $0.date < $1.date }

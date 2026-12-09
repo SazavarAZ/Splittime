@@ -254,8 +254,9 @@ struct LiveAthlete: Codable, Equatable {
             let refText: String? = ref.map { String(format: "%03d", $0) }
             out.append(LiveAthlete(bib: String(format: "%03d", b), name: displayName, best: best,
                                    last: lastText, lastAt: lastAt,
-                                   // Попытки — в том же виде, что лучшее и место (09.12.2026).
-                                   place: places[b], attempts: shownCount, finishes: shownCount,
+                                   // Попытки — в том же виде, что лучшее и место (09.12.2026); финиши — все: по их
+                                   // росту страница даёт сигнал «Финиш!», и при смене вида он не должен пропадать.
+                                   place: places[b], attempts: shownCount, finishes: mine.count,
                                    onCourse: running,
                                    year: years[b], dayKeys: keys, dayTimes: dayTimes,
                                    ref: refText, season: season, seasonDays: seasonDays))

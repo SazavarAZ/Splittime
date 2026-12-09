@@ -41,7 +41,10 @@ struct FotoFinishApp: App {
                     UIApplication.shared.isIdleTimerDisabled = true
                     results.backupIfNeeded()
                     roster.backupIfNeeded()
+                    endIdleTraining()
                 }
+                // Раз в минуту: тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026).
+                .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in endIdleTraining() }
                 // QR общей сессии, отсканированный камерой iPhone: fotofinish://coach?…
                 .onOpenURL { CoachSessionLink.shared.handle($0) }
                 .sheet(item: $coachLink.pending) { p in
@@ -49,6 +52,19 @@ struct FotoFinishApp: App {
                         .environmentObject(results)
                 }
         }
+    }
+
+    /// Тренировка закончится сама, если 2 часа не было ни стартов, ни финишей (предложение Алексея 09.12.2026).
+    /// Не в роли «Я смотрю» и не во время соревнования (его заканчивают в его карточке). Конец — последний заезд.
+    private func endIdleTraining(now: Date = Date()) {
+        let last = IdleTraining.lastActivity(trainingStart: results.trainingStart,
+                                             results: results.currentItems.map(\.date),
+                                             starts: session.onCourse.map(\.startedAt))
+        let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil
+        let hadRiders = !session.onCourse.isEmpty
+        guard results.endIfIdle(lastActivity: last, allowed: allowed, now: now) else { return }
+        session.clearCourse()
+        ble.resetAfterClearingCourse(hadRiders: hadRiders, watching: false)
     }
 
     /// Ответы датчика, похожие на время, записываются в протокол открытой гонки.
@@ -80,7 +96,8 @@ struct FotoFinishApp: App {
             let f = DateFormatter()
             f.locale = Locale(identifier: "ru_RU")
             f.dateFormat = "d MMMM"
-            let day = store?.currentDay ?? Date()
+            // Дата и условия — той тренировки, чьи результаты отдаются (закончена вчера — вчерашние).
+            let day = store?.sharedItems().map(\.date).max() ?? store?.currentDay ?? Date()
             let comp = CompetitionStore.shared.active
             // Копии наблюдателя (без номеров) другим тренерам не отдаём — как и родителям (аудит 08.12.2026).
             let copy = ResultsStore.observerCopyMode
@@ -90,7 +107,9 @@ struct FotoFinishApp: App {
             // (финиш по сети видит их и может поставить DNF).
             var course = race?.onCourse ?? []
             if race?.variant == .parallel, course.isEmpty, let lanes {
-                let started = race?.lastStartAt ?? Date()
+                // Время старта заезда, а не «сейчас»: иначе содержимое сессии менялось каждые 3 с (выгрузка в
+                // облако без изменений), а «в пути» у второго тренера было всегда ≈0 (проверка 09.12.2026).
+                let started = race?.lastStartAt ?? lanes.heatStartedAt ?? store?.trainingStart ?? Date()
                 course = lanes.lanes.filter { $0.resultID == nil && $0.bib > 0 }.map { Starter(bib: $0.bib, startedAt: started) }
             }
             return CoachSessionPayload(title: "Тренировка \(f.string(from: day))",
@@ -220,7 +239,7 @@ struct FotoFinishApp: App {
             let laneBib: Int? = journalLane.flatMap { lanes?.bib(lane: $0) }
             let athlete = laneBib ?? fromQueue ?? (fresh ? nil : rec.athlete) ?? (usesCurrent ? current : nil)
             let saved = results.consider(rec.text, athlete: athlete,
-                                         mode: rec.isNew && rec.date != nil ? session.variant.title : "Журнал моста",
+                                         mode: rec.isNew && rec.date != nil ? session.variant.title : ResultsStore.journalMode,
                                          lastCommand: nil, now: when,
                                          bridgeSeq: rec.seq, fromBridgeLog: true)
             if let saved, fromQueue == nil, usesCurrent, saved.athlete == current {

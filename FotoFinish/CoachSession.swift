@@ -475,6 +475,14 @@ struct CoachSessionWatchView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var imported: Int?
     @State private var confirmSave = false
+    /// Своя тренировка, в которую попадут сохраняемые результаты (их время внутри неё).
+    @State private var clash: ResultsStore.TrainingSpan?
+
+    private var clashText: String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "ru_RU"); f.dateFormat = "H:mm"
+        let which = clash.map { "вашей тренировки \(f.string(from: $0.start))–\(f.string(from: $0.end))" } ?? "вашей идущей тренировки"
+        return "Результаты, пришедшие за время \(which), войдут в неё: в протокол, итог, места и на страницу родителей — вместе с вашими. Если это другой склон, лучше не сохранять: время разных склонов сравнивать нельзя."
+    }
     /// Телефон на финише: видео финиша, «Номер верный / Другой номер», DNF тем, кто на трассе.
     let finish: Bool
     @State private var showBoard = false
@@ -762,15 +770,18 @@ struct CoachSessionWatchView: View {
                         Button {
                             // Своя тренировка идёт — по времени не отличить «та же тренировка с соседнего телефона»
                             // от «другой склон в то же время»: спросить (решение Алексея 09.12.2026, вариант «б»).
-                            if results.isTrainingActive { confirmSave = true } else { saveToMe() }
+                            // И закончена своя тренировка того же времени — тоже спросить: чужие результаты войдут в неё.
+                            clash = results.ownTraining(containing: viewer.payload?.results.map(\.date) ?? [])
+                            if results.isTrainingActive || clash != nil { confirmSave = true } else { saveToMe() }
                         } label: {
                             Label("Сохранить эти результаты к себе", systemImage: "square.and.arrow.down")
                         }
-                        .confirmationDialog("У вас идёт своя тренировка", isPresented: $confirmSave, titleVisibility: .visible) {
+                        .confirmationDialog(clash == nil ? "У вас идёт своя тренировка" : "Время совпадает с вашей тренировкой",
+                                            isPresented: $confirmSave, titleVisibility: .visible) {
                             Button("Сохранить к себе") { saveToMe() }
                             Button("Отмена", role: .cancel) {}
                         } message: {
-                            Text("Результаты, пришедшие за время вашей тренировки, войдут в неё: на табло, в итог и в места — вместе с вашими. Если это другой склон, сначала нажмите «Закончить» и сохраните потом.")
+                            Text(clashText)
                         }
                         if let n = imported {
                             Text(n == 0 ? "Новых результатов нет — всё уже сохранено." : "Добавлено в вашу статистику: \(n)")

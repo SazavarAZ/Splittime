@@ -68,11 +68,13 @@ struct StatsView: View {
         var filtered: [RaceResult] = []
         var partsKey: [AnyHashable] = []
         var parts: [TrainingBounds.Key] = []
+        var modesKey: [AnyHashable] = []
+        var modes: [String] = []
     }
     @State private var memo = Memo()
 
     private var memoBase: [AnyHashable] {
-        [results.revision, results.pastTrainings.count, results.trainingStart, results.trainingEnd ?? Date.distantPast,
+        [results.revision, results.spansRevision, results.trainingStart, results.trainingEnd ?? Date.distantPast,
          mode ?? "", day ?? Date.distantPast, current, Calendar.current.startOfDay(for: Date())]
     }
 
@@ -89,22 +91,34 @@ struct StatsView: View {
     }
 
     /// Виды гонки показанного периода (без учёта выбранного вида), последний по времени — первым.
+    /// Без демо при настоящих и без служебных «видов» (журнал моста, копия наблюдателя) — они не выбираются сами.
     private var periodModes: [String] {
+        let key = memoBase + [part.map { AnyHashable($0) } ?? AnyHashable(0), "modes"]
+        if remote == nil, key == memo.modesKey { return memo.modes }
         var out: [String] = []
-        for r in computeFiltered(mode: nil).sorted(by: { $0.date > $1.date }) where !out.contains(r.mode) { out.append(r.mode) }
+        let pool = RaceResult.withoutDemoIfReal(computeFiltered(mode: nil)).filter { !ResultsStore.serviceModes.contains($0.mode) }
+        for r in pool.sorted(by: { $0.date > $1.date }) where !out.contains(r.mode) { out.append(r.mode) }
+        memo.modesKey = key
+        memo.modes = out
         return out
     }
 
     /// В периоде несколько видов, а выбраны «Все виды» — показать вид последнего результата: места и выгрузки
     /// разных видов вместе не считаются (09.12.2026: челнок за 9,8 с вставал первым среди лыжников).
+    /// Выбранный вид в новом периоде (другой день, другая тренировка дня) не встречается — тоже выбрать заново,
+    /// иначе протокол «залипал» пустым (проверка 09.12.2026).
     private func ensureSingleMode() {
-        guard mode == nil else { return }
         let modes = periodModes
-        if modes.count > 1 { mode = modes.first }
+        if let m = mode {
+            if !modes.isEmpty, !modes.contains(m) { mode = modes.count > 1 ? modes.first : nil }
+        } else if modes.count > 1 {
+            mode = modes.first
+        }
     }
 
     private func computeFiltered(mode: String?) -> [RaceResult] {
-        if let remote { return remote.filter { mode == nil || $0.mode == mode } }
+        // Онлайн у второго тренера выбора вида нет — один вид, последнего результата: места видов не смешиваются.
+        if let remote { return mode == nil ? RaceResult.latestModeOnly(remote) : remote.filter { $0.mode == mode } }
         let cal = Calendar.current
         let bounds = results.bounds
         let shown = current ? nil : activePart
@@ -169,8 +183,15 @@ struct StatsView: View {
         part = nil
     }
 
+    /// Вид гонки в подписях и выгрузках: выбранный; у второго тренера и при одном виде — тот, что показан.
+    private var disciplineTitle: String {
+        if let mode { return mode }
+        let modes = Set(filtered.map(\.mode))
+        return modes.count == 1 ? (modes.first ?? "Все виды") : "Все виды"
+    }
+
     private var title: String {
-        return "\(periodText) · \(mode ?? "все виды")"
+        return "\(periodText) · \(mode ?? (remote != nil ? filtered.first?.mode : nil) ?? "все виды")"
     }
 
     private static let clockFormat: DateFormatter = {
@@ -400,7 +421,7 @@ struct StatsView: View {
     /// Книга Excel со сводкой, таблицами и диаграммами.
     private func excelItem(_ stats: TrainingStats) -> ShareItem? {
         let period = periodText
-        let data = TrainingReport.workbook(stats, period: period, discipline: mode ?? "Все виды", conditions: conditionsText)
+        let data = TrainingReport.workbook(stats, period: period, discipline: disciplineTitle, conditions: conditionsText)
         let name = "Тренировка_\(fileStamp.replacingOccurrences(of: " ", with: "_")).xlsx"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
@@ -416,7 +437,7 @@ struct StatsView: View {
             return
         }
         let folder = diskFolder
-        let kind = (mode ?? "Все виды").replacingOccurrences(of: "/", with: "-")
+        let kind = (disciplineTitle).replacingOccurrences(of: "/", with: "-")
         let period = periodText
         let items = filtered
         let enc = JSONEncoder()
@@ -425,11 +446,11 @@ struct StatsView: View {
         let cond = conditionsText
         var files = [
             YandexDisk.UploadFile(name: "\(kind).xlsx",
-                                  data: TrainingReport.workbook(stats, period: period, discipline: mode ?? "Все виды", conditions: cond)),
+                                  data: TrainingReport.workbook(stats, period: period, discipline: disciplineTitle, conditions: cond)),
             YandexDisk.UploadFile(name: "\(kind).csv",
-                                  data: Data(stats.protocolCSV(date: period, discipline: mode ?? "Все виды", conditions: cond).utf8)),
+                                  data: Data(stats.protocolCSV(date: period, discipline: disciplineTitle, conditions: cond).utf8)),
             YandexDisk.UploadFile(name: "\(kind).pdf",
-                                  data: PDFReport.make(stats, period: period, discipline: mode ?? "Все виды",
+                                  data: PDFReport.make(stats, period: period, discipline: disciplineTitle,
                                                        conditions: cond, bySum: bySum)),
         ]
         if let json = try? enc.encode(items) {
@@ -456,7 +477,7 @@ struct StatsView: View {
 
     /// PDF-протокол с логотипом: по группам, места, попытки, лучшее, сумма двух лучших.
     private func pdfItem(_ stats: TrainingStats) -> ShareItem? {
-        let data = PDFReport.make(stats, period: periodText, discipline: mode ?? "Все виды",
+        let data = PDFReport.make(stats, period: periodText, discipline: disciplineTitle,
                                   conditions: conditionsText, bySum: bySum)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол_\(fileStamp.replacingOccurrences(of: " ", with: "_")).pdf")
         guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
@@ -471,7 +492,7 @@ struct StatsView: View {
             diskAlert = true
             return
         }
-        let data = PDFReport.make(stats, period: periodText, discipline: mode ?? "Все виды",
+        let data = PDFReport.make(stats, period: periodText, discipline: disciplineTitle,
                                   conditions: conditionsText, bySum: bySum)
         let folder = diskFolder
         Task {
@@ -510,7 +531,7 @@ struct StatsView: View {
     private func exportItem(_ stats: TrainingStats) -> ShareItem? {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Протокол.csv")
         let period = periodText
-        let csv = stats.protocolCSV(date: period, discipline: mode ?? "Все виды", conditions: conditionsText)
+        let csv = stats.protocolCSV(date: period, discipline: disciplineTitle, conditions: conditionsText)
         guard (try? csv.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
         return ShareItem(items: [url])
     }
@@ -541,7 +562,7 @@ struct StatsView: View {
                         Button(v.title) { mode = v.title }
                     }
                 } label: {
-                    filterLabel(icon: "flag.checkered", text: mode ?? "Все виды")
+                    filterLabel(icon: "flag.checkered", text: disciplineTitle)
                 }
             }
             // Несколько тренировок в выбранный день — выбор тренировки: у каждой свой протокол и рейтинг.
@@ -569,6 +590,7 @@ struct StatsView: View {
         .onReceive(results.$items) { _ in DispatchQueue.main.async { ensureSingleMode() } }
         .onChange(of: day) { _ in ensureSingleMode() }
         .onChange(of: current) { _ in ensureSingleMode() }
+        .onChange(of: part) { _ in ensureSingleMode() }
         .onAppear {
             // По умолчанию — текущая тренировка, если в ней уже есть попытки; иначе последний день.
             guard !didSetDefault else { return }

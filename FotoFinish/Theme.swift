@@ -286,7 +286,8 @@ struct FullScreenBoard: View {
     private func hero(items: [RaceResult], stats: ResultStats, size: CGSize) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                SectionLabel(mode ?? "Все виды", color: Theme.accent)
+                // Табло сессии тренеров показывает один вид — его и подписать.
+                SectionLabel(mode ?? (remote != nil ? items.first?.mode : nil) ?? "Все виды", color: Theme.accent)
                 Spacer()
                 if !session.onCourse.isEmpty {
                     Text("На трассе: \(session.onCourse.count)")

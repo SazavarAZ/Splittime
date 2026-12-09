@@ -165,7 +165,7 @@ enum StartListImport {
         }
         // Две цифры: «14» → 2014, «98» → 1998; в дате «12.03.14» — последняя группа.
         if let last = digits.last, last.count == 2, let two = Int(last), digits.count == 1 || digits.count == 3 {
-            let now = Calendar.current.component(.year, from: Date()) % 100
+            let now = Calendar(identifier: .gregorian).component(.year, from: Date()) % 100
             let y = two <= now ? 2000 + two : 1900 + two
             return valid.contains(y) ? y : nil
         }
