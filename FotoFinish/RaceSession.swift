@@ -79,9 +79,15 @@ struct Starter: Identifiable, Equatable, Codable {
     /// Шорт-трек: прежние отметки (старт и круги) до `crossedAt`. Круг, пришедший из журнала моста позже
     /// следующего круга, сверяется и с ними — иначе он доставался соседу (прогон 28.11: 6 из 511).
     var marks: [Date]? = nil
+    /// Последовательный старт: датчик ведёт его по чужому старту. Его вернули на трассу правкой «Другой номер»: финиш,
+    /// засчитанный ему, датчик снял по его старту, а старт того, кто финишировал на самом деле, остался у датчика —
+    /// время датчик посчитает от него (находка 10.12.2026: время уходило следующему).
+    var slotAt: Date? = nil
 
     /// Все отметки, от которых мог начаться круг или заезд.
-    var allMarks: [Date] { (crossedAt.map { [$0] } ?? []) + (marks ?? []) }
+    var allMarks: [Date] { (crossedAt.map { [$0] } ?? []) + (marks ?? []) + (slotAt.map { [$0] } ?? []) }
+    /// Старт, по которому его держит датчик (последовательный старт).
+    var sensorStart: Date? { crossedAt.map { slotAt ?? $0 } }
 }
 
 /// Текущая гонка: какой вариант открыт и кто сейчас на трассе.
@@ -103,7 +109,7 @@ final class RaceSession: ObservableObject {
         // «На трассе» переживает перезапуск приложения (не старше 3 часов).
         if let data = defaults.data(forKey: Self.courseKey),
            let saved = try? JSONDecoder().decode([Starter].self, from: data) {
-            onCourse = saved.filter { Date().timeIntervalSince($0.startedAt) < 3 * 3600 }
+            onCourse = saved.filter { Date().timeIntervalSince($0.startedAt) < Self.courseMaxAge }
         }
     }
 
@@ -126,6 +132,7 @@ final class RaceSession: ObservableObject {
     /// Спортсмен ушёл со старта. `crossed` — старт уже зафиксирован датчиком (например, через пульт).
     func started(_ bib: Int, at date: Date = Date(), crossed: Bool = false) {
         gateArmedForNobody = false   // датчик взведён заново — для этого спортсмена
+        if disownedArm != bib { disownedArm = nil }
         onCourse.removeAll { $0.bib == bib }
         onCourse.append(Starter(bib: bib, startedAt: date, crossedAt: crossed ? date : nil))
         lastStartAt = date
@@ -209,14 +216,19 @@ final class RaceSession: ObservableObject {
     /// этот номер заводится на трассе со временем пересечения, и финиш из журнала находит его по времени.
     /// Раньше такой финиш приходил без номера (аудит «после обрыва», 08.12.2026).
     func lateSensorStart(number: Int?, at date: Date, journalBib: Int? = nil) {
+        if variant == .turn, let number, takeDisownedStart(number, at: date) { return }
         if variant == .turn, let number {
             // Последовательный старт: номер — из строки датчика; спортсмена взвели раньше, он на своём месте.
             // Номера нет на трассе — заводим, только если и запись журнала говорит тот же номер: одной строке
             // датчика без взведённого не верим (случайное пересечение калитки, прогон 26–27.11).
             if let i = onCourse.firstIndex(where: { $0.bib == number && $0.crossedAt == nil }) {
                 onCourse[i].crossedAt = date
-            } else if journalBib == number {
-                addMissedStart(number, at: date)
+            } else if let jb = journalBib {
+                // Номер записи журнала — тот, кого взвёл мост («#n»): ему и верим, даже если номер в строке датчика
+                // другой (находка 10.12.2026: старт из журнала номер не заводил). Одной строке датчика без записи —
+                // нет (случайное пересечение калитки, прогон 26–27.11).
+                if let i = onCourse.firstIndex(where: { $0.bib == jb && $0.crossedAt == nil }) { onCourse[i].crossedAt = date }
+                else { addMissedStart(jb, at: date) }
             }
             return
         }
@@ -250,6 +262,13 @@ final class RaceSession: ObservableObject {
     /// Шорт-трек (круги) и параллельный (дорожки) так не заводим; кто уже на трассе — не трогаем.
     /// Уже финишировавший или снятый после этого старта не возвращается: запись журнала о старте может прийти
     /// после его финиша (живая строка старта пропала, а старт и финиш пришли событиями пульта) — перепроверка 08.12.
+    /// Старт из журнала моста старше 10 минут: едущих он не отмечает, но того, о ком телефон не знал, заводит —
+    /// если старт не старше `courseMaxAge` и после него у спортсмена нет результата (`hasResult`).
+    func journalOldStart(_ bib: Int, at date: Date, now: Date = Date(), hasResult: (Int, Date) -> Bool) {
+        guard now.timeIntervalSince(date) < Self.courseMaxAge, !hasResult(bib, date) else { return }
+        addMissedStart(bib, at: date)
+    }
+
     private func addMissedStart(_ bib: Int, at date: Date) {
         guard bib > 0, variant != .shortTrack, variant != .parallel,
               !onCourse.contains(where: { $0.bib == bib }),
@@ -485,18 +504,30 @@ final class RaceSession: ObservableObject {
     /// результат, а спортсмен едет сейчас. Старый номер возвращается на трассу со своим стартом, если с трассы
     /// его снял именно этот финиш (в пределах 2 минут) и у него нет другого результата после старта
     /// (`hasOtherResult`). Раньше правка с финиша снимала едущего и не возвращала старого.
-    func bibEdited(from old: Int?, to new: Int?, finishAt: Date, hasOtherResult: (Int, Date) -> Bool) {
+    /// `runTime` — время заезда этой строки датчика: от чьего старта датчик его считал. Последовательный старт:
+    /// датчик снял у себя того, от чьего старта считал (первого в своей очереди). Если это не настоящий
+    /// финишировавший (обгон), его старт у датчика остаётся: возвращённого на трассу датчик дальше ведёт по этому
+    /// старту, а если вернуть некого — старт снимается «#u» (`sensorGhostsToDrop`). Раньше датчику ничего не
+    /// уходило, и время уходило следующему (находка 10.12.2026).
+    func bibEdited(from old: Int?, to new: Int?, finishAt: Date, runTime: Double? = nil, hasOtherResult: (Int, Date) -> Bool) {
         guard old != new, variant != .parallel, variant != .shortTrack else { return }   // круги и дорожки — по-своему
+        var leftSlot: (bib: Int, at: Date)?
         if let new, let s = onCourse.first(where: { $0.bib == new }), (s.crossedAt ?? s.startedAt) < finishAt {
+            if variant == .turn, let runTime, runTime > 0, let slot = s.sensorStart,
+               abs(finishAt.addingTimeInterval(-runTime).timeIntervalSince(slot)) > Self.matchTolerance {
+                leftSlot = (new, slot)
+            }
             finished(new, at: Date())
         }
+        defer { if let l = leftSlot { sensorGhosts.removeAll { $0.bib == l.bib }; sensorGhosts.append((l.bib, l.at, false, nil)) } }
         guard let old, !onCourse.contains(where: { $0.bib == old }),
               let k = recentlyFinished.lastIndex(where: { $0.starter.bib == old && abs($0.at.timeIntervalSince(finishAt)) <= 120 })
         else { return }
-        let s = recentlyFinished[k].starter
+        var s = recentlyFinished[k].starter
         let start = s.crossedAt ?? s.startedAt
         guard start < finishAt, !hasOtherResult(old, start) else { return }
         recentlyFinished.remove(at: k)
+        if let l = leftSlot, s.crossedAt != nil { s.slotAt = l.at; leftSlot = nil }
         let i = onCourse.firstIndex { ($0.crossedAt ?? $0.startedAt) > start } ?? onCourse.endIndex
         onCourse.insert(s, at: i)
     }
@@ -532,19 +563,73 @@ final class RaceSession: ObservableObject {
     /// Ждём до `until`: ведущий мог снять всех сбросом, и тогда ответа не будет (проверка 09.12.2026).
     private(set) var sensorGhosts: [(bib: Int, crossedAt: Date, byPult: Bool, until: Date?)] = []
     static let leaderGhostWait: TimeInterval = 15 * 60
+    /// Дольше этого на трассе не держим: при запуске такие забываются, старт пульта такой давности не заводится.
+    static let courseMaxAge: TimeInterval = 3 * 3600
+    static let slotNote = "датчик считал время от старта того, кто финишировал раньше (обгон, номер поправлен) — верное время резервное"
 
     /// Первый в очереди датчика: самый ранний подтверждённый датчиком старт среди едущих и ещё не снятых у датчика.
     var sensorHead: Int? { sensorHead(now: Date()) }
     func sensorHead(now: Date) -> Int? {
-        let riders = onCourse.compactMap { s in s.crossedAt.map { (s.bib, $0) } }
+        let riders = onCourse.compactMap { s in s.sensorStart.map { (s.bib, $0) } }
         let ghosts = sensorGhosts.filter { $0.until.map { $0 > now } ?? true }
         return (riders + ghosts.map { ($0.bib, $0.crossedAt) }).min { $0.1 < $1.1 }?.0
+    }
+
+    /// Что послать датчику, сняв спортсмена без финиша от датчика.
+    enum SensorStep: Equatable { case none, dropHead, reset }
+
+    /// Снять спортсмена с трассы без финиша от датчика — и у датчика: «Не стартовал», DNF кнопкой и с телефона на
+    /// финише (находки 09–10.12.2026). `started: false` — «Не стартовал». `live` — не демо. `mayReset` — сброс
+    /// разрешён (стартами не управляет пульт, не «Я смотрю»).
+    /// - Последовательный старт: датчик видел его старт — снять и в очереди датчика (первый — «#u» сейчас, иначе
+    ///   когда станет первым; наблюдатель — ждёт «#u» ведущего); не видел, а датчик взведён на его номер — строка
+    ///   старта с этим номером его не вернёт (`takeDisownedStart`).
+    /// - Лыжи: на трассе больше никого — сброс; калитку пересекли, а он «не стартовал» — пересечение ничьё
+    ///   (финиши едущих — «Проверить»); взведена на него — следующее пересечение ничьё.
+    func release(_ bib: Int, started: Bool, live: Bool, canSend: Bool, observer: Bool, mayReset: Bool,
+                 now: Date = Date()) -> SensorStep {
+        guard let s = onCourse.first(where: { $0.bib == bib }) else { return .none }
+        let alone = onCourse.count <= 1
+        let waiting = onCourse.filter { $0.crossedAt == nil && $0.passedOver != true }
+        let armed = s.crossedAt == nil && waiting.last?.bib == bib
+        var step = SensorStep.none
+        if live, variant == .turn {
+            if s.crossedAt != nil {
+                if observer { leaveToLeader(bib, now: now) }
+                else if dropFromSensorQueue(bib) {
+                    if canSend { expectSensorDNF(now: now); step = .dropHead } else { keepSensorGhost(bib) }
+                }
+            } else if armed { disownedArm = bib }
+            remove(bib, at: now)
+            return step
+        }
+        remove(bib, at: now)
+        guard live else { return .none }
+        if alone, mayReset, canSend, !observer { return .reset }
+        if let crossed = s.crossedAt, !started {
+            strayStart = (crossed, Set(onCourse.filter { $0.crossedAt != nil && $0.crossedAt! > crossed.addingTimeInterval(-3 * 3600) }.map(\.bib)))
+        } else if armed {
+            gateArmedForNobody = true
+        }
+        return .none
+    }
+
+    /// Последовательный старт: датчик взведён на номер того, кого убрали «Не стартовал».
+    private(set) var disownedArm: Int?
+    /// Строка старта с номером убранного «Не стартовал»: пересечение ничьё. У датчика этот старт в очереди — снять
+    /// его «#u», когда станет первым (`sensorGhostsToDrop`). true — строка принята так.
+    func takeDisownedStart(_ number: Int, at date: Date) -> Bool {
+        guard variant == .turn, disownedArm == number, !onCourse.contains(where: { $0.bib == number }) else { return false }
+        disownedArm = nil
+        sensorGhosts.removeAll { $0.bib == number }
+        sensorGhosts.append((number, date, false, nil))
+        return true
     }
 
     /// Наблюдатель на мосту снимает спортсмена у себя (забытый, «Не стартовал», ручной финиш): датчику он не шлёт,
     /// а ответ датчика «DNF» на «снять» ведущего за этого спортсмена — не сход едущего (проверка 09.12.2026).
     func leaveToLeader(_ bib: Int, now: Date = Date()) {
-        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return }
+        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.sensorStart else { return }
         sensorGhosts.removeAll { $0.bib == bib }
         sensorGhosts.append((bib, crossed, false, now.addingTimeInterval(Self.leaderGhostWait)))
     }
@@ -561,7 +646,7 @@ final class RaceSession: ObservableObject {
     /// `bib` снимают в приложении. true — он первый у датчика: «#u» можно слать сейчас. Иначе он остаётся
     /// у датчика в очереди до своей очереди (`sensorGhostsToDrop`).
     func dropFromSensorQueue(_ bib: Int, byPult: Bool = false) -> Bool {
-        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return false }
+        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.sensorStart else { return false }
         if sensorHead == bib { return true }
         sensorGhosts.removeAll { $0.bib == bib }
         sensorGhosts.append((bib, crossed, byPult, nil))
@@ -570,7 +655,7 @@ final class RaceSession: ObservableObject {
 
     /// Первого у датчика сняли в приложении, а «#u» послать нельзя (нет связи): помнить его, чтобы «#u» ушёл потом.
     func keepSensorGhost(_ bib: Int) {
-        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.crossedAt else { return }
+        guard variant == .turn, let s = onCourse.first(where: { $0.bib == bib }), let crossed = s.sensorStart else { return }
         sensorGhosts.removeAll { $0.bib == bib }
         sensorGhosts.append((bib, crossed, false, nil))
     }

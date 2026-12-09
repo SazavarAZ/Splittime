@@ -260,9 +260,21 @@ struct FotoFinishApp: App {
         // старый старт из истории не должен отмечать тех, кто едет сейчас. true — это строка старта.
         // `bib` — номер из записи журнала («@rec»): если телефон не знал об этом старте (лыжи вёл пульт, телефон был
         // без связи), спортсмен с этим номером заводится на трассе. № 999 — пробный заезд, не заводим.
-        let journalStart: (String, Date, Int?) -> Bool = { [weak race] text, at, bib in
+        let journalStart: (String, Date, Int?) -> Bool = { [weak race, weak store] text, at, bib in
             guard let session = race, case .start(let number) = SensorReply.parse(text) else { return false }
-            guard Date().timeIntervalSince(at) < 600, session.takeStartLine(text) else { return true }
+            // Старт старше 10 минут (телефон был без связи дольше, старты вёл пульт): едущих им не отмечаем, но того,
+            // о ком телефон не знал, заводим по номеру записи — если после этого старта у него нет результата
+            // (находка 10.12.2026: его финиш оставался без номера).
+            if Date().timeIntervalSince(at) >= 600 {
+                if let bib, bib != TrialRun.bib, session.takeStartLine(text) {
+                    let when = SensorStartClock.shared.crossing(line: text, receivedAt: at, learn: false)
+                    session.journalOldStart(bib, at: when) { b, since in
+                        store?.items.prefix(400).contains { $0.athlete == b && $0.date >= since } ?? false
+                    }
+                }
+                return true
+            }
+            guard session.takeStartLine(text) else { return true }
             session.lateSensorStart(number: number, at: SensorStartClock.shared.crossing(line: text, receivedAt: at, learn: false),
                                     journalBib: bib == TrialRun.bib ? nil : bib)
             return true
@@ -399,7 +411,10 @@ struct FotoFinishApp: App {
                 // с ней одной пачкой, тоже опоздал: его момент считается от старта, а не от прихода.
                 if received.timeIntervalSince(crossed) > SensorStartClock.lateAfter { session.noteLateLine(at: received) }
                 session.noteStartLine(at: received)
-                if session.variant == .turn, let number {
+                if session.variant == .turn, let number, session.takeDisownedStart(number, at: crossed) {
+                    // Датчик был взведён на номер убранного «Не стартовал»: пересечение ничьё, у датчика его снимем.
+                    dropSensorGhosts()
+                } else if session.variant == .turn, let number {
                     // Последовательный старт: на трассе несколько человек, номер — из строки датчика.
                     session.started(number, at: crossed, crossed: true)
                 } else if !session.hasWaitingStarter, !session.gateArmedForNobody, let number, number != TrialRun.bib,
@@ -515,6 +530,11 @@ struct FotoFinishApp: App {
             // Калитку пересекли без спортсмена (отменённый старт), пока этот ехал: датчик мог считать от того
             // пересечения (аудит 08.12.2026).
             if session.takeStrayFinish(saved.athlete) { note = note.map { $0 + "; " + RaceSession.strayNote } ?? RaceSession.strayNote }
+            // Его вернули на трассу правкой «Другой номер», и датчик вёл его по старту того, кто финишировал раньше:
+            // время датчика — от чужого старта, верное — резервное по старту (находка 10.12.2026).
+            if let b = fromQueue, session.onCourse.first(where: { $0.bib == b })?.slotAt != nil {
+                note = note.map { $0 + "; " + RaceSession.slotNote } ?? RaceSession.slotNote
+            }
             if let note { results.flagBib(note, for: saved.id) }
             liveFinish(saved)
             if fromPreviousHeat, let late = lateHeat {
@@ -568,7 +588,7 @@ struct FotoFinishApp: App {
         }
 
         // Правки с телефона на финише применяются сразу; в истории результата — кто правил («Финиш · iPad»).
-        LiveServer.shared.onEdit = { [weak store, weak race, weak lanes] e in
+        LiveServer.shared.onEdit = { [weak store, weak race, weak lanes, weak manager] e in
             guard let results = store, let session = race else { return false }
             /// Результат на дорожке параллельного старта показывает то же, что в протоколе.
             func refreshLane(_ id: UUID) { if let r = results.items.first(where: { $0.id == id }) { lanes?.refresh(r) } }
@@ -577,9 +597,12 @@ struct FotoFinishApp: App {
                 guard let id = e.id, let before = results.items.first(where: { $0.id == id }),
                       results.remoteSetBib(e.bib, for: id, by: e.by) else { return false }
                 // Настоящий финишировавший — с трассы (если стартовал раньше этого финиша), ошибочно снятый — обратно.
-                session.bibEdited(from: before.athlete, to: e.bib, finishAt: before.date) { bib, since in
+                // Последовательный старт: датчик снял у себя того, от чьего старта считал время, — очередь датчика
+                // поправляется по времени заезда (находка 10.12.2026).
+                session.bibEdited(from: before.athlete, to: e.bib, finishAt: before.date, runTime: before.seconds) { bib, since in
                     results.items.contains { $0.id != id && $0.athlete == bib && $0.date >= since }
                 }
+                dropSensorGhosts()
                 return true
             case .ok:
                 guard let id = e.id else { return false }
@@ -591,7 +614,20 @@ struct FotoFinishApp: App {
                     return true
                 }
                 guard let b = e.bib else { return false }
-                session.remove(b)
+                // Сошёл — и у датчика: в последовательном старте снять из его очереди, в лыжах при пустой трассе —
+                // сброс (находка 10.12.2026: время уходило следующему, финиш приходил без номера).
+                if let m = manager {
+                    let step = session.release(b, started: true, live: !m.demoMode, canSend: m.canSendToSensor,
+                                               observer: m.isBridgeObserver, mayReset: !m.pultHoldsSensor)
+                    switch step {
+                    case .dropHead: m.send(Cmd.dnf)
+                    case .reset: m.send(Cmd.reset)
+                    case .none: break
+                    }
+                    dropSensorGhosts()
+                } else {
+                    session.remove(b)
+                }
                 results.remoteDNF(b, mode: session.variant.title, by: e.by)
                 // Параллельный старт: дорожка этого спортсмена получает DNF и освобождается.
                 if session.variant == .parallel, let dnf = results.items.first, let lane = lanes?.recordDNF(dnf, bib: b) {
@@ -628,6 +664,9 @@ struct FotoFinishApp: App {
                 // старт, уже отмеченный датчиком, не перезаписываем — иначе финиш искал бы старт не там.
                 if session.onCourse.contains(where: { $0.bib == bib && $0.crossedAt != nil }) { return }
                 // Пульт 2.2 сообщает, сколько секунд назад был старт: момент — не приход сообщения (аудит 08.12.2026).
+                // Старт старше 3 ч (так долго на трассе не держим — см. загрузку трассы) не заводим: раньше старт
+                // старше часа становился «сейчас», и финиш искал его не там (находка 10.12.2026).
+                if let age, age > RaceSession.courseMaxAge { return }
                 session.started(bib, at: Date().addingTimeInterval(-(age ?? 0)), crossed: true)
             case .dnf(let bib):
                 guard session.onCourse.contains(where: { $0.bib == bib }) else { return }

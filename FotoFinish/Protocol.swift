@@ -758,7 +758,7 @@ enum PultEvent: Equatable {
         case "G": if let b = int(1) { return .countdownDone(bib: b) }
         case "S": if let b = int(1) {
             let age = p.dropFirst(2).first { $0.hasPrefix("a") }.flatMap { Double($0.dropFirst()) }.map { $0 / 10 }
-            return .started(bib: b, early: p.contains("early"), age: age.flatMap { (0...3600).contains($0) ? $0 : nil })
+            return .started(bib: b, early: p.contains("early"), age: age.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
         }
         case "F": if let b = int(1) { return .finished(bib: b, result: p.count > 2 ? p[2...].joined(separator: " ") : "") }
         case "N": if let b = int(1) { return .dnf(bib: b) }

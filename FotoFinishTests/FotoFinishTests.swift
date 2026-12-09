@@ -3987,7 +3987,9 @@ final class ScoreboardTests: XCTestCase {
             XCTAssertTrue(early); XCTAssertEqual(age ?? -1, 0.7, accuracy: 0.001)
         } else { XCTFail("не разобрано") }
         if case .started(_, _, let age) = PultEvent.parse("S 7") { XCTAssertNil(age) } else { XCTFail("не разобрано") }
-        if case .started(_, _, let age) = PultEvent.parse("S 7 a999999") { XCTAssertNil(age) } else { XCTFail("не разобрано") }   // больше часа — не верим
+        // Возраст больше часа сохраняется: такой старт приложение не заводит, если он старше 3 ч, а не делает «сейчас»
+        // (находка 10.12.2026).
+        if case .started(_, _, let age) = PultEvent.parse("S 7 a999999") { XCTAssertEqual(age ?? -1, 99999.9, accuracy: 0.01) } else { XCTFail("не разобрано") }
     }
 
     /// Список «на трассе» пульта («K») — это его трасса: пульт занят, пока там кто-то есть.
@@ -5217,5 +5219,145 @@ final class R81Tests: XCTestCase {
         XCTAssertTrue(check(st, at(12.5)))
         XCTAssertTrue(st.startedBeforeCurrentTraining(at(10)))
         XCTAssertFalse(st.startedBeforeCurrentTraining(at(11)))
+    }
+}
+
+/// Находки 10.12.2026: снятие без финиша датчика, правка номера с финиша, старт пульта и журнала.
+final class SensorReleaseTests: XCTestCase {
+    private func session(_ v: RaceVariant) -> RaceSession {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "sr-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = v
+        return s
+    }
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    // Последовательный старт: «Не стартовал» первого у датчика — «#u» сейчас, ответ «DNF» пропускается.
+    func testTurnReleaseHead() {
+        let s = session(.turn)
+        s.started(1, at: t0, crossed: true); s.started(2, at: t0 + 10, crossed: true)
+        XCTAssertEqual(s.release(1, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 20), .dropHead)
+        XCTAssertTrue(s.consumeSensorDNF(now: t0 + 21))
+        XCTAssertEqual(s.sensorHead(now: t0 + 21), 2)
+    }
+
+    // Не первый — у датчика остаётся до своей очереди; без связи — тоже ждёт.
+    func testTurnReleaseNotHeadAndOffline() {
+        let s = session(.turn)
+        s.started(1, at: t0, crossed: true); s.started(2, at: t0 + 10, crossed: true); s.started(3, at: t0 + 20, crossed: true)
+        XCTAssertEqual(s.release(2, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 30), .none)
+        XCTAssertEqual(s.release(1, started: true, live: true, canSend: false, observer: false, mayReset: true, now: t0 + 31), .none)
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: true, now: t0 + 40), 2)   // № 1 и № 2 — по «#u»
+        XCTAssertEqual(s.sensorHead(now: t0 + 40), 3)
+    }
+
+    // Не стартовал, датчик взведён на его номер: строка старта с этим номером его не возвращает, старт снимается «#u».
+    func testTurnDisownedArm() {
+        let s = session(.turn)
+        s.started(1, at: t0, crossed: true)
+        s.started(2, at: t0 + 10)
+        XCTAssertEqual(s.release(2, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 20), .none)
+        XCTAssertTrue(s.takeDisownedStart(2, at: t0 + 25))
+        XCTAssertFalse(s.onCourse.contains { $0.bib == 2 })
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: true, now: t0 + 26), 0)    // впереди № 1
+        s.finished(1, at: t0 + 60)
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: true, now: t0 + 61), 1)
+        // журнал моста с тем же номером тоже не возвращает
+        s.started(3, at: t0 + 70)
+        _ = s.release(3, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 71)
+        s.lateSensorStart(number: 3, at: t0 + 72, journalBib: 3)
+        XCTAssertFalse(s.onCourse.contains { $0.bib == 3 })
+        // новый «СТАРТ» другому снимает взведение
+        s.started(4, at: t0 + 80)
+        _ = s.release(4, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 81)
+        s.started(5, at: t0 + 90)
+        XCTAssertFalse(s.takeDisownedStart(4, at: t0 + 91))
+    }
+
+    // Лыжи: один — сброс; пересекли калитку, а «не стартовал», и на трассе есть другие — пересечение ничьё;
+    // не дошёл до старта — калитка ни для кого; демо — ничего.
+    func testSkiRelease() {
+        let a = session(.ski)
+        a.started(1, at: t0)
+        XCTAssertEqual(a.release(1, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 5), .reset)
+        let b = session(.ski)
+        b.started(1, at: t0, crossed: true); b.started(2, at: t0 + 30, crossed: true)
+        XCTAssertEqual(b.release(2, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 40), .none)
+        XCTAssertEqual(b.strayStart?.riders, [1])
+        let c = session(.ski)
+        c.started(1, at: t0, crossed: true); c.started(2, at: t0 + 30)
+        XCTAssertEqual(c.release(2, started: false, live: true, canSend: true, observer: false, mayReset: true, now: t0 + 40), .none)
+        XCTAssertTrue(c.gateArmedForNobody)
+        let d = session(.ski)
+        d.started(1, at: t0)
+        XCTAssertEqual(d.release(1, started: false, live: true, canSend: true, observer: false, mayReset: false, now: t0 + 5), .none)
+        let e = session(.ski)
+        e.started(1, at: t0)
+        XCTAssertEqual(e.release(1, started: false, live: false, canSend: true, observer: false, mayReset: true, now: t0 + 5), .none)
+        XCTAssertFalse(e.gateArmedForNobody)
+    }
+
+    // «Другой номер» в последовательном старте при обгоне: датчик снял № 1 (по его старту считал), а финишировал № 2.
+    // № 1 возвращается и дальше идёт по старту № 2 у датчика: его финиш — ему, не следующему.
+    func testTurnBibEditOvertake() {
+        let s = session(.turn)
+        s.started(1, at: t0, crossed: true); s.started(2, at: t0 + 10, crossed: true); s.started(3, at: t0 + 20, crossed: true)
+        s.finished(1, at: t0 + 60)                                   // строка датчика: 60 с от старта № 1
+        s.bibEdited(from: 1, to: 2, finishAt: t0 + 60, runTime: 60) { _, _ in false }
+        XCTAssertEqual(s.onCourse.map(\.bib), [1, 3])
+        XCTAssertEqual(s.onCourse.first?.slotAt, t0 + 10)
+        XCTAssertEqual(s.sensorHead(now: t0 + 61), 1)
+        // № 1 пересёк финиш: датчик считает от старта № 2 → 60 с
+        XCTAssertEqual(s.finisherMatch(runTime: 60, at: t0 + 70).bib, 1)
+        // ошибочная приписка (датчик считал от старта № 2): очередь датчика та же — ничего не меняется
+        let o = session(.turn)
+        o.started(1, at: t0, crossed: true); o.started(2, at: t0 + 10, crossed: true)
+        o.finished(1, at: t0 + 60)
+        o.bibEdited(from: 1, to: 2, finishAt: t0 + 60, runTime: 50) { _, _ in false }
+        XCTAssertEqual(o.onCourse.map(\.bib), [1])
+        XCTAssertNil(o.onCourse.first?.slotAt)
+        XCTAssertEqual(o.sensorGhostsToDrop(canSend: true, now: t0 + 61), 0)
+    }
+
+    // Обгон, а вернуть некого (у него уже есть результат): старт финишировавшего у датчика — снять «#u».
+    func testTurnBibEditOvertakeNoRestore() {
+        let s = session(.turn)
+        s.started(1, at: t0, crossed: true); s.started(2, at: t0 + 10, crossed: true)
+        s.finished(1, at: t0 + 60)
+        s.bibEdited(from: 1, to: 2, finishAt: t0 + 60, runTime: 60) { _, _ in true }
+        XCTAssertTrue(s.onCourse.isEmpty)
+        XCTAssertEqual(s.sensorGhostsToDrop(canSend: true, now: t0 + 61), 1)
+    }
+
+    // Старт из журнала старше 10 минут: заводит по номеру записи, если результата после него нет; старше 3 ч — нет.
+    func testJournalOldStart() {
+        let s = session(.ski)
+        s.journalOldStart(7, at: t0, now: t0 + 1200) { _, _ in false }
+        XCTAssertEqual(s.onCourse.map(\.bib), [7])
+        s.journalOldStart(8, at: t0, now: t0 + 1200) { _, _ in true }
+        s.journalOldStart(9, at: t0, now: t0 + RaceSession.courseMaxAge + 1) { _, _ in false }
+        XCTAssertEqual(s.onCourse.map(\.bib), [7])
+        // последовательный старт: номер в строке датчика другой — верим номеру записи журнала
+        let t = session(.turn)
+        t.lateSensorStart(number: 5, at: t0, journalBib: 6)
+        XCTAssertEqual(t.onCourse.map(\.bib), [6])
+    }
+
+    // Возраст старта с пульта больше часа сохраняется (раньше становился «сейчас»).
+    func testPultStartAge() {
+        XCTAssertEqual(PultEvent.parse("S 12 a54000"), .started(bib: 12, early: false, age: 5400))
+        XCTAssertEqual(PultEvent.parse("S 12 a-5"), .started(bib: 12, early: false, age: nil))
+    }
+
+    // Лыжи: второй «СТАРТ» до строки «Start» — старт достаётся тому, кто пересёк до второго нажатия.
+    func testSkiSecondStartBeforeStartLine() {
+        let s = session(.ski)
+        s.started(1, at: t0)
+        s.started(2, at: t0 + 5)
+        s.sensorStarted(at: t0 + 3)                                   // строка № 1 пришла после второго «СТАРТ»
+        XCTAssertEqual(s.onCourse.first { $0.bib == 1 }?.crossedAt, t0 + 3)
+        s.sensorStarted(at: t0 + 8)
+        XCTAssertEqual(s.onCourse.first { $0.bib == 2 }?.crossedAt, t0 + 8)
+        XCTAssertEqual(s.finisherMatch(runTime: 40, at: t0 + 43).bib, 1)
+        XCTAssertEqual(s.finisherMatch(runTime: 40, at: t0 + 48).bib, 2)
     }
 }

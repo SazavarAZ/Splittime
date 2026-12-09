@@ -315,9 +315,9 @@ struct FullScreenBoard: View {
                     Text(info.details).font(.title3).foregroundStyle(Theme.secondary)
                 }
                 HStack(spacing: 10) {
-                    if let p = place(of: last, in: items) {
-                        badge(p == 1 ? "1-е место" : "\(p)-е место из \(items.filter { $0.seconds != nil }.count)",
-                              color: p == 1 ? Theme.best : Theme.accent)
+                    if let p = Self.placing(of: last, in: items) {
+                        badge(p.place == 1 ? "1-е место" : "\(p.place)-е место из \(p.field)",
+                              color: p.place == 1 ? Theme.best : Theme.accent)
                     }
                     if let gap = stats.gap(last), gap > 0.0005 {
                         badge(TimeParser.formatGap(gap) + " к лучшему", color: Theme.worst)
@@ -358,10 +358,14 @@ struct FullScreenBoard: View {
             .foregroundStyle(color)
     }
 
-    /// Место результата среди всех финишей тренировки (1 — лучший).
-    private func place(of r: RaceResult, in items: [RaceResult]) -> Int? {
-        guard let t = r.seconds else { return nil }
-        return items.filter { ($0.seconds ?? .infinity) < t }.count + 1
+    /// Место результата — как в протоколе и у родителей: среди лучших попыток спортсменов того же вида гонки (демо —
+    /// среди демо), а не среди всех финишей (находка 10.12.2026: вторая попытка того же спортсмена занимала место).
+    /// `field` — сколько спортсменов с временем (результаты без номера — каждый отдельно).
+    static func placing(of r: RaceResult, in items: [RaceResult]) -> (place: Int, field: Int)? {
+        guard r.seconds != nil, let p = LiveActivityController.place(of: r, in: items) else { return nil }
+        let same = items.filter { $0.mode == r.mode && $0.isDemo == r.isDemo && TimeParser.seconds(from: $0.text) != nil }
+        let field = Set(same.compactMap(\.athlete)).count + same.filter { $0.athlete == nil }.count
+        return (p.place, Swift.max(field, p.place))
     }
 
     /// Сравнение с личным лучшим спортсмена в этой тренировке: «Личный рекорд!» или «+0.42 к личному».

@@ -1526,16 +1526,16 @@ struct SkiRaceView: View {
         dropSensorGhosts()
     }
 
-    /// «Не стартовал»: убрать без результата — и у датчика. Последовательный старт: датчик держит его в очереди, и
-    /// следующий финиш достался бы ему, — снять и там. Лыжи: на трассе больше никого — сброс датчику, иначе финиш
-    /// пришёл бы без номера (находка Алексея 09.12.2026). Не дошёл до старта — калитка взведена ни для кого.
+    /// «Не стартовал»: убрать без результата — и у датчика (`RaceSession.release`, находки 09–10.12.2026).
     private func removeWithoutResult(_ s: Starter) {
-        if variant.timerMode == .turn, s.crossedAt != nil { dropRider(s); return }
-        let alone = session.onCourse.count <= 1
-        let armed = s.crossedAt == nil && session.onCourse.last?.bib == s.bib
-        session.remove(s.bib)
-        guard !ble.demoMode else { return }
-        if !resetSensorIfCourseEmpty(alone), armed { session.gateArmedForNobody = true }
+        let step = session.release(s.bib, started: false, live: !ble.demoMode, canSend: ble.canSendToSensor,
+                                   observer: ble.isBridgeObserver, mayReset: !ble.pultHoldsSensor && role != .watch)
+        switch step {
+        case .dropHead: ble.send(Cmd.dnf)
+        case .reset: ble.send(Cmd.reset)
+        case .none: break
+        }
+        dropSensorGhosts()
     }
 
     /// Лыжи: сняли последнего на трассе без финиша — датчик больше никого не ждёт. Не в последовательном старте
