@@ -433,6 +433,8 @@ private func gapSummary(refName: String, count: Int, last: Double) -> String {
 struct AthletesTab: View {
     @EnvironmentObject var roster: RosterStore
     @EnvironmentObject var results: ResultsStore
+    /// Цель и ориентир меняются в окне «Цель и ориентир» — строки списка обновляются сразу.
+    @ObservedObject private var prefs = AthletePrefsSignal.shared
     @State private var search = ""
 
     private var rows: [Athlete] {
@@ -514,6 +516,7 @@ struct AthleteCardView: View {
     let athlete: Athlete
     @EnvironmentObject var roster: RosterStore
     @EnvironmentObject var results: ResultsStore
+    @ObservedObject private var prefs = AthletePrefsSignal.shared
     @State private var editGoal = false
 
     var body: some View {

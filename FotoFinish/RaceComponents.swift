@@ -20,6 +20,18 @@ enum AthleteGoals {
         var raw = (d.dictionary(forKey: key(for: day)) as? [String: Double]) ?? [:]
         raw[String(bib)] = seconds.flatMap { $0 > 0 ? $0 : nil }
         d.set(raw, forKey: key(for: day))
+        AthletePrefsSignal.shared.bump()
+    }
+}
+
+/// Цель или ориентир спортсмена изменились: экраны, которые их показывают (карточка спортсмена, список,
+/// стартовый блок), перерисовываются. Сами значения лежат в UserDefaults, за которыми SwiftUI не следит, —
+/// раньше новый ориентир в карточке не показывался, пока её не открыть заново (09.12.2026).
+final class AthletePrefsSignal: ObservableObject {
+    static let shared = AthletePrefsSignal()
+    @Published private(set) var version = 0
+    func bump() {
+        if Thread.isMainThread { version += 1 } else { DispatchQueue.main.async { self.version += 1 } }
     }
 }
 
@@ -37,6 +49,7 @@ enum AthleteBenchmark {
         var raw = (d.dictionary(forKey: key) as? [String: Int]) ?? [:]
         raw[String(bib)] = (ref == bib) ? nil : ref
         d.set(raw, forKey: key)
+        AthletePrefsSignal.shared.bump()
     }
 
     /// Отставание по общим дням: лучшая попытка спортсмена против лучшей попытки ориентира в тот же день, %.
@@ -121,6 +134,7 @@ struct GoalEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var ref = 0
+    @State private var loaded = false
 
     /// Сначала ровесники, потом на год старше и младше и так далее.
     private var sortedOthers: [Athlete] {
@@ -154,7 +168,12 @@ struct GoalEditor: View {
                     } header: {
                         Text("Ориентир по сезону")
                     } footer: {
-                        Text("Прогресс считается не по секундам (трассы разные), а по отставанию от ориентира в те же дни, в процентах. Выберите ровесника или чуть старше — сравнивать 2014 год с 2011-м нечестно. Родители на своей странице могут выбрать другого.")
+                        Text("Ориентир сохраняется сразу, как только выбран. Прогресс считается не по секундам (трассы разные), а по отставанию от ориентира в те же дни, в процентах. Выберите ровесника или чуть старше — сравнивать 2014 год с 2011-м нечестно. Родители на своей странице могут выбрать другого.")
+                    }
+                    // Выбор из списка выглядит как готовое действие, и раньше его теряли, закрыв окно смахиванием или
+                    // «Отменой» вместо «Сохранить»: в карточке оставался прежний ориентир (09.12.2026).
+                    .onChange(of: ref) { new in
+                        if loaded { AthleteBenchmark.set(bib, new == 0 ? nil : new) }
                     }
                 }
             }
@@ -174,9 +193,12 @@ struct GoalEditor: View {
             .onAppear {
                 text = AthleteGoals.goal(bib).map(TimeParser.format) ?? ""
                 ref = AthleteBenchmark.ref(bib) ?? 0
+                DispatchQueue.main.async { loaded = true }
             }
         }
         .presentationDetents([.medium, .large])
+        // Цель набрана, но не сохранена — смахиванием окно не закрыть, только «Сохранить» или «Отмена».
+        .interactiveDismissDisabled(loaded && text.trimmingCharacters(in: .whitespaces) != (AthleteGoals.goal(bib).map(TimeParser.format) ?? ""))
     }
 
     /// «1:01.50», «61.5», «61,5» → секунды.

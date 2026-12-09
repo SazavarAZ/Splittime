@@ -18,6 +18,8 @@ struct SkiRaceView: View {
     /// Classic ведёт одного спортсмена: спросить, прежде чем новым стартом сбросить время того, кто на трассе.
     @State private var overrideRunner: Int?
     @ObservedObject private var competitions = CompetitionStore.shared
+    /// Цель, поставленная в окне «Цель и ориентир», сразу видна под именем в стартовом блоке.
+    @ObservedObject private var prefs = AthletePrefsSignal.shared
     @State private var athleteForm: RosterEditView.FormItem?
     @AppStorage(SettingKey.raceVariant) private var variantRaw = RaceVariant.ski.rawValue
     @AppStorage(SettingKey.mode) private var modeRaw = 0
