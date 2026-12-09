@@ -45,8 +45,16 @@ struct FotoFinishApp: App {
                     UIApplication.shared.isIdleTimerDisabled = true
                     results.backupIfNeeded()
                     roster.backupIfNeeded()
-                    endIdleTraining()
+                    // Телефон спал: мост ещё не на связи и журнал не пришёл. Решать «2 часа без заездов» — через
+                    // 30 с, иначе тренировка на эти секунды показана законченной, и «Начать» в них делило её
+                    // навсегда (проверка 09.12.2026).
+                    IdleTraining.graceUntil = Date().addingTimeInterval(IdleTraining.resumeGrace)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + IdleTraining.resumeGrace + 1) { endIdleTraining() }
                 }
+                // Пришли результаты (журнал моста после связи) или кто-то стартовал — тренировка, закончившаяся сама,
+                // продолжается сразу, а не на следующей ежеминутной проверке.
+                .onReceive(results.$items) { _ in reopenIfContinued() }
+                .onReceive(session.$onCourse) { _ in reopenIfContinued() }
                 // Раз в минуту: тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026).
                 .onReceive(idleTick) { _ in endIdleTraining() }
                 // QR общей сессии, отсканированный камерой iPhone: fotofinish://coach?…
@@ -66,19 +74,43 @@ struct FotoFinishApp: App {
         let starts = session.onCourse.map(\.startedAt) + [parallel.heatStartedAt].compactMap { $0 }
         let allowed = !SessionRole.isWatching && CompetitionStore.shared.active == nil
         if allowed { results.reopenIfContinued(starts: starts, now: now) }
-        guard results.isTrainingActive else { return }
-        let activities = ResultsStore.activityDates(results.currentItems) + starts
+        guard results.isTrainingActive, now >= IdleTraining.graceUntil else { return }
+        let activities = ResultsStore.ownActivityDates(results.currentItems) + starts
         let hadRiders = !session.onCourse.isEmpty
         guard results.endIfIdle(activities: activities, allowed: allowed, now: now) else { return }
         // После перерыва уже снова катаются (пульт, телефон в кармане) — их не трогаем и датчик не сбрасываем: их
         // финиши придут после конца, и плашка предложит начать с них новую тренировку. Забытые до конца — снять.
         let end = results.trainingEnd ?? now
         if session.onCourse.contains(where: { $0.startedAt > end }) {
-            for s in session.onCourse where s.startedAt <= end { session.remove(s.bib, at: now) }
+            dropForgottenRiders(startedBefore: end, now: now)
             return
         }
         session.clearCourse()
         ble.resetAfterClearingCourse(hadRiders: hadRiders, watching: false)
+    }
+
+    /// Продолжить тренировку, закончившуюся сама, если поздние заезды по времени не дальше 2 ч от её конца.
+    private func reopenIfContinued() {
+        guard !SessionRole.isWatching, CompetitionStore.shared.active == nil, !results.isTrainingActive,
+              results.autoEndedAt != nil else { return }
+        results.reopenIfContinued(starts: session.onCourse.map(\.startedAt) + [parallel.heatStartedAt].compactMap { $0 })
+    }
+
+    /// Снять с трассы забытых (стартовали до конца тренировки), не трогая тех, кто катается после перерыва.
+    /// Последовательный старт: датчик сам держит очередь — снимаем и у него, как при ручном финише, иначе
+    /// следующий финиш достался бы забытому (проверка 09.12.2026).
+    private func dropForgottenRiders(startedBefore end: Date, now: Date) {
+        let turn = session.variant.timerMode == .turn && !ble.demoMode
+        for s in session.onCourse where s.startedAt <= end {
+            if turn, session.dropFromSensorQueue(s.bib) {
+                if ble.canSendToSensor { session.expectSensorDNF(); ble.send(Cmd.dnf) }
+                else if !ble.isBridgeObserver { session.keepSensorGhost(s.bib) }
+            }
+            session.remove(s.bib, at: now)
+        }
+        if turn {
+            for _ in 0..<session.sensorGhostsToDrop(canSend: ble.canSendToSensor) { session.expectSensorDNF(); ble.send(Cmd.dnf) }
+        }
     }
 
     /// Ответы датчика, похожие на время, записываются в протокол открытой гонки.

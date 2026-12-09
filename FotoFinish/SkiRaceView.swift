@@ -1173,6 +1173,10 @@ struct SkiRaceView: View {
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 HStack {
                     Button("Начать новую тренировку") {
+                        // Упавшие до этой серии (не отмечены) в новую тренировку не переходят.
+                        if let first = runs.start {
+                            for s in session.onCourse where s.startedAt < first { dropRider(s) }
+                        }
                         results.startTrainingFromResultsAfterAutoEnd(starts: starts)
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                     }
@@ -1497,6 +1501,16 @@ struct SkiRaceView: View {
 
     /// Последовательный старт: снятые раньше в приложении стали первыми у датчика — снять их и у него («#u»),
     /// его ответы «DNF» на это — не сходы.
+    /// Убрать спортсмена с трассы без результата; в последовательном старте — и из очереди датчика.
+    private func dropRider(_ s: Starter) {
+        if variant.timerMode == .turn, !ble.demoMode, session.dropFromSensorQueue(s.bib) {
+            if ble.canSendToSensor { session.expectSensorDNF(); ble.send(Cmd.dnf) }
+            else if !ble.isBridgeObserver { session.keepSensorGhost(s.bib) }
+        }
+        session.remove(s.bib)
+        dropSensorGhosts()
+    }
+
     private func dropSensorGhosts() {
         guard variant.timerMode == .turn, !ble.demoMode else { return }
         for _ in 0..<session.sensorGhostsToDrop(canSend: ble.canSendToSensor) { session.expectSensorDNF(); ble.send(Cmd.dnf) }
@@ -2111,14 +2125,17 @@ struct GoalTarget: Identifiable { let bib: Int; var id: Int { bib } }
 
 /// Тренировка без стартов и финишей 2 часа заканчивается сама (09.12.2026, предложение Алексея).
 enum IdleTraining {
-    static let limit: TimeInterval = ResultsStore.idleLimit
+    /// После возврата приложения на экран — подождать связи с мостом и журнала, прежде чем решать «2 часа без
+    /// заездов» (проверка 09.12.2026).
+    static let resumeGrace: TimeInterval = 30
+    static var graceUntil = Date.distantPast
 
-    /// «1 заезд», «2 заезда», «5 заездов».
     /// «Пришёл 1 заезд», «Пришло 5 заездов».
     static func cameText(_ n: Int) -> String {
         (n % 10 == 1 && n % 100 != 11 ? "Пришёл" : "Пришло") + " \(n) " + runsWord(n)
     }
 
+    /// «1 заезд», «2 заезда», «5 заездов».
     static func runsWord(_ n: Int) -> String {
         let d = n % 100, u = n % 10
         if (11...14).contains(d) { return "заездов" }

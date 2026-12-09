@@ -124,10 +124,10 @@ struct StatsView: View {
         let cal = Calendar.current
         let bounds = results.bounds
         let shown = current ? nil : activePart
-        let lastTrainingDay = current ? results.currentItems.map(\.date).max() : nil
-        // Тренировку на этом телефоне не начинали, а из копии пришли тренировки дня — «Текущая» только последняя
-        // из них, как табло (проверка 09.12.2026: утро и вечер в одной таблице).
+        // Тренировку на этом телефоне не начинали — «Текущая» как табло: только сегодня (проверка Алексея
+        // 09.12.2026: табло пустое, а «Текущая» открывала вчерашние лыжи) и только последняя тренировка дня.
         let neverStarted = current && results.trainingStart == .distantPast
+        let lastTrainingDay = current ? (neverStarted ? Date() : results.currentItems.map(\.date).max()) : nil
         // Часть дня — по последнему результату внутри тренировки: финиш после «Закончить» её не заменяет.
         let lastKey = neverStarted ? lastTrainingDay.flatMap { d in
             results.latestTrainingKey(results.items.filter { cal.isDate($0.date, inSameDayAs: d) }) } : nil
@@ -617,7 +617,9 @@ struct StatsView: View {
             // По умолчанию — текущая тренировка, если в ней уже есть попытки; иначе последний день.
             guard !didSetDefault else { return }
             didSetDefault = true
-            if initialCurrent || !results.currentItems.isEmpty {
+            // Тренировку не начинали — «Текущая» только сегодняшняя (как табло); сегодня пусто — последний день.
+            let hasCurrent = results.trainingStart == .distantPast ? !results.boardItems.isEmpty : !results.currentItems.isEmpty
+            if initialCurrent || hasCurrent {
                 current = true
             } else if day == nil, let latest = TrainingStats.trainingDays(results.items).first {
                 select(day: latest)
