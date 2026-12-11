@@ -221,6 +221,22 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.Black),
             ) { Text("СТАРТ  № ${Cmd.pad(ui.shownBib, 3)}", fontSize = 28.sp, fontWeight = FontWeight.Black) }
+            var camera by remember { mutableStateOf("") }
+            val cameraPermit = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+            ) { ok -> if (ok && camera.isEmpty()) camera = "bib" }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Номер по камере", RaceColors.cardHi) {
+                    camera = "bib"
+                    cameraPermit.launch(android.Manifest.permission.CAMERA)
+                }
+                SmallAction("Видео финиша", RaceColors.cardHi) {
+                    camera = "video"
+                    cameraPermit.launch(android.Manifest.permission.CAMERA)
+                }
+            }
+            if (camera == "bib") BibCamera(ui.queue.map { it.bib }.toSet(), { vm.pickBib(it); camera = "" }, { camera = "" })
+            if (camera == "video") FinishCamera(ui.results.firstOrNull()?.id, { camera = "" })
             Keypad(vm::press)
         } else if (ui.role == PhoneRole.FINISH && ui.course.isEmpty()) {
             Text(
@@ -340,6 +356,19 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
                 SmallAction("Подключиться", RaceColors.accent) { vm.connect() }
                 SmallAction("Отключиться", RaceColors.cardHi) { vm.disconnect() }
             }
+            val blePermit = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+            ) { granted -> if (granted.values.all { it }) vm.connectBle() }
+            SmallAction("Bluetooth к мосту или датчику", RaceColors.cardHi) {
+                blePermit.launch(
+                    arrayOf(
+                        android.Manifest.permission.BLUETOOTH_SCAN,
+                        android.Manifest.permission.BLUETOOTH_CONNECT,
+                        android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    ),
+                )
+            }
+            Text("Как на iPhone: UART (FFE1, Nordic, Microchip). Имя FotoFinish-Bridge — мост, иначе датчик напрямую. Если за 15 с никого нет, связь возвращается на Wi-Fi.", color = RaceColors.secondary, fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallAction(if (ui.demo) "Выключить демо" else "Демо-режим", RaceColors.wait) { vm.setDemo(!ui.demo) }
             }
@@ -400,6 +429,14 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
                 SmallAction("Лучшая из 2", RaceColors.cardHi) { vm.startCompetition("Слалом", 2, 0, true) }
             }
             SmallAction("Протокол FIS", RaceColors.accent) { vm.showFederation() }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Параллель на вылет", RaceColors.accent) { vm.makeBracket(false) }
+                SmallAction("Сноуборд-кросс", RaceColors.cardHi) { vm.makeBracket(true) }
+            }
+            if (ui.bracketText.isNotEmpty()) {
+                Text(ui.bracketText, color = RaceColors.secondary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            }
+            SmallAction("Файлы: txt, xlsx, pdf", RaceColors.accent) { vm.exportReports() }
         }
         Section("Голос, страница, облако") {
             SmallAction(if (ui.voiceOn) "Голос выключить" else "Голос финиша", RaceColors.accent) { vm.setVoice(!ui.voiceOn) }
@@ -442,9 +479,12 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
             SmallAction("Номер ${Cmd.sensorId(ui.settings.sensorNum, ui.settings.sensorTotal)}", RaceColors.cardHi) {
                 vm.sendCommand(Cmd.sensorId(ui.settings.sensorNum, ui.settings.sensorTotal))
             }
-            Text("Табло: 0 нет, 1 в конце, 2 в начале, 3 и там и там. На оба датчика по очереди Android сам не переключает мост.", color = RaceColors.secondary, fontSize = 12.sp)
+            Text("Табло: 0 нет, 1 в конце, 2 в начале, 3 и там и там. «На оба датчика» пишет #b стартовому, переключает мост на финишный и возвращает.", color = RaceColors.secondary, fontSize = 12.sp)
             IntField("Табло (0–3)", ui.settings.board) { vm.updateSettings(ui.settings.copy(board = it.coerceIn(0, 3))) }
-            SmallAction("Табло ${Cmd.board(ui.settings.board)}", RaceColors.cardHi) { vm.sendCommand(Cmd.board(ui.settings.board)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Табло ${Cmd.board(ui.settings.board)}", RaceColors.cardHi) { vm.sendCommand(Cmd.board(ui.settings.board)) }
+                SmallAction("На оба датчика", RaceColors.accent) { vm.applyScoreboard() }
+            }
             Text("Внешний сенсор", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
             ru.fotofinish.splittime.protocol.ExternalSensor.options.forEach { (code, title) ->
                 TextButton(onClick = { vm.updateSettings(ui.settings.copy(external = code)) }) {
@@ -752,7 +792,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SmallAction(title: String, color: Color, onClick: () -> Unit) {
+internal fun SmallAction(title: String, color: Color, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),

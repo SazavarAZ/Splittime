@@ -10,10 +10,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import ru.fotofinish.splittime.link.BleUart
 import ru.fotofinish.splittime.link.BridgeFinder
 import ru.fotofinish.splittime.link.BridgeLink
 import ru.fotofinish.splittime.link.EditServer
+import ru.fotofinish.splittime.link.PrefsDelayStore
 import ru.fotofinish.splittime.protocol.Announcer
+import ru.fotofinish.splittime.protocol.BleLink
+import ru.fotofinish.splittime.protocol.Bracket
+import ru.fotofinish.splittime.protocol.KnockoutFormat
 import ru.fotofinish.splittime.protocol.Athlete
 import ru.fotofinish.splittime.protocol.BatteryForecast
 import ru.fotofinish.splittime.protocol.BRIDGE_NAME
@@ -36,6 +41,9 @@ import ru.fotofinish.splittime.protocol.OperatorGate
 import ru.fotofinish.splittime.protocol.PersistedRace
 import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolEntry
+import ru.fotofinish.splittime.protocol.ProtocolPdf
+import ru.fotofinish.splittime.protocol.ScoreboardJob
+import ru.fotofinish.splittime.protocol.ScoreboardPlace
 import ru.fotofinish.splittime.protocol.PultCommands
 import ru.fotofinish.splittime.protocol.RaceVariant
 import ru.fotofinish.splittime.protocol.RadioCheck
@@ -54,7 +62,9 @@ import ru.fotofinish.splittime.protocol.StoredRoster
 import ru.fotofinish.splittime.protocol.TelegramText
 import ru.fotofinish.splittime.protocol.TimeFormat
 import ru.fotofinish.splittime.protocol.TodayRoster
+import ru.fotofinish.splittime.protocol.TrainingWorkbook
 import ru.fotofinish.splittime.protocol.TrialRun
+import ru.fotofinish.splittime.protocol.Windows1251
 import ru.fotofinish.splittime.protocol.parseBridgeAddress
 import ru.fotofinish.splittime.protocol.pultVersionAtLeast
 import ru.fotofinish.splittime.link.BridgeKeepAlive
@@ -136,14 +146,19 @@ data class UiState(
     val voiceOn: Boolean = false,
     val pultOnline: Boolean = false,
     val pultQueue: String = "",
+    val bracketText: String = "",
 )
 
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
-    val console = JudgeConsole()
+    private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
+    val console = JudgeConsole(delayStore = PrefsDelayStore(prefs))
     private val link = BridgeLink(viewModelScope)
+    private val ble = BleUart(app) { event ->
+        viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
+    }
+    private var transportWifi = true
     private val splitter = LineSplitter()
     private val finder = BridgeFinder(app)
-    private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
     private val gson = Gson()
     private val raceFile = File(app.filesDir, "race.json")
     private val rosterFile = File(app.filesDir, "roster.json")
@@ -217,6 +232,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun connect() {
+        if (prefs.getString("linkKind", "wifi") == "ble") connectBle() else connectWifi()
+    }
+
+    fun connectWifi() {
+        transportWifi = true
+        ble.close()
+        prefs.edit().putString("linkKind", "wifi").apply()
         userDisconnected = false
         phase = "connecting"
         console.demo = false
@@ -228,6 +250,26 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         savePrefs()
     }
 
+    fun connectBle() {
+        transportWifi = false
+        link.disconnect()
+        prefs.edit().putString("linkKind", "ble").apply()
+        userDisconnected = false
+        phase = "connecting"
+        console.demo = false
+        cancelDemo()
+        state.value = state.value.copy(linkTitle = "Поиск Bluetooth…", demo = false)
+        retryJob?.cancel()
+        ble.scan()
+        publish()
+    }
+
+    private fun transportReady() = if (transportWifi) link.ready else ble.ready
+
+    private fun transportSend(bytes: ByteArray) {
+        if (transportWifi) link.send(bytes) else ble.send(bytes)
+    }
+
     fun disconnect() {
         userDisconnected = true
         phase = "off"
@@ -235,6 +277,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         pingJob?.cancel()
         handshakeJob?.cancel()
         link.disconnect()
+        ble.close()
         console.onLinkLost()
         publish()
         savePrefs()
@@ -246,6 +289,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             userDisconnected = true
             phase = "off"
             link.disconnect()
+            ble.close()
             pingJob?.cancel()
             console.onLinkLost()
             console.sensorConfig = ru.fotofinish.splittime.protocol.SensorConfig(
@@ -605,8 +649,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 phase = "ready"
                 lastRx = System.currentTimeMillis()
                 console.onLinkReady()
-                startPing()
-                scheduleHandshake()
+                if (transportWifi || ble.bridge) {
+                    startPing()
+                    scheduleHandshake()
+                } else {
+                    viewModelScope.launch {
+                        delay(1_000)
+                        send(Cmd.query)
+                    }
+                }
                 publish()
             }
             is BridgeLink.Event.Bytes -> {
@@ -617,12 +668,18 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 lines.forEach { takeLine(it, burst) }
                 if (splitter.hasPending) {
                     tailJob = viewModelScope.launch {
-                        delay(3_000)
+                        delay(BleLink.tailFlushMs(transportWifi))
                         splitter.flush().forEach { takeLine(it, burst = false) }
                     }
                 }
             }
             is BridgeLink.Event.Failed -> {
+                if (!transportWifi && event.reason.contains("пробую Wi-Fi")) {
+                    connectWifi()
+                    console.banner = event.reason
+                    publish()
+                    return
+                }
                 phase = "connecting"
                 console.banner = "Мост по Wi-Fi недоступен (${event.reason}). Подключите телефон к сети «SplitTimeSBL»: Настройки → Wi-Fi."
                 console.onLinkLost()
@@ -678,7 +735,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             for ((at, cmd) in plan.sortedBy { it.first }) {
                 val wait = at - (System.currentTimeMillis() - started)
                 if (wait > 0) delay(wait)
-                if (!link.ready || console.demo) return@launch
+                if (!transportReady() || console.demo) return@launch
                 if (cmd == "@time") send("@time ${System.currentTimeMillis()}")
                 else send(cmd)
             }
@@ -690,14 +747,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         pingJob = viewModelScope.launch {
             while (isActive) {
                 delay(5_000)
-                if (!link.ready) continue
+                if (!transportReady()) continue
+                if (!transportWifi && !ble.bridge) continue
                 if (System.currentTimeMillis() - lastRx > 30_000) {
                     console.banner = "Мост не отвечает по Wi-Fi — переподключаюсь"
-                    link.disconnect()
+                    if (transportWifi) link.disconnect() else ble.close()
                     scheduleRetry(1_000)
                     return@launch
                 }
-                link.send("@ping\r\n".toByteArray())
+                transportSend("@ping\r\n".toByteArray())
             }
         }
     }
@@ -730,7 +788,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val toBridge = text.startsWith("@")
-        if (!link.ready) {
+        if (!transportReady()) {
             console.banner = "Нет подключения — команда не отправлена"
             return
         }
@@ -748,7 +806,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val ending = lineEnding().let { if (toBridge && it == LineEnding.NONE) "\r\n" else it.suffix }
-        link.send((text + ending).toByteArray())
+        transportSend((text + ending).toByteArray())
         console.noteSent(text)
     }
 
@@ -841,7 +899,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         state.value = UiState(
             linkTitle = when {
                 console.demo -> "Демо-режим"
-                phase == "ready" && link.ready -> "Подключено: $BRIDGE_NAME"
+                phase == "ready" && transportReady() -> "Подключено: $BRIDGE_NAME"
                 phase == "connecting" -> "Подключение к $BRIDGE_NAME…"
                 else -> "Не подключено"
             },
@@ -855,7 +913,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             variant = console.variant,
             demo = console.demo,
             canSend = console.canSendToSensor(),
-            linkReady = link.ready || console.demo,
+            linkReady = transportReady() || console.demo,
             undoText = console.undoText,
             banner = console.banner,
             warning = console.warning,
@@ -907,6 +965,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             voiceOn = voiceOn,
             pultOnline = console.pult.online,
             pultQueue = console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" },
+            bracketText = bracketText,
         )
         speakLatest()
     }
@@ -925,7 +984,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         ReadinessInput(
             phase = when {
                 console.demo -> "demo"
-                phase == "ready" && (link.ready || console.demo) -> "ready"
+                phase == "ready" && (transportReady() || console.demo) -> "ready"
                 phase == "connecting" -> "connecting"
                 else -> "off"
             },
@@ -1132,7 +1191,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshReadiness() {
-        if (!console.demo && (link.ready || console.demo)) {
+        if (!console.demo && (transportReady() || console.demo)) {
             sendSequence(listOf("@status", "@bat", "@loginfo", "@pult", "@pult R", Cmd.query, Cmd.battery), 350)
         }
         publish()
@@ -1363,7 +1422,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val here = console.bridgeState.targetOrNull
         val other = listOfNotNull(console.finishMac, console.startMac).firstOrNull { !it.equals(here, ignoreCase = true) }
         val why = SensorSwapJob.reject(
-            console.demo, link.ready || console.demo, console.observer,
+            console.demo, transportReady() || console.demo, console.observer,
             console.course.isEmpty(), console.pultOwnsStarts(),
             console.bridgeState.isConnected, here, other,
         )
@@ -1679,9 +1738,117 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun jsonString(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
 
+    private var bracketText = ""
+    private var bracket: Bracket? = null
+
+    fun applyScoreboard() {
+        val here = console.bridgeState.targetOrNull
+        val why = ScoreboardJob.reject(
+            console.demo, transportReady() || console.demo, console.observer,
+            console.course.isEmpty(), console.pultOwnsStarts(),
+            console.bridgeState.isConnected && here.equals(console.startMac, ignoreCase = true),
+            console.sensorConfig?.number, console.finishMac, here,
+        )
+        if (why != null || here == null || console.finishMac == null) {
+            console.banner = why ?: "Финишный датчик ещё не известен"
+            publish()
+            return
+        }
+        val job = ScoreboardJob(ScoreboardPlace.from(console.settings.board), here, console.finishMac!!)
+        viewModelScope.launch {
+            var commands = job.start()
+            val until = System.currentTimeMillis() + 60_000
+            while (commands.isNotEmpty() && job.phase != ScoreboardJob.Phase.DONE &&
+                job.phase != ScoreboardJob.Phase.FAILED && System.currentTimeMillis() < until
+            ) {
+                commands.forEach { send(it) }
+                when (job.phase) {
+                    ScoreboardJob.Phase.START_BOARD, ScoreboardJob.Phase.FINISH_BOARD -> {
+                        delay(900)
+                        send(Cmd.query)
+                        delay(1_500)
+                        commands = job.onConfig(console.sensorConfig?.board, console.sensorConfig?.number)
+                    }
+                    ScoreboardJob.Phase.FINISH_ID -> {
+                        delay(400)
+                        send(Cmd.query)
+                        delay(1_500)
+                        commands = job.onConfig(console.sensorConfig?.board, console.sensorConfig?.number)
+                    }
+                    ScoreboardJob.Phase.TO_FINISH, ScoreboardJob.Phase.TO_START -> {
+                        val want = if (job.phase == ScoreboardJob.Phase.TO_FINISH) job.finishMac else job.startMac
+                        val end = System.currentTimeMillis() + 12_000
+                        while (System.currentTimeMillis() < end &&
+                            !console.bridgeState.targetOrNull.equals(want, ignoreCase = true)
+                        ) delay(300)
+                        commands = if (console.bridgeState.targetOrNull.equals(want, ignoreCase = true)) {
+                            job.onLinked(console.bridgeState.targetOrNull)
+                        } else job.linkTimedOut()
+                    }
+                    else -> break
+                }
+            }
+            console.banner = job.success ?: job.failure ?: "Табло не настроено"
+            publish()
+        }
+    }
+
+    fun makeBracket(cross: Boolean) {
+        val order = console.results.filter { it.seconds != null && it.bib != null }
+            .groupBy { it.bib }
+            .entries
+            .sortedBy { it.value.minOf { row -> row.seconds ?: Double.MAX_VALUE } }
+            .mapNotNull { it.key }
+        val size = listOf(32, 16, 8, 4).firstOrNull { it <= order.size.coerceAtLeast(4) } ?: 4
+        val seeds = if (order.isEmpty()) roster.queue().map { it.bib } else order
+        bracket = Bracket.make(if (cross) KnockoutFormat.SNOWBOARD_CROSS else KnockoutFormat.PARALLEL, seeds, size)
+        bracketText = bracketLines(bracket!!)
+        publish()
+    }
+
+    private fun bracketLines(grid: Bracket): String {
+        val rounds = grid.rounds().joinToString("\n") { round ->
+            round.title + ": " + round.heats.joinToString("; ") { heat ->
+                heat.bibs.joinToString("–") { "№ ${Cmd.pad(it, 3)}" }.ifEmpty { "нет пары" } +
+                    (heat.ranking?.let { " → " + it.joinToString("–") } ?: "")
+            }
+        }
+        val places = grid.standings().joinToString("\n") { row ->
+            val place = row.place?.toString() ?: "·"
+            "$place  № ${Cmd.pad(row.bib, 3)}  ${row.stage}"
+        }
+        return grid.statusText + "\n" + rounds + if (places.isBlank()) "" else "\n" + places
+    }
+
+    fun exportReports() {
+        val title = console.competition?.name ?: console.variant.title
+        val who = { bib: Int -> roster.athlete(bib) }
+        val text = FederationProtocol.text(console.results, title, System.currentTimeMillis(), who)
+        val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+        File(dir, "Протокол_$stamp.txt").writeBytes(Windows1251.encode(text))
+        File(dir, "Тренировка_$stamp.xlsx").writeBytes(
+            TrainingWorkbook.xlsx(console.results, who, stamp, title),
+        )
+        File(dir, "Протокол_$stamp.pdf").writeBytes(
+            ProtocolPdf.bytes(ProtocolPdf.protocolLines(title, text), stamp),
+        )
+        console.banner = "Файлы в ${dir.absolutePath}: протокол Windows-1251, xlsx и pdf"
+        publish()
+    }
+
+    fun seenBib(lines: List<String>): Int? {
+        val known = roster.queue().map { it.bib }.toSet()
+        return ru.fotofinish.splittime.protocol.BibRecognition.pick(
+            ru.fotofinish.splittime.protocol.BibRecognition.numbers(lines),
+            known,
+        )
+    }
+
     override fun onCleared() {
         finder.stop()
         link.disconnect()
+        ble.close()
         editServer.stop()
         tts?.shutdown()
         runCatching { getApplication<Application>().stopService(Intent(getApplication(), BridgeKeepAlive::class.java)) }

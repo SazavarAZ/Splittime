@@ -497,12 +497,49 @@ object ResultDetector {
 }
 
 /**
+ * Хранилище опоры «@ts» между запусками. Ключи те же, что iOS `BridgeLineDelay`:
+ * base, lastMs, at, confirmed, boot («адрес#включение»).
+ */
+interface DelayStore {
+    fun long(key: String): Long?
+    fun double(key: String): Double?
+    fun boolean(key: String): Boolean
+    fun string(key: String): String?
+    fun putLong(key: String, value: Long)
+    fun putDouble(key: String, value: Double)
+    fun putBoolean(key: String, value: Boolean)
+    fun putString(key: String, value: String)
+    fun remove(key: String)
+}
+
+/** Память для тестов и для первого запуска без настроек. */
+class MemoryDelayStore : DelayStore {
+    private val longs = HashMap<String, Long>()
+    private val doubles = HashMap<String, Double>()
+    private val bools = HashMap<String, Boolean>()
+    private val strings = HashMap<String, String?>()
+
+    override fun long(key: String) = longs[key]
+    override fun double(key: String) = doubles[key]
+    override fun boolean(key: String) = bools[key] == true
+    override fun string(key: String) = strings[key]
+    override fun putLong(key: String, value: Long) { longs[key] = value }
+    override fun putDouble(key: String, value: Double) { doubles[key] = value }
+    override fun putBoolean(key: String, value: Boolean) { bools[key] = value }
+    override fun putString(key: String, value: String) { strings[key] = value }
+    override fun remove(key: String) {
+        longs.remove(key); doubles.remove(key); bools.remove(key); strings.remove(key)
+    }
+}
+
+/**
  * Опора «@ts» моста 2.8, как iOS `BridgeLineDelay`.
  * Задержка — сдвиг строки минус наименьший сдвиг. Опора подтверждена, когда две строки
  * с тем же наименьшим сдвигом пришли не одной пачкой (разнос не меньше 3 с).
- * Пока мост не назвал себя, прежняя опора не используется.
+ * Пока мост не назвал себя, прежняя опора не используется. Подтверждённая опора пишется
+ * в [store] и возвращается после нового запуска, только если это тот же мост и то же включение.
  */
-class LineDelay {
+class LineDelay(private val store: DelayStore? = null) {
     data class Sample(val at: Long, val offset: Double)
 
     private val samples = ArrayDeque<Sample>()
@@ -516,9 +553,31 @@ class LineDelay {
     var lastTrusted: Boolean = false
         private set
 
+    init {
+        val saved = store ?: null
+        val at = saved?.long(KEY_AT)
+        val base = saved?.double(KEY_BASE)
+        val id = saved?.string(KEY_BOOT)
+        if (saved != null && at != null && base != null && id != null &&
+            System.currentTimeMillis() - at < WINDOW_MS
+        ) {
+            held[id] = if (saved.boolean(KEY_OK)) {
+                listOf(Sample(at - CONFIRM_MS, base), Sample(at, base))
+            } else {
+                listOf(Sample(at, base))
+            }
+        }
+    }
+
     fun connected() {
         val name = boot
-        if (samples.isNotEmpty() && name != null) held[name] = samples.toList()
+        if (samples.isNotEmpty() && name != null) {
+            held[name] = samples.toList()
+            if (held.size > 4) {
+                val oldest = held.minBy { it.value.lastOrNull()?.at ?: Long.MIN_VALUE }.key
+                held.remove(oldest)
+            }
+        }
         samples.clear()
         boot = null
         lastMs = null
@@ -533,7 +592,9 @@ class LineDelay {
         if (boot != null && boot != id) samples.clear()
         if (boot != id) {
             held.remove(id)?.let { old ->
-                old.filter { now - it.at <= WINDOW_MS }.forEach { samples.addLast(it) }
+                val kept = (old + samples.toList()).filter { now - it.at <= WINDOW_MS }
+                samples.clear()
+                kept.forEach { samples.addLast(it) }
             }
         }
         boot = id
@@ -545,6 +606,8 @@ class LineDelay {
             boot?.let { held.remove(it) }
             samples.clear()
             boot = null
+            store?.remove(KEY_AT)
+            store?.remove(KEY_BOOT)
         }
         lastMs = ms
         pendingMs = ms
@@ -570,6 +633,14 @@ class LineDelay {
         val base = samples.minOf { it.offset }
         val near = samples.filter { it.offset - base < AGREE_S }
         if (near.size >= 2 && near.maxOf { it.at } - near.minOf { it.at } >= CONFIRM_MS) lastTrusted = true
+        store?.let { saved ->
+            saved.putDouble(KEY_BASE, base)
+            saved.putDouble(KEY_MS, ms.toDouble())
+            saved.putLong(KEY_AT, at)
+            saved.putBoolean(KEY_OK, lastTrusted)
+            val named = boot
+            if (named != null) saved.putString(KEY_BOOT, named) else saved.remove(KEY_BOOT)
+        }
         val delay = offset - base
         val delaySec = if (delay > MAX_DELAY_S) 0.0 else delay.coerceAtLeast(0.0)
         return at - (delaySec * 1000).toLong()
@@ -581,5 +652,10 @@ class LineDelay {
         const val CONFIRM_MS = 3_000L
         const val AGREE_S = 0.5
         const val MAX_DELAY_S = 120.0
+        const val KEY_BASE = "bridgeDelay.base"
+        const val KEY_MS = "bridgeDelay.lastMs"
+        const val KEY_AT = "bridgeDelay.at"
+        const val KEY_OK = "bridgeDelay.confirmed"
+        const val KEY_BOOT = "bridgeDelay.boot"
     }
 }

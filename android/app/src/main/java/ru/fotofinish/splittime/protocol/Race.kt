@@ -87,7 +87,10 @@ enum class PhoneRole(val storage: String, val title: String, val hint: String) {
  * Назначение финиша повторяет ядро iOS `RaceSession.finisherMatch` (допуск 2,5 с).
  * Старты пульта принимаются. Часы датчика, задержка «@ts», дорожки и журнал — как на iPhone.
  */
-class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
+class JudgeConsole(
+    delayStore: DelayStore? = null,
+    var clock: () -> Long = { System.currentTimeMillis() },
+) {
     var variant: RaceVariant = RaceVariant.SKI
     var settings: SensorSettings = SensorSettings()
     var demo: Boolean = false
@@ -159,7 +162,7 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
     private val skipSensorDnfUntil = ArrayDeque<Long>()
     private val recentlyFinished = ArrayDeque<Pair<Starter, Long>>()
     private val seenPultFinishes = ArrayDeque<Pair<String, Long>>()
-    private val delay = LineDelay()
+    private val delay = LineDelay(delayStore)
     private var pendingLog = false
     private var authRetried = false
     var undoText: String? = null

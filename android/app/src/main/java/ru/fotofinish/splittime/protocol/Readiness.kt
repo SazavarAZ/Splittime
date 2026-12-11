@@ -371,6 +371,8 @@ enum class ScoreboardPlace(val code: Int, val title: String) {
     START(2, "У старта"),
     BOTH(3, "У старта и у финиша");
 
+    val command: String get() = "#b$code"
+
     companion object {
         fun from(code: Int): ScoreboardPlace = entries.firstOrNull { it.code == code } ?: NONE
     }
