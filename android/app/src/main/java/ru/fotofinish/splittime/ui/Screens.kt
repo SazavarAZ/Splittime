@@ -152,6 +152,42 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
             dismissButton = { TextButton(onClick = { vm.answerOperator(false) }) { Text("Оставить себе", color = RaceColors.text) } },
         )
     }
+    if (ui.summary != null) {
+        val summary = ui.summary
+        val context = androidx.compose.ui.platform.LocalContext.current
+        AlertDialog(
+            onDismissRequest = vm::dismissSummary,
+            containerColor = RaceColors.card,
+            title = { Text("Итог тренировки", color = RaceColors.text) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    val best = summary.rows.firstOrNull { it.best != null }
+                    if (best != null) {
+                        Text("Лучшее время", color = RaceColors.secondary, fontSize = 12.sp)
+                        Text(ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(best.best!!), color = RaceColors.best, fontSize = 36.sp, fontWeight = FontWeight.Black)
+                        Text(best.label, color = RaceColors.text)
+                    }
+                    summary.rows.forEachIndexed { index, row ->
+                        val time = row.best?.let { ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(it) } ?: "—"
+                        Text("${index + 1}. ${row.label} — $time (${row.progressText})", color = RaceColors.text, fontSize = 14.sp)
+                    }
+                    if (summary.filePath.isNotEmpty()) {
+                        Text(summary.filePath, color = RaceColors.secondary, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT, summary.shareText)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(send, "Отправить родителям"))
+                }) { Text("Отправить родителям", color = RaceColors.accent) }
+            },
+            dismissButton = { TextButton(onClick = vm::dismissSummary) { Text("Готово", color = RaceColors.text) } },
+        )
+    }
     if (ui.federation != null) {
         AlertDialog(
             onDismissRequest = vm::hideFederation,
@@ -344,7 +380,7 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
                 )
             }
             Text(if (ui.logoCustom) "Логотип: свой" else "Логотип: встроенный", color = RaceColors.text)
-            Text("В PDF-протоколах. Длинная сторона своего файла — не больше 600 точек.", color = RaceColors.secondary, fontSize = 12.sp)
+            Text("В PDF-протоколах и на странице итога тренировки. Длинная сторона своего файла — не больше 600 точек.", color = RaceColors.secondary, fontSize = 12.sp)
             val pickLogo = androidx.activity.compose.rememberLauncherForActivityResult(
                 androidx.activity.result.contract.ActivityResultContracts.GetContent(),
             ) { uri -> if (uri != null) vm.setLogo(uri) }

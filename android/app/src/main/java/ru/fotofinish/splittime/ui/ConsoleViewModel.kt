@@ -170,6 +170,7 @@ data class UiState(
     val logoCustom: Boolean = false,
     val logoFailed: Boolean = false,
     val logoStamp: Int = 0,
+    val summary: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null,
 )
 
 /** Нерешённый заезд сетки, в который судья вписывает итог. */
@@ -188,6 +189,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     )
     private var logoFailed = false
     private var logoStamp = 0
+    private var summaryPage: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null
     private val benchmarks = AthleteBenchmark(
         read = { prefs.getString("athlete.benchmark", null) },
         write = { value ->
@@ -1023,6 +1025,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             logoCustom = logoFile().exists(),
             logoFailed = logoFailed,
             logoStamp = logoStamp,
+            summary = summaryPage,
         )
         speakLatest()
     }
@@ -1903,8 +1906,29 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun endTraining() {
-        val end = trainings.finish(System.currentTimeMillis(), trainingStart(), prefs.contains("training.end")) ?: return
+        if (console.role == PhoneRole.WATCH) return
+        val start = trainingStart()
+        val built = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
+            items = console.results,
+            mode = console.variant.title,
+            trainingStart = start,
+            name = { bib -> roster.athlete(bib)?.name.orEmpty() },
+            logoPng = logoBytes(),
+        )
+        val end = trainings.finish(System.currentTimeMillis(), start, prefs.contains("training.end")) ?: return
         prefs.edit().putLong("training.end", end).apply()
+        val page = built?.let { shareSummary(it) }
+        summaryPage = page?.let { written ->
+            val file = File(exportDir(), "Итог_${written.fileDay}.html")
+            file.writeText(written.html)
+            written.copy(filePath = file.absolutePath)
+        }
+        if (page != null && cloudReady()) publishSummary(page)
+        publish()
+    }
+
+    fun dismissSummary() {
+        summaryPage = null
         publish()
     }
 
@@ -2049,6 +2073,52 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             "$place  № ${Cmd.pad(row.bib, 3)}  ${row.stage}"
         }
         return grid.statusText + "\n" + rounds + if (places.isBlank()) "" else "\n" + places
+    }
+
+    private fun exportDir() = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
+
+    private fun cloudReady(): Boolean {
+        if (!prefs.getBoolean("cloud.on", false)) return false
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        val access = prefs.getString("cloud.key", "").orEmpty().trim()
+        val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
+        return bucket.isNotEmpty() && access.isNotEmpty() && secret.isNotEmpty()
+    }
+
+    private fun shareSummary(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page): ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page {
+        if (!cloudReady()) return page
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        val url = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveUrl(
+            bucket,
+            prefs.getString("cloud.folder", "live").orEmpty(),
+            page.fileDay,
+        )
+        return page.copy(shareText = page.text + "\n\nРезультаты и протокол: " + url)
+    }
+
+    private fun publishSummary(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page) {
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        val access = prefs.getString("cloud.key", "").orEmpty().trim()
+        val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
+        if (bucket.isEmpty() || access.isEmpty() || secret.isEmpty()) return
+        val folder = prefs.getString("cloud.folder", "live").orEmpty()
+        val key = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveKey(folder, page.fileDay)
+        val signed = S3Signer.put(bucket, key, page.html.toByteArray(Charsets.UTF_8), access, secret, amzNow())
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val conn = URL(signed.url).openConnection() as HttpURLConnection
+                conn.requestMethod = "PUT"
+                conn.setRequestProperty("Content-Type", "text/html; charset=utf-8")
+                conn.setRequestProperty("x-amz-acl", "public-read")
+                conn.setRequestProperty("x-amz-content-sha256", signed.payloadHash)
+                conn.setRequestProperty("x-amz-date", signed.amzDate)
+                conn.setRequestProperty("Authorization", signed.authorization)
+                conn.doOutput = true
+                conn.outputStream.use { it.write(signed.body) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }
     }
 
     fun exportReports() {

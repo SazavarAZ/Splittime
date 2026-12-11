@@ -12,14 +12,21 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.view.Surface
+import ru.fotofinish.splittime.protocol.StampFace
 import ru.fotofinish.splittime.protocol.VideoStamp
 import java.io.File
 
 /**
  * Впечатывает время заезда в кадры ролика, как `CourseVideoExport.stamp`.
- * Что писать и где — `VideoStamp`; здесь кадр берётся из файла и рисуется плашка.
+ * Что писать и где — `VideoStamp`. Шрифт — `StampFace`: TeX Gyre Heros Bold вместо HelveticaNeue-Bold.
  */
 object Mp4Stamp {
+    @Volatile
+    var typeface: Typeface? = null
+
+    fun load(assets: android.content.res.AssetManager) {
+        typeface = Typeface.createFromAsset(assets, StampFace.ASSET)
+    }
     fun burn(source: File, dest: File, originWall: Long, finishAt: Long, total: Double?): Boolean {
         if (!source.exists() || source.length() == 0L) return false
         dest.parentFile?.mkdirs()
@@ -66,7 +73,7 @@ object Mp4Stamp {
         val stamp = VideoStamp.label(width, total, finishAt, wall)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = stamp.fontPx.toFloat()
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            typeface = this@Mp4Stamp.typeface ?: Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
             color = Color.rgb((stamp.red * 255).toInt(), (stamp.green * 255).toInt(), (stamp.blue * 255).toInt())
         }

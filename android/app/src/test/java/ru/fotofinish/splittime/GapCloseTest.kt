@@ -17,8 +17,10 @@ import ru.fotofinish.splittime.protocol.LiveEdit
 import ru.fotofinish.splittime.protocol.LivePage
 import ru.fotofinish.splittime.protocol.PngRgb
 import ru.fotofinish.splittime.protocol.TeamLogo
+import ru.fotofinish.splittime.protocol.StampFace
 import ru.fotofinish.splittime.protocol.TrainingBounds
 import ru.fotofinish.splittime.protocol.TrainingLog
+import ru.fotofinish.splittime.protocol.TrainingSummaryPage
 import java.io.File
 import java.util.Calendar
 import ru.fotofinish.splittime.protocol.BibRecognition
@@ -459,6 +461,47 @@ class GapCloseTest {
         assertTrue(pdf.contains("/Im1 Do"))
         assertTrue(pdf.contains("1 0.48 0 rg"))
         assertEquals(64.0 * 484 / 560, ProtocolPdf.logoWidth(image), 0.001)
+    }
+
+    @Test
+    fun trainingPageCarriesTheClubLogoAndTheStampUsesHeros() {
+        val logo = File("src/main/res/raw/club_logo.png").readBytes()
+        val at = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 11, 18, 5, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val items = listOf(
+            entry(1, at, 7, 31.48),
+            entry(2, at + 60_000, 7, 30.0),
+            entry(3, at + 120_000, 8, 40.0),
+            ProtocolEntry(4, at + 180_000, 9, null, "DNS", "DNS", false, "", "лыжи", null, false),
+            entry(5, at + 200_000, 8, 33.0).copy(mode = "сноуборд"),
+        )
+        val page = TrainingSummaryPage.build(items, "лыжи", at, { bib -> if (bib == 7) "Иванов" else "" }, logo)
+        assertTrue(page != null)
+        assertEquals("31,48", TrainingSummaryPage.ruSeconds(31.48))
+        assertEquals("№ 007 · Иванов", page!!.rows.first { it.bib == 7 }.label)
+        assertEquals(30.0, page.rows.first { it.bib == 7 }.best!!, 0.001)
+        assertEquals(2, page.rows.first { it.bib == 7 }.attempts)
+        assertTrue(page.rows.none { it.bib == 9 })
+        assertTrue(page.html.contains("data:image/png;base64,"))
+        assertTrue(page.html.contains("class=\"logo\""))
+        assertTrue(page.html.contains("Лучшее время"))
+        assertTrue(page.html.contains("Ski&amp;Board Liberty"))
+        assertTrue(page.html.contains("protocol.pdf"))
+        assertTrue(page.text.startsWith("Тренировка "))
+        assertEquals(
+            "https://storage.yandexcloud.net/bucket/live/t/${page.fileDay}/index.html",
+            TrainingSummaryPage.archiveUrl("bucket", "live", page.fileDay),
+        )
+        val bare = TrainingSummaryPage.html("11 декабря 2026, 18:05", "лыжи", page.rows, null)
+        assertFalse(bare.contains("<img"))
+        val font = File("src/main/assets/fonts/texgyreheros-bold.otf")
+        assertTrue(font.exists())
+        assertTrue(String(font.readBytes(), Charsets.ISO_8859_1).contains("TeX Gyre Heros"))
+        assertEquals("fonts/texgyreheros-bold.otf", StampFace.ASSET)
+        assertEquals("HelveticaNeue-Bold", StampFace.IPHONE_FONT)
+        assertEquals("TeX Gyre Heros", StampFace.FAMILY)
     }
 
     private fun entry(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(
