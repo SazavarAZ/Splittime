@@ -1,0 +1,2168 @@
+package ru.fotofinish.splittime.ui
+
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.gson.Gson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ru.fotofinish.splittime.link.BleUart
+import ru.fotofinish.splittime.link.BridgeFinder
+import ru.fotofinish.splittime.link.BridgeLink
+import ru.fotofinish.splittime.link.EditServer
+import ru.fotofinish.splittime.link.PrefsDelayStore
+import ru.fotofinish.splittime.R
+import ru.fotofinish.splittime.protocol.AthleteBenchmark
+import ru.fotofinish.splittime.protocol.AthleteGoals
+import ru.fotofinish.splittime.protocol.PngRgb
+import ru.fotofinish.splittime.protocol.TeamLogo
+import ru.fotofinish.splittime.protocol.TrainingBounds
+import ru.fotofinish.splittime.protocol.TrainingLog
+import ru.fotofinish.splittime.protocol.Announcer
+import ru.fotofinish.splittime.protocol.BleLink
+import ru.fotofinish.splittime.protocol.Bracket
+import ru.fotofinish.splittime.protocol.KnockoutFormat
+import ru.fotofinish.splittime.protocol.Athlete
+import ru.fotofinish.splittime.protocol.BatteryForecast
+import ru.fotofinish.splittime.protocol.BRIDGE_NAME
+import ru.fotofinish.splittime.protocol.CheckState
+import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.Competition
+import ru.fotofinish.splittime.protocol.CompetitionRules
+import ru.fotofinish.splittime.protocol.DEFAULT_HOST
+import ru.fotofinish.splittime.protocol.EditorAccess
+import ru.fotofinish.splittime.protocol.ExternalSensor
+import ru.fotofinish.splittime.protocol.FederationProtocol
+import ru.fotofinish.splittime.protocol.FinishEdit
+import ru.fotofinish.splittime.protocol.FisTime
+import ru.fotofinish.splittime.protocol.Gender
+import ru.fotofinish.splittime.protocol.HeatEntry
+import ru.fotofinish.splittime.protocol.HeatOutcome
+import ru.fotofinish.splittime.protocol.JudgeConsole
+import ru.fotofinish.splittime.protocol.LivePage
+import ru.fotofinish.splittime.protocol.LineEnding
+import ru.fotofinish.splittime.protocol.LineSplitter
+import ru.fotofinish.splittime.protocol.LiveEdit
+import ru.fotofinish.splittime.protocol.OperatorGate
+import ru.fotofinish.splittime.protocol.RunComparison
+import ru.fotofinish.splittime.protocol.PersistedRace
+import ru.fotofinish.splittime.protocol.PhoneRole
+import ru.fotofinish.splittime.protocol.ProtocolEntry
+import ru.fotofinish.splittime.protocol.ProtocolPdf
+import ru.fotofinish.splittime.protocol.ScoreboardJob
+import ru.fotofinish.splittime.protocol.ScoreboardPlace
+import ru.fotofinish.splittime.protocol.PultCommands
+import ru.fotofinish.splittime.protocol.RaceVariant
+import ru.fotofinish.splittime.protocol.RadioCheck
+import ru.fotofinish.splittime.protocol.Readiness
+import ru.fotofinish.splittime.protocol.ReadinessCheck
+import ru.fotofinish.splittime.protocol.ReadinessInput
+import ru.fotofinish.splittime.protocol.S3Signer
+import ru.fotofinish.splittime.protocol.SensorAddresses
+import ru.fotofinish.splittime.protocol.SensorReply
+import ru.fotofinish.splittime.protocol.SensorSettings
+import ru.fotofinish.splittime.protocol.SensorSwapJob
+import ru.fotofinish.splittime.protocol.SessionPage
+import ru.fotofinish.splittime.protocol.Starter
+import ru.fotofinish.splittime.protocol.StartOutcome
+import ru.fotofinish.splittime.protocol.StoredRoster
+import ru.fotofinish.splittime.protocol.TelegramText
+import ru.fotofinish.splittime.protocol.TimeFormat
+import ru.fotofinish.splittime.protocol.TodayRoster
+import ru.fotofinish.splittime.protocol.TrainingWorkbook
+import ru.fotofinish.splittime.protocol.TrialRun
+import ru.fotofinish.splittime.protocol.Windows1251
+import ru.fotofinish.splittime.protocol.parseBridgeAddress
+import ru.fotofinish.splittime.protocol.pultVersionAtLeast
+import ru.fotofinish.splittime.link.BridgeKeepAlive
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.speech.tts.TextToSpeech
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import android.os.Handler
+import android.os.Looper
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.random.Random
+
+data class UiState(
+    val linkTitle: String = "Не подключено",
+    val bridgeTitle: String = "Состояние моста уточняется…",
+    val sensorLine: String = "",
+    val battery: String? = null,
+    val batteryLow: Boolean = false,
+    val course: List<Starter> = emptyList(),
+    val results: List<ProtocolEntry> = emptyList(),
+    val entry: String = "",
+    val variant: RaceVariant = RaceVariant.SKI,
+    val demo: Boolean = false,
+    val canSend: Boolean = false,
+    val linkReady: Boolean = false,
+    val undoText: String? = null,
+    val banner: String? = null,
+    val warning: String? = null,
+    val log: List<String> = emptyList(),
+    val devices: List<String> = emptyList(),
+    val foundBridges: List<String> = emptyList(),
+    val scanningSensors: Boolean = false,
+    val hostText: String = DEFAULT_HOST,
+    val password: String = "",
+    val settings: SensorSettings = SensorSettings(),
+    val lineEnding: LineEnding = LineEnding.CRLF,
+    val wifiInfo: String? = null,
+    val radio: String? = null,
+    val authFailed: Boolean = false,
+    val observer: Boolean = false,
+    val overrideBib: Int? = null,
+    val dnfBib: Int? = null,
+    val nextFinisher: Int? = null,
+    val role: PhoneRole = PhoneRole.START,
+    val queue: List<Athlete> = emptyList(),
+    val queueNext: Int? = null,
+    val shownBib: Int = 0,
+    val shownName: String? = null,
+    val readiness: List<ReadinessCheck> = emptyList(),
+    val blockers: List<ReadinessCheck> = emptyList(),
+    val readinessOpen: Boolean = false,
+    val pultBlocked: Boolean = false,
+    val pultLine: String? = null,
+    val radioBusy: Boolean = false,
+    val serviceLocked: Boolean = false,
+    val editAsk: String? = null,
+    val editRight: String? = null,
+    val athletes: List<Athlete> = emptyList(),
+    val todayBibs: Set<Int> = emptySet(),
+    val draftBib: String = "",
+    val draftLast: String = "",
+    val draftFirst: String = "",
+    val draftYear: String = "",
+    val draftGender: String = "М",
+    val trialText: String = "",
+    val lanes: List<String> = emptyList(),
+    val competitionLine: String = "",
+    val standings: String = "",
+    val operatorAsk: String? = null,
+    val federation: String? = null,
+    val voiceOn: Boolean = false,
+    val pultOnline: Boolean = false,
+    val pultQueue: String = "",
+    val bracketText: String = "",
+    val goalLine: String = "",
+    val benchmarkLine: String = "",
+    val benchmarkChoices: List<BenchmarkChoice> = emptyList(),
+    val trainingOpen: Boolean = false,
+    val heat: HeatDraft? = null,
+    val logoCustom: Boolean = false,
+    val logoFailed: Boolean = false,
+    val logoStamp: Int = 0,
+    val summary: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null,
+)
+
+/** Нерешённый заезд сетки, в который судья вписывает итог. */
+data class HeatDraft(val id: String, val title: String, val bibs: List<Int>, val parallel: Boolean)
+
+/** Строка выбора ориентира: 0 — «ровесник выберет приложение». */
+data class BenchmarkChoice(val bib: Int, val label: String)
+
+class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
+    private val trainings = TrainingLog(
+        read = { prefs.getString("training.past", null) },
+        write = { value ->
+            prefs.edit().apply { if (value == null) remove("training.past") else putString("training.past", value) }.apply()
+        },
+    )
+    private var logoFailed = false
+    private var logoStamp = 0
+    private var summaryPage: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null
+    private val benchmarks = AthleteBenchmark(
+        read = { prefs.getString("athlete.benchmark", null) },
+        write = { value ->
+            prefs.edit().apply { if (value == null) remove("athlete.benchmark") else putString("athlete.benchmark", value) }.apply()
+        },
+    )
+    private val goals = AthleteGoals(
+        read = { prefs.getString(it, null) },
+        write = { key, value ->
+            prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+        },
+    )
+    val console = JudgeConsole(delayStore = PrefsDelayStore(prefs))
+    private val link = BridgeLink(viewModelScope)
+    private val ble = BleUart(app) { event ->
+        viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
+    }
+    private var transportWifi = true
+    private val splitter = LineSplitter()
+    private val finder = BridgeFinder(app)
+    private val gson = Gson()
+    private val raceFile = File(app.filesDir, "race.json")
+    private val rosterFile = File(app.filesDir, "roster.json")
+    val roster = TodayRoster()
+    private val editors = EditorAccess()
+    private lateinit var accessKey: String
+    private lateinit var editorKey: String
+    private val editServer = EditServer { raw -> onEditRequest(raw) }
+
+    var state = androidx.compose.runtime.mutableStateOf(UiState())
+        private set
+
+    private var entry = ""
+    private var passwordDraft = ""
+    private var pendingSetPass: String? = null
+    private var userDisconnected = false
+    private var phase = "off"
+    private var lastRx = 0L
+    private var pingJob: Job? = null
+    private var retryJob: Job? = null
+    private var tailJob: Job? = null
+    private var resetJob: Job? = null
+    private var handshakeJob: Job? = null
+    private val demoRuns = ArrayList<DemoRun>()
+    private var demoSerial = 0
+    private val bridges = LinkedHashMap<String, BridgeFinder.Found>()
+    private var radio: RadioCheck = RadioCheck.Idle
+    private var radioBusy = false
+    private var radioSamples = ArrayList<Int>()
+    private var radioLines = 0
+    private var radioJob: Job? = null
+    private var radioAutoAt = 0L
+    private var startOverride = HashSet<String>()
+    private var pultOverride = false
+    private var allowPultStart = false
+    private var helloJob: Job? = null
+    private var editRight: String? = null
+    private var readinessOpen = false
+    private var draftBib = ""
+    private var draftLast = ""
+    private var draftFirst = ""
+    private var draftYear = ""
+    private var draftGender = "М"
+    private val forecast = BatteryForecast()
+    private var voiceOn = false
+    private var spokenId = 0L
+    private var tts: TextToSpeech? = null
+    private var federation: String? = null
+    private var compName = "Слалом"
+
+    private data class DemoRun(val id: Long, val job: Job)
+
+    init {
+        load()
+        link.listener = { event ->
+            viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
+        }
+        if (!userDisconnected && !console.demo) {
+            viewModelScope.launch {
+                delay(500)
+                if (!userDisconnected && !console.demo) connect()
+            }
+        }
+        if (console.role == PhoneRole.START) {
+            runCatching { editServer.start() }
+        }
+        runCatching {
+            getApplication<Application>().startForegroundService(Intent(getApplication(), BridgeKeepAlive::class.java))
+        }
+        publish()
+    }
+
+    fun connect() {
+        if (prefs.getString("linkKind", "wifi") == "ble") connectBle() else connectWifi()
+    }
+
+    fun connectWifi() {
+        transportWifi = true
+        ble.close()
+        prefs.edit().putString("linkKind", "wifi").apply()
+        userDisconnected = false
+        phase = "connecting"
+        console.demo = false
+        cancelDemo()
+        val (host, port) = parseBridgeAddress(prefs.getString("host", DEFAULT_HOST).orEmpty())
+        state.value = state.value.copy(linkTitle = "Подключение к $BRIDGE_NAME…", demo = false)
+        retryJob?.cancel()
+        link.connect(host, port)
+        savePrefs()
+    }
+
+    fun connectBle() {
+        transportWifi = false
+        link.disconnect()
+        prefs.edit().putString("linkKind", "ble").apply()
+        userDisconnected = false
+        phase = "connecting"
+        console.demo = false
+        cancelDemo()
+        state.value = state.value.copy(linkTitle = "Поиск Bluetooth…", demo = false)
+        retryJob?.cancel()
+        ble.scan()
+        publish()
+    }
+
+    private fun transportReady() = if (transportWifi) link.ready else ble.ready
+
+    private fun transportSend(bytes: ByteArray) {
+        if (transportWifi) link.send(bytes) else ble.send(bytes)
+    }
+
+    fun disconnect() {
+        userDisconnected = true
+        phase = "off"
+        retryJob?.cancel()
+        pingJob?.cancel()
+        handshakeJob?.cancel()
+        link.disconnect()
+        ble.close()
+        console.onLinkLost()
+        publish()
+        savePrefs()
+    }
+
+    fun setDemo(on: Boolean) {
+        console.demo = on
+        if (on) {
+            userDisconnected = true
+            phase = "off"
+            link.disconnect()
+            ble.close()
+            pingJob?.cancel()
+            console.onLinkLost()
+            console.sensorConfig = ru.fotofinish.splittime.protocol.SensorConfig(
+                group = "0001", number = 1, total = 2, version = "3.3", board = 0,
+                battery = 3.92, mode = 0, isAuto = false, external = 1,
+            )
+            console.banner = null
+        } else {
+            cancelDemo()
+            console.sensorConfig = null
+            connect()
+        }
+        publish()
+        savePrefs()
+    }
+
+    fun press(key: String) {
+        entry = when (key) {
+            "C" -> ""
+            "⌫" -> entry.dropLast(1)
+            else -> {
+                val base = if (entry.length >= 3) "" else entry
+                base + key
+            }
+        }
+        publish()
+    }
+
+    fun pickBib(bib: Int) {
+        entry = bib.toString()
+        publish()
+    }
+
+    fun start(force: Boolean = false) {
+        if (console.role != PhoneRole.START) return
+        if (!force && readinessBlocked()) return
+        if (!force && console.pultOwnsStarts() && !pultOverride) return
+        val bib = armedBib()
+        console.acceptPultStart = pultOverride
+        val outcome = console.planStart(bib, force)
+        console.acceptPultStart = false
+        when (outcome) {
+            is StartOutcome.Rejected -> console.banner = outcome.reason
+            is StartOutcome.NeedOverride -> {
+                publish()
+                state.value = state.value.copy(overrideBib = outcome.runningBib)
+                return
+            }
+            is StartOutcome.Send -> {
+                entry = ""
+                val bypass = pultOverride
+                pultOverride = false
+                viewModelScope.launch {
+                    if (bypass) allowPultStart = true
+                    outcome.commands.forEachIndexed { i, cmd ->
+                        if (i > 0) delay(400)
+                        send(cmd)
+                        publish()
+                    }
+                    allowPultStart = false
+                }
+            }
+        }
+        publish()
+        saveRace()
+    }
+
+    fun confirmOverride() {
+        val bib = state.value.overrideBib ?: return
+        state.value = state.value.copy(overrideBib = null)
+        entry = bib.toString()
+        start(force = true)
+    }
+
+    fun dismissOverride() {
+        state.value = state.value.copy(overrideBib = null)
+    }
+
+    fun askDnf(bib: Int) {
+        state.value = state.value.copy(dnfBib = bib)
+    }
+
+    fun dismissDnf() {
+        state.value = state.value.copy(dnfBib = null)
+    }
+
+    fun confirmDnf() {
+        val bib = state.value.dnfBib ?: return
+        state.value = state.value.copy(dnfBib = null)
+        if (console.role == PhoneRole.WATCH) return
+        if (finishEditsRemotely()) {
+            postEdit(FinishEdit(action = "dnf", bib = bib, by = editorName()))
+            return
+        }
+        if (console.demo) cancelDemoAt(bib)
+        val cmds = console.recordDnf(bib)
+        if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
+        scheduleIdleReset()
+        publish()
+        saveRace()
+    }
+
+    fun didNotStart() {
+        val bib = state.value.dnfBib ?: return
+        state.value = state.value.copy(dnfBib = null)
+        if (console.role == PhoneRole.WATCH) return
+        if (finishEditsRemotely()) {
+            console.banner = "«Не стартовал» с финиша в протокол старта не уходит: такой правки в обмене телефонов нет."
+            publish()
+            return
+        }
+        if (console.demo) cancelDemoAt(bib)
+        val cmds = console.didNotStart(bib)
+        sendSequence(cmds)
+        scheduleIdleReset()
+        publish()
+        saveRace()
+    }
+
+    fun manualFinish(bib: Int) {
+        if (console.role == PhoneRole.WATCH) return
+        if (finishEditsRemotely()) {
+            console.banner = "Время финиша пишет стартовый телефон по лучу. С этого телефона после разрешения можно поставить DNF."
+            publish()
+            return
+        }
+        if (console.demo) cancelDemoAt(bib)
+        val cmds = console.manualFinish(bib)
+        if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
+        scheduleIdleReset()
+        publish()
+        saveRace()
+    }
+
+    fun undo() {
+        resetJob?.cancel()
+        val cmds = console.undo()
+        sendSequence(cmds)
+        publish()
+        saveRace()
+    }
+
+    fun resetSensor() {
+        if (!console.resetAllowed()) {
+            console.banner = if (console.pultOwnsStarts()) {
+                "Пульт ведёт старты: «Сброс», «Старт готов» и «Лазер» закрыты. Сбросить можно на пульте — «C», держать 2 с."
+            } else {
+                "С этого телефона сброс не уходит"
+            }
+            publish()
+            return
+        }
+        resetJob?.cancel()
+        val cmds = console.clearCourse()
+        sendSequence(cmds)
+        if (console.demo) cancelDemo()
+        publish()
+        saveRace()
+    }
+
+    fun sendCommand(command: String) {
+        if (console.pultOwnsStarts() && disturbsPult(command)) {
+            console.banner = "Пульт ведёт старты: «Сброс», «Старт готов» и «Лазер» закрыты. Сбросить можно на пульте — «C», держать 2 с."
+            publish()
+            return
+        }
+        send(command)
+        publish()
+    }
+
+    fun sendSequencePublic(commands: List<String>) {
+        sendSequence(commands)
+        publish()
+    }
+
+    fun applyMode() {
+        val cmds = console.applyMode()
+        if (cmds.isEmpty()) {
+            publish()
+            return
+        }
+        sendSequence(cmds)
+        viewModelScope.launch {
+            delay(400L * cmds.size + 400)
+            send(Cmd.query)
+            publish()
+        }
+    }
+
+    fun setVariant(variant: RaceVariant) {
+        console.variant = variant
+        publish()
+        savePrefs()
+    }
+
+    fun updateSettings(settings: SensorSettings) {
+        console.settings = settings
+        publish()
+        savePrefs()
+    }
+
+    fun setHost(text: String) {
+        prefs.edit().putString("host", text.trim()).apply()
+        publish()
+    }
+
+    fun setPassword(text: String) {
+        passwordDraft = text
+        publish()
+    }
+
+    fun login() {
+        if (passwordDraft.isNotEmpty() && passwordDraft.length < 6) {
+            console.banner = "Пароль моста — не короче 6 символов"
+            publish()
+            return
+        }
+        console.password = passwordDraft
+        console.rejectedPassword = null
+        savePrefs()
+        send("@auth ${console.password}")
+        publish()
+    }
+
+    fun setBridgePassword() {
+        if (passwordDraft.length < 6) {
+            console.banner = "Пароль моста — не короче 6 символов"
+            publish()
+            return
+        }
+        pendingSetPass = passwordDraft
+        send("@setpass $passwordDraft")
+        publish()
+    }
+
+    fun setLineEnding(ending: LineEnding) {
+        prefs.edit().putString("ending", ending.name).apply()
+        publish()
+    }
+
+    fun sendClock() {
+        if (console.course.isNotEmpty() || console.pultOwnsStarts() || console.role == PhoneRole.WATCH) {
+            console.banner = if (console.pultOwnsStarts()) {
+                "Время на датчик не ставлю: пульт ведёт старты — дождитесь пустой очереди и трассы"
+            } else if (console.role == PhoneRole.WATCH) {
+                "Время на датчик не ставлю: роль «Я смотрю»"
+            } else {
+                "Время на датчик не ставлю: идёт забег"
+            }
+            publish()
+            return
+        }
+        console.beginClock()
+        viewModelScope.launch { runClock() }
+        publish()
+    }
+
+    private suspend fun runClock() {
+        if (console.course.isNotEmpty() || console.pultOwnsStarts()) {
+            console.clockPhase = "notSet"
+            publish()
+            return
+        }
+        send(Cmd.reset)
+        delay(2_000)
+        if (console.course.isNotEmpty() || console.pultOwnsStarts()) {
+            console.clockPhase = "notSet"
+            console.banner = "Время на датчик не ставлю: начались старты — поставьте, когда трасса и очередь пульта пусты"
+            publish()
+            return
+        }
+        send(Cmd.date(System.currentTimeMillis()))
+        delay(Cmd.clockTimeDelay(System.currentTimeMillis()))
+        send(Cmd.time(System.currentTimeMillis()))
+        delay(5_000)
+        if (console.clockNeedsRetry) {
+            console.clockNeedsRetry = false
+            delay(3_000)
+            runClock()
+            return
+        }
+        if (console.clockPhase == "refused") {
+            publish()
+            return
+        }
+        console.clockAccepted()
+        val total = console.sensorConfig?.total ?: 2
+        if (total >= 2 && console.course.isEmpty() && !console.pultOwnsStarts() && !console.demo) {
+            console.clockSync = "running"
+            publish()
+            send(Cmd.sync)
+            delay(5_000)
+            if (console.course.isEmpty() && !console.pultOwnsStarts()) send(Cmd.reset)
+            console.clockSync = "sent"
+        }
+        publish()
+    }
+
+    fun deleteResult(id: Long) {
+        console.deleteResult(id)
+        publish()
+        saveRace()
+    }
+
+    fun dismissBanner() {
+        console.banner = null
+        console.warning = null
+        publish()
+    }
+
+    fun scanSensors() {
+        console.devices.clear()
+        send("@scan")
+        publish()
+    }
+
+    fun connectSensor(mac: String) {
+        send("@connect $mac")
+    }
+
+    fun disconnectSensor() {
+        send("@disconnect")
+    }
+
+    fun browseBridges() {
+        bridges.clear()
+        finder.start(
+            onFound = { found ->
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    bridges[found.name] = found
+                    publish()
+                }
+            },
+            onLost = { name ->
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    bridges.remove(name)
+                    publish()
+                }
+            },
+        )
+    }
+
+    fun useFoundBridge(name: String) {
+        val found = bridges[name] ?: return
+        val text = if (found.port == 8888) found.host else "${found.host}:${found.port}"
+        prefs.edit().putString("host", text).apply()
+        connect()
+    }
+
+    fun stopBrowse() {
+        finder.stop()
+    }
+
+    private fun onLink(event: BridgeLink.Event) {
+        when (event) {
+            BridgeLink.Event.Ready -> {
+                phase = "ready"
+                lastRx = System.currentTimeMillis()
+                console.onLinkReady()
+                if (transportWifi || ble.bridge) {
+                    startPing()
+                    scheduleHandshake()
+                } else {
+                    viewModelScope.launch {
+                        delay(1_000)
+                        send(Cmd.query)
+                    }
+                }
+                publish()
+            }
+            is BridgeLink.Event.Bytes -> {
+                lastRx = System.currentTimeMillis()
+                tailJob?.cancel()
+                val lines = splitter.append(event.data)
+                val burst = lines.count { !it.startsWith("@") } >= 2
+                lines.forEach { takeLine(it, burst) }
+                if (splitter.hasPending) {
+                    tailJob = viewModelScope.launch {
+                        delay(BleLink.tailFlushMs(transportWifi))
+                        splitter.flush().forEach { takeLine(it, burst = false) }
+                    }
+                }
+            }
+            is BridgeLink.Event.Failed -> {
+                if (!transportWifi && event.reason.contains("пробую Wi-Fi")) {
+                    connectWifi()
+                    console.banner = event.reason
+                    publish()
+                    return
+                }
+                phase = "connecting"
+                console.banner = "Мост по Wi-Fi недоступен (${event.reason}). Подключите телефон к сети «SplitTimeSBL»: Настройки → Wi-Fi."
+                console.onLinkLost()
+                publish()
+                scheduleRetry(3_000)
+            }
+            BridgeLink.Event.Closed -> {
+                if (!userDisconnected && !console.demo) {
+                    phase = "connecting"
+                    console.banner = "Связь с мостом по Wi-Fi потеряна — переподключаюсь"
+                    console.onLinkLost()
+                    publish()
+                    scheduleRetry(2_000)
+                }
+            }
+        }
+    }
+
+    private fun takeLine(line: String, burst: Boolean) {
+        if (pendingSetPass != null && line.startsWith("@err")) pendingSetPass = null
+        if (pendingSetPass != null && line.startsWith("@ok")) {
+            val body = line.removePrefix("@ok").trim()
+            if (body != "time" && !body.startsWith("diag") && body != "operator" && body != "observer" && !body.startsWith("share")) {
+                console.password = pendingSetPass!!
+                console.rejectedPassword = null
+                passwordDraft = console.password
+                pendingSetPass = null
+                savePrefs()
+            }
+        }
+        if (radioBusy && Readiness.isRadioTestLine(line)) {
+            radioLines += 1
+            val reply = SensorReply.parse(line)
+            if (reply is SensorReply.Radio) radioSamples += reply.rssi
+        }
+        val follow = console.ingest(line, burst)
+        if (!console.pultOwnsStarts()) pultOverride = false
+        maybeAutoRadio()
+        maybeAskHello()
+        follow.forEach { cmd ->
+            if (cmd == "@time") send("@time ${System.currentTimeMillis()}")
+            else send(cmd)
+        }
+        publish()
+        saveRace()
+    }
+
+    private fun scheduleHandshake() {
+        handshakeJob?.cancel()
+        val plan = console.readyCommands()
+        handshakeJob = viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            for ((at, cmd) in plan.sortedBy { it.first }) {
+                val wait = at - (System.currentTimeMillis() - started)
+                if (wait > 0) delay(wait)
+                if (!transportReady() || console.demo) return@launch
+                if (cmd == "@time") send("@time ${System.currentTimeMillis()}")
+                else send(cmd)
+            }
+        }
+    }
+
+    private fun startPing() {
+        pingJob?.cancel()
+        pingJob = viewModelScope.launch {
+            while (isActive) {
+                delay(5_000)
+                if (!transportReady()) continue
+                if (!transportWifi && !ble.bridge) continue
+                if (System.currentTimeMillis() - lastRx > 30_000) {
+                    console.banner = "Мост не отвечает по Wi-Fi — переподключаюсь"
+                    if (transportWifi) link.disconnect() else ble.close()
+                    scheduleRetry(1_000)
+                    return@launch
+                }
+                transportSend("@ping\r\n".toByteArray())
+            }
+        }
+    }
+
+    private fun scheduleRetry(ms: Long) {
+        if (userDisconnected || console.demo) return
+        pingJob?.cancel()
+        retryJob?.cancel()
+        retryJob = viewModelScope.launch {
+            delay(ms)
+            if (!userDisconnected && !console.demo) connect()
+        }
+    }
+
+    private fun send(command: String) {
+        var text = command.trim()
+        if (text.isEmpty()) return
+        if (text.startsWith("@")) {
+            val gated = OperatorGate.bridgeCommand(text, console.bridgePhones, console.observer)
+            if (gated == null) {
+                console.banner = "На мосту несколько телефонов, оператор — другой. Сначала «Стать оператором»."
+                publish()
+                return
+            }
+            text = gated
+        }
+        if (console.demo) {
+            console.noteSent(text)
+            demoRespond(text)
+            return
+        }
+        val toBridge = text.startsWith("@")
+        if (!transportReady()) {
+            console.banner = "Нет подключения — команда не отправлена"
+            return
+        }
+        if (!toBridge && !console.canSendToSensor()) {
+            console.banner = if (console.observer) "Команды датчику шлёт другой телефон"
+            else "Мост не подключён к датчику — команда не отправлена"
+            return
+        }
+        if (!toBridge && console.pultOwnsStarts() && !allowPultStart && disturbsPult(text)) {
+            console.banner = "Пульт ведёт старты — команду не отправляю, она сняла бы его взвод"
+            return
+        }
+        if (!toBridge && text.equals(Cmd.reset, ignoreCase = true) && console.pultOwnsStarts()) {
+            console.banner = "Пульт ведёт старты — сброс не отправляю"
+            return
+        }
+        val ending = lineEnding().let { if (toBridge && it == LineEnding.NONE) "\r\n" else it.suffix }
+        transportSend((text + ending).toByteArray())
+        console.noteSent(text)
+    }
+
+    private fun sendSequence(commands: List<String>, interval: Long = 400) {
+        if (commands.isEmpty()) return
+        viewModelScope.launch {
+            commands.forEachIndexed { i, cmd ->
+                if (i > 0) delay(interval)
+                send(cmd)
+                publish()
+            }
+        }
+    }
+
+    private fun demoRespond(cmd: String) {
+        viewModelScope.launch {
+            delay(250)
+            when (cmd) {
+                Cmd.sync -> {
+                    demoSerial += 1
+                    val number = demoSerial
+                    delay(750)
+                    val stamp = SimpleDateFormat("yy/MM/dd  HH-mm-ss", Locale.US).format(Date())
+                    console.ingest("Start $number: $stamp")
+                    val runMs = Random.nextLong(25_000, 45_000)
+                    val id = System.nanoTime()
+                    val job = viewModelScope.launch {
+                        delay(runMs)
+                        demoRuns.removeAll { it.id == id }
+                        console.ingest(TimeFormat.demoFin(runMs / 1000.0))
+                        publish()
+                        saveRace()
+                    }
+                    demoRuns += DemoRun(id, job)
+                }
+                Cmd.reset -> {
+                    cancelDemo()
+                    console.ingest("Ok")
+                }
+                Cmd.dnf -> {
+                    demoRuns.removeFirstOrNull()?.job?.cancel()
+                    console.ingest("DNF")
+                }
+                Cmd.battery -> console.ingest("Vbat= 3.92")
+                Cmd.version -> console.ingest("ver=3.3")
+                Cmd.query -> console.ingest("z: !=0001_i=1-2_ver=3.3_b=0_Vbat=3.92_n=0_p=6_o=1_h=2_f=0_a=h")
+                else -> if (cmd.startsWith("@")) console.ingest("@err в демо-режиме моста нет") else console.ingest("Ok")
+            }
+            publish()
+            saveRace()
+        }
+    }
+
+    private fun cancelDemo() {
+        demoRuns.forEach { it.job.cancel() }
+        demoRuns.clear()
+    }
+
+    /** Демо-финиш сам приходит через 25–45 с. Кнопка судьи отменяет заезд с тем же местом в очереди. */
+    private fun cancelDemoAt(bib: Int) {
+        val index = console.course.indexOfFirst { it.bib == bib }
+        if (index in demoRuns.indices) demoRuns.removeAt(index).job.cancel()
+    }
+
+    private fun scheduleIdleReset() {
+        resetJob?.cancel()
+        if (console.course.isNotEmpty() || console.variant == RaceVariant.TURN || console.demo) return
+        if (!console.resetAllowed()) return
+        resetJob = viewModelScope.launch {
+            delay(5_500)
+            if (console.course.isEmpty() && console.variant != RaceVariant.TURN && !console.demo) send(Cmd.reset)
+        }
+    }
+
+    private fun lineEnding(): LineEnding = LineEnding.fromStored(prefs.getString("ending", LineEnding.CRLF.name))
+
+    private fun publish() {
+        console.refreshUndo()
+        val cfg = console.sensorConfig
+        val sensorLine = buildString {
+            if (cfg != null) {
+                append(cfg.roleTitle)
+                cfg.idText?.let { append(" · ").append(it) }
+                cfg.version?.let { append(" · v").append(it) }
+                cfg.battery?.let { append(" · ").append("%.2f В".format(it)) }
+                TimerModeTitle(cfg.mode)?.let { append(" · ").append(it) }
+            }
+        }
+        val host = prefs.getString("host", DEFAULT_HOST).orEmpty().ifEmpty { DEFAULT_HOST }
+        state.value = UiState(
+            linkTitle = when {
+                console.demo -> "Демо-режим"
+                phase == "ready" && transportReady() -> "Подключено: $BRIDGE_NAME"
+                phase == "connecting" -> "Подключение к $BRIDGE_NAME…"
+                else -> "Не подключено"
+            },
+            bridgeTitle = if (console.demo) "Демо: ответы датчика имитируются" else console.bridgeState.title,
+            sensorLine = sensorLine,
+            battery = console.bridgeBattery?.text,
+            batteryLow = console.bridgeBattery?.isLow == true,
+            course = console.course.toList(),
+            results = console.results.toList(),
+            entry = entry,
+            variant = console.variant,
+            demo = console.demo,
+            canSend = console.canSendToSensor(),
+            linkReady = transportReady() || console.demo,
+            undoText = console.undoText,
+            banner = console.banner,
+            warning = console.warning,
+            log = console.log.toList().asReversed(),
+            devices = console.devices.map { "${it.name}  ${it.mac}  ${it.rssi}" },
+            foundBridges = bridges.keys.toList(),
+            scanningSensors = console.scanning,
+            hostText = host,
+            password = passwordDraft,
+            settings = console.settings,
+            lineEnding = lineEnding(),
+            wifiInfo = console.wifiInfo,
+            radio = console.radioText,
+            authFailed = console.authFailed,
+            observer = console.observer,
+            overrideBib = state.value.overrideBib,
+            dnfBib = state.value.dnfBib,
+            nextFinisher = console.nextFinisher(),
+            role = console.role,
+            queue = roster.queue(),
+            queueNext = roster.nextBib(console.course.map { it.bib }.toSet()),
+            shownBib = armedBib(),
+            shownName = roster.athlete(armedBib())?.name?.ifBlank { null },
+            readiness = readinessNow(),
+            blockers = if (readinessBlocked()) currentBlockers() else emptyList(),
+            readinessOpen = readinessOpen,
+            pultBlocked = console.role == PhoneRole.START && console.pultOwnsStarts() && !pultOverride,
+            pultLine = console.pult.courseLabel(),
+            radioBusy = radioBusy,
+            serviceLocked = console.pultOwnsStarts() || console.role == PhoneRole.WATCH,
+            editAsk = editors.pendingName,
+            editRight = editRight,
+            athletes = roster.master.toList(),
+            todayBibs = roster.today.map { it.bib }.toSet(),
+            draftBib = draftBib,
+            draftLast = draftLast,
+            draftFirst = draftFirst,
+            draftYear = draftYear,
+            draftGender = draftGender,
+            trialText = trialLabel(),
+            lanes = console.heat.lanes.map { lane ->
+                val mark = lane.text ?: "ждёт"
+                "${console.heat.name(lane.id)} № ${Cmd.pad(lane.bib, 3)} · $mark"
+            },
+            competitionLine = console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }.orEmpty(),
+            standings = standingsText(),
+            operatorAsk = console.operatorRequest,
+            federation = federation,
+            voiceOn = voiceOn,
+            pultOnline = console.pult.online,
+            pultQueue = console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" },
+            bracketText = bracketText,
+            goalLine = goalCaption(),
+            benchmarkLine = benchmarkCaption(),
+            benchmarkChoices = benchmarkChoices(),
+            trainingOpen = trainingOpen(),
+            heat = openHeat(),
+            logoCustom = logoFile().exists(),
+            logoFailed = logoFailed,
+            logoStamp = logoStamp,
+            summary = summaryPage,
+        )
+        speakLatest()
+    }
+
+    private fun armedBib(): Int {
+        if (entry.isNotEmpty()) return entry.toIntOrNull() ?: 0
+        val comp = console.competition
+        if (comp != null && !comp.ended) {
+            val next = CompetitionRules.waiting(comp, console.results, console.course.map { it.bib })
+            if (next.isNotEmpty()) return next.first()
+        }
+        return roster.nextBib(console.course.map { it.bib }.toSet()) ?: 0
+    }
+
+    private fun readinessNow(): List<ReadinessCheck> = Readiness.checks(
+        ReadinessInput(
+            phase = when {
+                console.demo -> "demo"
+                phase == "ready" && (transportReady() || console.demo) -> "ready"
+                phase == "connecting" -> "connecting"
+                else -> "off"
+            },
+            linkName = BRIDGE_NAME,
+            authFailed = console.authFailed,
+            bridgeKnown = console.bridgeState !is ru.fotofinish.splittime.protocol.BridgeSensorState.Unknown,
+            bridgeConnected = console.bridgeState.isConnected,
+            bridgeTarget = console.bridgeState.targetOrNull,
+            sensor = console.sensorConfig,
+            variant = console.variant,
+            courseEmpty = console.course.isEmpty(),
+            canSend = console.canSendToSensor(),
+            watching = console.role == PhoneRole.WATCH,
+            pultOwns = console.pultOwnsStarts(),
+            boardSetting = console.settings.board,
+            radio = radio,
+            startMac = console.startMac,
+            finishMac = console.finishMac,
+            sensorVolts = console.sensorBattery,
+            bridgeBattery = console.bridgeBattery,
+            bridgeForecast = console.bridgeBattery?.let { battery ->
+                forecast.record("bridge", battery.percent.toDouble(), battery.charging, System.currentTimeMillis())
+                forecast.text("bridge", System.currentTimeMillis())
+            },
+            phonePercent = phoneBattery()?.first,
+            phoneCharging = phoneBattery()?.second == true,
+            phoneForecast = phoneBattery()?.let { (percent, charging) ->
+                forecast.record("phone", percent.toDouble(), charging, System.currentTimeMillis())
+                forecast.text("phone", System.currentTimeMillis())
+            },
+            pultKnown = console.pult.known,
+            pultOnline = console.pult.online,
+            pultInUse = console.pult.known,
+            pultBatteryText = console.pult.millivolts?.let { mv ->
+                val charging = console.pult.charging
+                val percent = ru.fotofinish.splittime.protocol.BridgeBattery(mv, charging).percent
+                forecast.record("pult", percent.toDouble(), charging, System.currentTimeMillis())
+                ru.fotofinish.splittime.protocol.BridgeBattery(mv, charging).text
+            },
+            pultForecast = forecast.text("pult", System.currentTimeMillis()),
+            journalKnown = console.logKnown,
+            journalSyncing = console.logSyncing,
+            journalPending = if (console.logKnown) maxOf(0, console.logLast - console.syncedSeq) else 0,
+            journalLast = console.logLast,
+            clockPhase = console.clockPhase,
+            clockSetAt = console.clockSetAt,
+            clockSync = console.clockSync,
+        ),
+    )
+
+    private fun currentBlockers(): List<ReadinessCheck> {
+        if (console.demo || console.role != PhoneRole.START || !console.canSendToSensor()) return emptyList()
+        return Readiness.startBlockers(readinessNow())
+    }
+
+    private fun readinessBlocked(): Boolean {
+        val ids = currentBlockers().map { it.id }.toSet()
+        return ids.isNotEmpty() && !startOverride.containsAll(ids)
+    }
+
+    private fun TimerModeTitle(raw: Int?): String? = when (raw) {
+        0 -> "Classic"
+        1 -> "Shuttle"
+        2 -> "Short track"
+        3 -> "Parallel"
+        4 -> "Turn"
+        else -> null
+    }
+
+    private fun load() {
+        console.variant = RaceVariant.fromStored(prefs.getString("variant", null))
+        console.password = prefs.getString("password", "").orEmpty()
+        passwordDraft = console.password
+        console.rejectedPassword = prefs.getString("rejected", null)
+        console.settings = SensorSettings(
+            group = prefs.getInt("group", 1),
+            sensorNum = prefs.getInt("sensorNum", 1),
+            sensorTotal = prefs.getInt("sensorTotal", 2),
+            auto = prefs.getBoolean("auto", false),
+            external = prefs.getInt("external", 1),
+            contactsOpen = prefs.getBoolean("contacts", true),
+            board = prefs.getInt("board", 0),
+            segments = prefs.getInt("segments", 2),
+            displayTime = prefs.getInt("display", 6),
+            splits = prefs.getBoolean("splits", false),
+        )
+        userDisconnected = prefs.getBoolean("userOff", false)
+        console.role = PhoneRole.fromStored(prefs.getString("s.role", null))
+        console.startMac = prefs.getString("bridge.startMac", null)
+        console.finishMac = prefs.getString("bridge.finishMac", null)
+        accessKey = prefs.getString("live.key", null) ?: EditorAccess.makeAccess().also {
+            prefs.edit().putString("live.key", it).apply()
+        }
+        editorKey = prefs.getString("editor.key", null)?.takeIf { EditorAccess.isValid(it) }
+            ?: EditorAccess.makeKey().also { prefs.edit().putString("editor.key", it).apply() }
+        prefs.getString("live.editors", null)?.let { raw ->
+            runCatching { gson.fromJson(raw, EditorSave::class.java) }.getOrNull()?.allowed?.let { editors.allowed.putAll(it) }
+        }
+        if (rosterFile.exists()) {
+            runCatching { gson.fromJson(rosterFile.readText(), StoredRoster::class.java) }.getOrNull()?.let { stored ->
+                roster.master += stored.master
+                roster.today += stored.today
+                roster.order = stored.order
+            }
+        }
+        console.announceShare = EditServer.shareUrl(accessKey)
+        if (raceFile.exists()) {
+            runCatching { gson.fromJson(raceFile.readText(), PersistedRace::class.java) }
+                .getOrNull()
+                ?.let { console.importRace(it) }
+        }
+    }
+
+    private fun savePrefs() {
+        prefs.edit()
+            .putString("variant", console.variant.storage)
+            .putString("password", console.password)
+            .putString("rejected", console.rejectedPassword)
+            .putBoolean("userOff", userDisconnected)
+            .putInt("group", console.settings.group)
+            .putInt("sensorNum", console.settings.sensorNum)
+            .putInt("sensorTotal", console.settings.sensorTotal)
+            .putBoolean("auto", console.settings.auto)
+            .putInt("external", console.settings.external)
+            .putBoolean("contacts", console.settings.contactsOpen)
+            .putInt("board", console.settings.board)
+            .putInt("segments", console.settings.segments)
+            .putInt("display", console.settings.displayTime)
+            .putBoolean("splits", console.settings.splits)
+            .putString("s.role", console.role.storage)
+            .putString("bridge.startMac", console.startMac)
+            .putString("bridge.finishMac", console.finishMac)
+            .putString("live.editors", gson.toJson(EditorSave(editors.allowed.toMap())))
+            .apply()
+    }
+
+    private fun saveRoster() {
+        runCatching {
+            rosterFile.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order)))
+        }
+    }
+
+    private fun saveRace() {
+        runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }
+    }
+
+    fun setRole(role: PhoneRole) {
+        console.role = role
+        if (role == PhoneRole.START) runCatching { editServer.start() }
+        if (role == PhoneRole.FINISH) maybeAskHello()
+        savePrefs()
+        publish()
+    }
+
+    fun setToday(bib: Int, on: Boolean) {
+        roster.setToday(bib, on)
+        saveRoster()
+        publish()
+    }
+
+    fun setDraft(bib: String? = null, last: String? = null, first: String? = null, year: String? = null, gender: String? = null) {
+        if (bib != null) draftBib = bib.filter { it.isDigit() }.take(3)
+        if (last != null) draftLast = last
+        if (first != null) draftFirst = first
+        if (year != null) draftYear = year.filter { it.isDigit() }.take(4)
+        if (gender != null) draftGender = gender
+        publish()
+    }
+
+    fun addAthlete() {
+        val gender = Gender.parse(draftGender) ?: Gender.MALE
+        val ok = roster.upsert(
+            Athlete(
+                bib = draftBib.toIntOrNull() ?: 0,
+                lastName = draftLast,
+                firstName = draftFirst,
+                birthYear = draftYear.toIntOrNull() ?: 0,
+                gender = gender,
+            ),
+        )
+        if (!ok) {
+            console.banner = "Нужны номер 1–998 (не 999), фамилия, имя и год рождения."
+        } else {
+            draftBib = ""
+            draftLast = ""
+            draftFirst = ""
+            draftYear = ""
+        }
+        saveRoster()
+        publish()
+    }
+
+    fun importAthletes(text: String) {
+        val (list, skipped) = TodayRoster.parse(text)
+        list.forEach { roster.upsert(it) }
+        console.banner = "В список на сегодня: ${list.size}" + if (skipped > 0) ", строк без обязательных полей: $skipped" else ""
+        saveRoster()
+        publish()
+    }
+
+    fun openReadiness(open: Boolean) {
+        readinessOpen = open
+        if (open) refreshReadiness() else publish()
+    }
+
+    fun refreshReadiness() {
+        if (!console.demo && (transportReady() || console.demo)) {
+            sendSequence(listOf("@status", "@bat", "@loginfo", "@pult", "@pult R", Cmd.query, Cmd.battery), 350)
+        }
+        publish()
+    }
+
+    fun readinessAction(check: ReadinessCheck) {
+        when (check.id) {
+            "link" -> if (console.demo) setDemo(false) else connect()
+            "sensor-link" -> sendCommand("@connect ${console.bridgeState.targetOrNull ?: "HC-06"}")
+            "sensor-roles" -> if (check.action == "Поменять местами") swapSensors() else if (console.course.isEmpty() && console.resetAllowed()) {
+                val total = maxOf(2, console.sensorConfig?.total ?: 2)
+                sendSequence(listOf(Cmd.sensorId(1, total), Cmd.query), 1000)
+            }
+            "clock" -> sendClock()
+            "journal" -> loadJournal(full = true)
+            "pult" -> sendSequence(PultCommands.refresh(), 600)
+            "sensor" -> if (check.action?.startsWith("Включить") == true) applyMode() else sendSequence(listOf(Cmd.query, Cmd.battery))
+            "scoreboard" -> if (console.course.isEmpty() && console.resetAllowed()) sendCommand(Cmd.board(console.settings.board))
+            "radio" -> runRadioCheck()
+        }
+        publish()
+    }
+
+    fun runRadioCheck() {
+        if (radio is RadioCheck.Running || console.course.isNotEmpty() || console.pultOwnsStarts() || !console.canSendToSensor()) return
+        radioSamples.clear()
+        radioLines = 0
+        radio = RadioCheck.Running
+        radioBusy = true
+        publish()
+        if (console.demo) {
+            radioJob?.cancel()
+            radioJob = viewModelScope.launch {
+                delay(1_000)
+                radio = RadioCheck.Done("Связь хорошая (-88 дБм)", ru.fotofinish.splittime.protocol.RadioLevel.GOOD)
+                radioBusy = false
+                publish()
+            }
+            return
+        }
+        send(Cmd.radio)
+        radioJob?.cancel()
+        radioJob = viewModelScope.launch {
+            delay(13_000)
+            if (radio !is RadioCheck.Running) return@launch
+            val verdict = Readiness.radioVerdict(radioSamples, radioLines)
+            radio = RadioCheck.Done(verdict.first, verdict.second)
+            if (console.course.isEmpty() && console.resetAllowed()) send(Cmd.reset)
+            delay(2_000)
+            radioBusy = false
+            publish()
+        }
+    }
+
+    fun overrideBlockers() {
+        startOverride = currentBlockers().map { it.id }.toHashSet()
+        publish()
+    }
+
+    fun overridePult() {
+        pultOverride = true
+        publish()
+    }
+
+    fun answerEdit(allow: Boolean) {
+        editors.answer(allow, System.currentTimeMillis())
+        savePrefs()
+        publish()
+    }
+
+    private fun maybeAutoRadio() {
+        val cfg = console.sensorConfig ?: return
+        if (radio !is RadioCheck.Idle && System.currentTimeMillis() - radioAutoAt < 1_800_000) return
+        if (cfg.number != 1 || (cfg.total ?: 0) < 2) return
+        if (console.course.isNotEmpty() || console.pultOwnsStarts() || !console.canSendToSensor() || console.demo) return
+        radioAutoAt = System.currentTimeMillis()
+        runRadioCheck()
+    }
+
+    private fun maybeAskHello() {
+        if (console.role != PhoneRole.FINISH) return
+        val session = console.sharedSession ?: return
+        if (helloJob?.isActive == true) return
+        helloJob = viewModelScope.launch {
+            repeat(40) {
+                val reply = deliver(FinishEdit(action = "hello", by = editorName(), editor = editorKey), session)
+                editRight = when (reply) {
+                    "ok" -> "applied"
+                    "wait" -> "waiting"
+                    "denied" -> "denied"
+                    else -> null
+                }
+                publish()
+                if (reply != "wait") return@launch
+                delay(3_000)
+            }
+        }
+    }
+
+    private fun finishEditsRemotely(): Boolean =
+        console.role == PhoneRole.FINISH && console.observer && console.sharedSession != null
+
+    private fun postEdit(edit: FinishEdit) {
+        val session = console.sharedSession
+        if (session == null) {
+            console.banner = "Правки уходят только по сети моста, рядом со стартом"
+            publish()
+            return
+        }
+        if (editRight != "applied") {
+            console.banner = "Правка не принята: на стартовом телефоне ещё не нажали «Разрешить». После разрешения повторите правку."
+            maybeAskHello()
+            publish()
+            return
+        }
+        viewModelScope.launch {
+            val reply = deliver(edit.copy(editor = editorKey, by = editorName()), session)
+            console.banner = when (reply) {
+                "ok" -> null
+                "wait" -> "Правка не принята: на стартовом телефоне ещё не нажали «Разрешить». После разрешения повторите правку."
+                "denied" -> "Правка не принята: стартовый телефон не разрешил правки с этого телефона."
+                else -> "Правка не дошла до стартового телефона — повторите"
+            }
+            if (reply == "denied") editRight = "denied"
+            publish()
+        }
+    }
+
+    private fun deliver(edit: FinishEdit, session: String): String {
+        val url = LiveEdit.editUrl(session) ?: return "fail"
+        return runCatching {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 4_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            val body = gson.toJson(edit.copy(editor = edit.editor ?: editorKey))
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+            val code = conn.responseCode
+            val text = (if (code >= 400) conn.errorStream else conn.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            when {
+                code == 200 -> "ok"
+                text == "wait" -> "wait"
+                text == "denied" -> "denied"
+                else -> "fail"
+            }
+        }.getOrDefault("fail")
+    }
+
+    private fun onEditRequest(raw: String): String = onMain {
+        val reply = LiveEdit.respond(
+            raw, accessKey, editors, System.currentTimeMillis(),
+            sessionJson = sessionJson(),
+            pageHtml = LivePage.html(),
+            dataJson = liveJson(),
+        ) { edit ->
+            console.remoteCommands = emptyList()
+            val ok = console.applyRemoteEdit(edit)
+            if (ok) {
+                sendSequence(console.remoteCommands)
+                saveRace()
+                publish()
+            }
+            ok
+        }
+        if (editors.pendingName != null) {
+            savePrefs()
+            publish()
+        }
+        reply
+    }
+
+    private fun onMain(block: () -> String): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val latch = CountDownLatch(1)
+        var reply = LiveEdit.http(400, "bad edit")
+        Handler(Looper.getMainLooper()).post {
+            reply = block()
+            latch.countDown()
+        }
+        latch.await(4, TimeUnit.SECONDS)
+        return reply
+    }
+
+    private fun editorName(): String {
+        val place = when (console.role) {
+            PhoneRole.START -> "Старт"
+            PhoneRole.FINISH -> "Финиш"
+            PhoneRole.WATCH -> "Наблюдатель"
+        }
+        return "$place · Android"
+    }
+
+    private fun disturbsPult(command: String): Boolean {
+        val c = command.trim().lowercase()
+        return c == "#c" || c == "#t" || c == "#l" || c.startsWith("#n")
+    }
+
+    fun moveQueue(bib: Int, place: String) {
+        roster.move(bib, place)
+        saveRoster()
+        publish()
+    }
+
+    fun armTrial() {
+        val why = TrialRun.blocked(
+            console.canSendToSensor(), console.observer || console.role == PhoneRole.WATCH,
+            console.course.isEmpty(), console.pultOwnsStarts(), radioBusy, console.clockPhase == "sending",
+        )
+        if (why != null) {
+            console.banner = why
+            publish()
+            return
+        }
+        console.trial.armAt(System.currentTimeMillis())
+        sendSequence(console.trial.commands())
+        publish()
+    }
+
+    fun cancelTrial() {
+        val reset = console.trial.cancelCommands()
+        console.trial.cancel()
+        reset.forEach { send(it) }
+        publish()
+    }
+
+    fun swapSensors() {
+        val here = console.bridgeState.targetOrNull
+        val other = listOfNotNull(console.finishMac, console.startMac).firstOrNull { !it.equals(here, ignoreCase = true) }
+        val why = SensorSwapJob.reject(
+            console.demo, transportReady() || console.demo, console.observer,
+            console.course.isEmpty(), console.pultOwnsStarts(),
+            console.bridgeState.isConnected, here, other,
+        )
+        if (why != null || here == null || other == null) {
+            console.banner = why ?: "Адрес второго датчика не известен"
+            publish()
+            return
+        }
+        val job = SensorSwapJob(here, other, maxOf(2, console.sensorConfig?.total ?: 2))
+        viewModelScope.launch {
+            job.start().forEach { send(it) }
+            delay(1_000)
+            send(Cmd.query)
+            delay(1_500)
+            job.onConfig(console.sensorConfig?.number, console.bridgeState.targetOrNull).forEach { send(it) }
+            val until = System.currentTimeMillis() + 8_000
+            while (System.currentTimeMillis() < until &&
+                !console.bridgeState.targetOrNull.equals(other, ignoreCase = true)
+            ) {
+                delay(300)
+            }
+            job.onLinked(console.bridgeState.targetOrNull).forEach { send(it) }
+            delay(1_000)
+            send(Cmd.query)
+            delay(1_500)
+            job.onConfig(console.sensorConfig?.number, console.bridgeState.targetOrNull)
+            if (job.phase == SensorSwapJob.Phase.DONE) {
+                console.startMac = other.uppercase()
+                console.finishMac = here.uppercase()
+                console.banner = "Готово: старт — ${SensorAddresses.short(other)}, финиш — ${SensorAddresses.short(here)}. Мост подключён к стартовому"
+            } else {
+                console.banner = job.failure ?: "Роли датчиков не поменялись"
+            }
+            publish()
+            savePrefs()
+        }
+    }
+
+    fun loadJournal(full: Boolean) {
+        console.logSyncing = true
+        send(if (full) "@log 0" else "@log ${console.syncedSeq}")
+        publish()
+    }
+
+    fun pultSetAll(seconds: Int) {
+        val sec = seconds.coerceIn(1, 600)
+        console.pultDefaultInterval = sec
+        console.pultIntervals.clear()
+        send(PultCommands.applyAll(sec))
+        publish()
+    }
+
+    fun pultSetBibInterval(bib: Int, seconds: Int) {
+        if (bib <= 0) return
+        console.pultIntervals[bib] = seconds.coerceIn(1, 600)
+        send(PultCommands.setInterval(bib, seconds.coerceIn(1, 600)))
+        publish()
+    }
+
+    fun pultEnqueue(bib: Int) {
+        if (bib <= 0 || !console.pult.online) return
+        send(PultCommands.enqueue(bib))
+    }
+
+    fun pultRemove(bib: Int) {
+        send(PultCommands.remove(bib))
+    }
+
+    fun pultLoadList(replace: Boolean) {
+        if (!console.pult.online || console.observer) {
+            console.banner = "Список на пульт отправляет телефон оператора, когда пульт на связи"
+            publish()
+            return
+        }
+        if (replace && console.pult.waitingGate != null) {
+            console.banner = "Заменить очередь во время отсчёта пульт не даст"
+            publish()
+            return
+        }
+        val bibs = roster.queue().map { it.bib }
+        val takes = pultVersionAtLeast(console.pult.firmware, 2, 2)
+        val cmds = PultCommands.planStartList(
+            bibs, replace, console.pult.queue.map { it.bib },
+            console.course.map { it.bib }.toSet() + console.pult.onCourse.toSet(), takes,
+        )
+        if (cmds.isEmpty()) {
+            console.banner = "В список пульта некого добавить"
+            publish()
+            return
+        }
+        if (replace) console.pult.queue.clear()
+        sendSequence(cmds, if (takes) 400 else 500)
+        console.banner = "Пульт: стартовый список, команд ${cmds.size}"
+        publish()
+    }
+
+    fun pultCorrect(was: Int, now: Int) {
+        if (!console.pult.online || console.observer || now <= 0) return
+        send(PultCommands.correctFinish(was, now))
+        val course = console.course.mapNotNull { starter ->
+            val at = starter.crossedAt ?: return@mapNotNull null
+            starter.bib to ((System.currentTimeMillis() - at) / 1000).toInt()
+        }
+        if (course.isNotEmpty()) send(PultCommands.courseCommand(course))
+    }
+
+    fun answerOperator(allow: Boolean) {
+        send(if (allow) OperatorGate.allow() else OperatorGate.deny())
+        console.operatorRequest = null
+        console.banner = if (allow) "Роль оператора отдана" else "Роль оператора остаётся здесь"
+        publish()
+    }
+
+    fun becomeOperator() {
+        send(OperatorGate.ask())
+        console.banner = "Запрос роли отправлен — ждём подтверждения оператора"
+        publish()
+    }
+
+    fun startCompetition(name: String, attempts: Int, reverseTop: Int, byBest: Boolean) {
+        val list = roster.queue().map { it.bib }.ifEmpty { roster.today.map { it.bib } }
+        if (list.isEmpty()) {
+            console.banner = "Сначала отметьте спортсменов на сегодня"
+            publish()
+            return
+        }
+        console.competition = Competition(
+            id = java.util.UUID.randomUUID().toString(),
+            name = name.ifBlank { "Соревнование" },
+            attempts = attempts.coerceIn(1, 3),
+            reverseTop = reverseTop.coerceAtLeast(0),
+            startList = list,
+            ranksByBest = byBest || attempts <= 1,
+        )
+        compName = console.competition?.name ?: compName
+        publish()
+    }
+
+    fun nextAttempt() {
+        val c = console.competition ?: return
+        if (c.run >= c.attempts) return
+        console.competition = c.copy(run = c.run + 1)
+        publish()
+    }
+
+    fun endCompetition() {
+        console.competition = null
+        publish()
+    }
+
+    fun showFederation() {
+        federation = FederationProtocol.text(
+            console.results, console.competition?.name ?: "СплитТайм SBL",
+            System.currentTimeMillis(), roster::athlete,
+        )
+        publish()
+    }
+
+    fun hideFederation() {
+        federation = null
+        publish()
+    }
+
+    fun setVoice(on: Boolean) {
+        voiceOn = on
+        prefs.edit().putBoolean("voice", on).apply()
+        if (on && tts == null) {
+            tts = TextToSpeech(getApplication()) { status ->
+                if (status == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU")
+            }
+        }
+        publish()
+    }
+
+    fun setLaneBib(lane: Int, bib: Int) {
+        console.heat.setBib(bib, lane)
+        publish()
+    }
+
+    fun nextHeat() {
+        console.heat.nextHeat()
+        publish()
+    }
+
+    fun setCompName(name: String) {
+        compName = name
+    }
+
+    private fun trialLabel(): String = when (val phase = console.trial.phase) {
+        TrialRun.Phase.Idle -> ""
+        TrialRun.Phase.Armed -> "Откройте калитку или пересеките стартовый луч"
+        is TrialRun.Phase.Running -> "Старт засчитан. Пересеките финишный луч"
+        is TrialRun.Phase.Done -> {
+            val verdict = TrialRun.verdict(phase.seconds)
+            "%.2f с. %s".format(phase.seconds, verdict.second)
+        }
+        is TrialRun.Phase.Failed -> phase.text
+    }
+
+    private fun standingsText(): String {
+        val c = console.competition ?: return ""
+        return CompetitionRules.standings(c, console.results) { bib -> roster.athlete(bib)?.let { "${it.gender.mark}, ${it.birthYear}" } }
+            .joinToString("\n") { row ->
+                val place = row.place?.toString() ?: "—"
+                val total = row.total?.let { FisTime.format(it) } ?: ""
+                "$place  № ${Cmd.pad(row.bib, 3)}  $total"
+            }
+    }
+
+    private fun sessionJson(): String = SessionPage.json(
+        title = console.competition?.name ?: "Тренировка",
+        coach = editorName(),
+        updated = System.currentTimeMillis(),
+        results = console.results,
+        course = console.course,
+        competition = console.competition?.name,
+        roster = roster.master,
+        today = roster.today.map { it.bib },
+    )
+
+    private fun phoneBattery(): Pair<Int, Boolean>? {
+        val app = getApplication<Application>()
+        val manager = app.getSystemService(android.content.Context.BATTERY_SERVICE) as BatteryManager
+        val percent = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (percent < 0) return null
+        val sticky = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val status = sticky?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        return percent to charging
+    }
+
+    private fun speakLatest() {
+        val newest = console.results.maxByOrNull { it.id } ?: return
+        if (spokenId == 0L) {
+            spokenId = newest.id
+            return
+        }
+        if (newest.id <= spokenId || newest.demo) return
+        spokenId = newest.id
+        publishCloud()
+        if (!voiceOn) return
+        val pool = console.results.filter { it.seconds != null && it.competitionId == newest.competitionId && !it.demo }
+        val place = pool.sortedBy { it.seconds }.indexOfFirst { it.id == newest.id }.let { if (it < 0) null else it + 1 }
+        val phrase = Announcer.resultText(newest.bib, newest.seconds, newest.display, place)
+        tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "finish-${newest.id}")
+    }
+
+    private fun publishCloud() {
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        val access = prefs.getString("cloud.key", "").orEmpty().trim()
+        val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
+        if (prefs.getBoolean("cloud.on", false) && bucket.isNotEmpty() && access.isNotEmpty() && secret.isNotEmpty()) {
+            val body = sessionJson().toByteArray(Charsets.UTF_8)
+            val folder = prefs.getString("cloud.folder", "live").orEmpty().ifBlank { "live" }
+            val signed = S3Signer.put(bucket, "$folder/session.json", body, access, secret, amzNow())
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val conn = URL(signed.url).openConnection() as HttpURLConnection
+                    conn.requestMethod = "PUT"
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.setRequestProperty("x-amz-acl", "public-read")
+                    conn.setRequestProperty("x-amz-content-sha256", signed.payloadHash)
+                    conn.setRequestProperty("x-amz-date", signed.amzDate)
+                    conn.setRequestProperty("Authorization", signed.authorization)
+                    conn.doOutput = true
+                    conn.outputStream.use { it.write(signed.body) }
+                    conn.responseCode
+                    conn.disconnect()
+                }
+            }
+        }
+        val token = prefs.getString("tg.token", "").orEmpty().trim()
+        val chat = prefs.getString("tg.chat", "").orEmpty().trim()
+        if (prefs.getBoolean("tg.on", false) && token.isNotEmpty() && chat.isNotEmpty()) {
+            val table = TelegramText.table(
+                listOf("№", "Результат"),
+                console.results.take(20).map { listOf(it.bib?.toString() ?: "", it.display) },
+            )
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val conn = URL("https://api.telegram.org/bot$token/sendMessage").openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.doOutput = true
+                    val payload = """{"chat_id":${TelegramText.esc(chat).let { if (it.toLongOrNull() != null) it else "\"$it\"" }},"text":${jsonString(table)}}"""
+                    conn.outputStream.use { it.write(payload.toByteArray()) }
+                    conn.responseCode
+                    conn.disconnect()
+                }
+            }
+        }
+    }
+
+    fun setCloud(on: Boolean, bucket: String, key: String, secret: String) {
+        prefs.edit().putBoolean("cloud.on", on).putString("cloud.bucket", bucket.trim())
+            .putString("cloud.key", key.trim()).putString("cloud.secret", secret.trim()).apply()
+        if (on) publishCloud()
+        console.banner = if (bucket.isBlank() || key.isBlank() || secret.isBlank()) {
+            "Яндекс Облако: нужны бакет и ключи, те же, что на iPhone. Без них ничего не отправляется."
+        } else "Снимок отправлен в бакет, если ключи верные"
+        publish()
+    }
+
+    fun setTelegram(on: Boolean, token: String, chat: String) {
+        prefs.edit().putBoolean("tg.on", on).putString("tg.token", token.trim()).putString("tg.chat", chat.trim()).apply()
+        if (on) publishCloud()
+    }
+
+    private fun amzNow(): String {
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(java.time.ZoneOffset.UTC)
+        return fmt.format(java.time.Instant.now())
+    }
+
+    private fun jsonString(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
+
+    private var bracketText = ""
+    private var bracket: Bracket? = null
+
+    fun applyScoreboard() {
+        val here = console.bridgeState.targetOrNull
+        val why = ScoreboardJob.reject(
+            console.demo, transportReady() || console.demo, console.observer,
+            console.course.isEmpty(), console.pultOwnsStarts(),
+            console.bridgeState.isConnected && here.equals(console.startMac, ignoreCase = true),
+            console.sensorConfig?.number, console.finishMac, here,
+        )
+        if (why != null || here == null || console.finishMac == null) {
+            console.banner = why ?: "Финишный датчик ещё не известен"
+            publish()
+            return
+        }
+        val job = ScoreboardJob(ScoreboardPlace.from(console.settings.board), here, console.finishMac!!)
+        viewModelScope.launch {
+            var commands = job.start()
+            val until = System.currentTimeMillis() + 60_000
+            while (commands.isNotEmpty() && job.phase != ScoreboardJob.Phase.DONE &&
+                job.phase != ScoreboardJob.Phase.FAILED && System.currentTimeMillis() < until
+            ) {
+                commands.forEach { send(it) }
+                when (job.phase) {
+                    ScoreboardJob.Phase.START_BOARD, ScoreboardJob.Phase.FINISH_BOARD -> {
+                        delay(900)
+                        send(Cmd.query)
+                        delay(1_500)
+                        commands = job.onConfig(console.sensorConfig?.board, console.sensorConfig?.number)
+                    }
+                    ScoreboardJob.Phase.FINISH_ID -> {
+                        delay(400)
+                        send(Cmd.query)
+                        delay(1_500)
+                        commands = job.onConfig(console.sensorConfig?.board, console.sensorConfig?.number)
+                    }
+                    ScoreboardJob.Phase.TO_FINISH, ScoreboardJob.Phase.TO_START -> {
+                        val want = if (job.phase == ScoreboardJob.Phase.TO_FINISH) job.finishMac else job.startMac
+                        val end = System.currentTimeMillis() + 12_000
+                        while (System.currentTimeMillis() < end &&
+                            !console.bridgeState.targetOrNull.equals(want, ignoreCase = true)
+                        ) delay(300)
+                        commands = if (console.bridgeState.targetOrNull.equals(want, ignoreCase = true)) {
+                            job.onLinked(console.bridgeState.targetOrNull)
+                        } else job.linkTimedOut()
+                    }
+                    else -> break
+                }
+            }
+            console.banner = job.success ?: job.failure ?: "Табло не настроено"
+            publish()
+        }
+    }
+
+    fun makeBracket(cross: Boolean) {
+        val order = console.results.filter { it.seconds != null && it.bib != null }
+            .groupBy { it.bib }
+            .entries
+            .sortedBy { it.value.minOf { row -> row.seconds ?: Double.MAX_VALUE } }
+            .mapNotNull { it.key }
+        val size = listOf(32, 16, 8, 4).firstOrNull { it <= order.size.coerceAtLeast(4) } ?: 4
+        val seeds = if (order.isEmpty()) roster.queue().map { it.bib } else order
+        bracket = Bracket.make(if (cross) KnockoutFormat.SNOWBOARD_CROSS else KnockoutFormat.PARALLEL, seeds, size)
+        bracketText = bracketLines(bracket!!)
+        publish()
+    }
+
+    /** Итог заезда сетки: для параллели два времени (или dnf/dsq/dns), для кросса — место. */
+    fun saveHeat(id: String, fields: Map<Int, Pair<String, String>>) {
+        val grid = bracket ?: return
+        val outcome = HeatOutcome()
+        fields.forEach { (bib, pair) ->
+            outcome[bib] = if (grid.format == KnockoutFormat.PARALLEL) {
+                HeatEntry.fromText(pair.first, pair.second)
+            } else {
+                HeatEntry.fromPlace(pair.first)
+            }
+        }
+        grid.outcomes[id] = outcome
+        bracketText = bracketLines(grid)
+        publish()
+    }
+
+    fun setBenchmark(bib: Int) {
+        val me = armedBib()
+        if (me == 0) return
+        benchmarks.set(me, bib.takeIf { it != 0 })
+        publish()
+    }
+
+    fun setGoal(text: String) {
+        val bib = armedBib()
+        if (bib == 0) return
+        goals.set(bib, text, trainingStart(), trainingOpen())
+        publish()
+    }
+
+    fun beginTraining() {
+        val now = System.currentTimeMillis()
+        val start = trainings.begin(now, trainingStart(), endedAt())
+        goals.adopt(now)
+        prefs.edit().putLong("training.start", start).remove("training.end").apply()
+        publish()
+    }
+
+    fun endTraining() {
+        if (console.role == PhoneRole.WATCH) return
+        val start = trainingStart()
+        val built = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
+            items = console.results,
+            mode = console.variant.title,
+            trainingStart = start,
+            name = { bib -> roster.athlete(bib)?.name.orEmpty() },
+            logoPng = logoBytes(),
+        )
+        val end = trainings.finish(System.currentTimeMillis(), start, prefs.contains("training.end")) ?: return
+        prefs.edit().putLong("training.end", end).apply()
+        val page = built?.let { shareSummary(it) }
+        summaryPage = page?.let { written ->
+            val file = File(exportDir(), "Итог_${written.fileDay}.html")
+            file.writeText(written.html)
+            written.copy(filePath = file.absolutePath)
+        }
+        if (page != null && cloudReady()) publishSummary(page)
+        publish()
+    }
+
+    fun dismissSummary() {
+        summaryPage = null
+        publish()
+    }
+
+    fun setLogo(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                val app = getApplication<Application>()
+                val src = app.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it) } ?: return@runCatching false
+                val (width, height) = TeamLogo.fitted(src.width, src.height)
+                val scaled = if (width == src.width && height == src.height) src else Bitmap.createScaledBitmap(src, width, height, true)
+                logoFile().outputStream().use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                if (scaled !== src) scaled.recycle()
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                logoFailed = !ok
+                logoStamp += 1
+                if (!ok) console.banner = "Не удалось прочитать картинку — выберите другую."
+                publish()
+            }
+        }
+    }
+
+    fun resetLogo() {
+        logoFile().delete()
+        logoFailed = false
+        logoStamp += 1
+        publish()
+    }
+
+    fun logoPreview(): Bitmap? {
+        val custom = logoFile()
+        if (custom.exists()) return BitmapFactory.decodeFile(custom.absolutePath)
+        return getApplication<Application>().resources.openRawResource(R.raw.club_logo).use { BitmapFactory.decodeStream(it) }
+    }
+
+    private fun logoFile() = java.io.File(getApplication<Application>().filesDir, TeamLogo.FILE_NAME)
+
+    private fun logoBytes(): ByteArray {
+        val custom = logoFile()
+        if (custom.exists()) {
+            val bytes = custom.readBytes()
+            if (PngRgb.decode(bytes) != null) return bytes
+        }
+        return getApplication<Application>().resources.openRawResource(R.raw.club_logo).use { it.readBytes() }
+    }
+
+    private fun trainingStart(): Long? = prefs.getLong("training.start", 0L).takeIf { it > 0L }
+
+    private fun endedAt(): Long? = prefs.getLong("training.end", 0L).takeIf { it > 0L }
+
+    private fun bounds(): TrainingBounds = trainings.bounds(trainingStart(), endedAt())
+
+    private fun trainingOpen(): Boolean {
+        val start = trainingStart() ?: return false
+        if (prefs.contains("training.end")) return false
+        return AthleteGoals.sameDay(start, System.currentTimeMillis())
+    }
+
+    private fun liveJson(): String = LivePage.snapshot(
+        items = console.results,
+        onCourse = console.course,
+        name = { bib -> roster.athlete(bib)?.name.orEmpty() },
+        year = { bib -> roster.athlete(bib)?.birthYear?.takeIf { it > 0 } },
+        now = System.currentTimeMillis(),
+        benchmarks = benchmarks.all(),
+        competition = console.competition,
+        bracket = bracket,
+        bounds = bounds(),
+    )
+
+    private fun dayBests(bib: Int): Map<String, Double> {
+        val out = HashMap<String, Double>()
+        console.results.forEach { row ->
+            if (row.bib != bib || row.demo || row.seconds == null) return@forEach
+            val key = bounds().seasonKey(row.at) + "|" + row.mode
+            out[key] = minOf(out[key] ?: Double.POSITIVE_INFINITY, row.seconds)
+        }
+        return out
+    }
+
+    private fun benchmarkChoices(): List<BenchmarkChoice> {
+        val bib = armedBib()
+        if (bib == 0) return emptyList()
+        val me = roster.athlete(bib)?.birthYear ?: 0
+        val others = AthleteBenchmark.sortedOthers(me, roster.master.toList(), bib)
+        return listOf(BenchmarkChoice(0, "Ровесник")) + others.map { athlete ->
+            BenchmarkChoice(athlete.bib, "№ ${Cmd.pad(athlete.bib, 3)} ${athlete.name}")
+        }
+    }
+
+    private fun benchmarkCaption(): String {
+        val bib = armedBib()
+        if (bib == 0) return ""
+        val mine = dayBests(bib)
+        val candidates = roster.master.map { athlete ->
+            AthleteBenchmark.Candidate(athlete.bib, athlete.birthYear.takeIf { it > 0 }, dayBests(athlete.bib).keys)
+        }
+        val ref = benchmarks.ref(bib) ?: AthleteBenchmark.peer(
+            bib,
+            roster.athlete(bib)?.birthYear?.takeIf { it > 0 },
+            candidates,
+            mine.keys,
+        )
+        val who = ref?.let { "№ ${Cmd.pad(it, 3)} ${roster.athlete(it)?.name.orEmpty()}".trim() } ?: "не выбран"
+        val gap = ref?.let { AthleteBenchmark.gaps(mine, dayBests(it)).lastOrNull() }
+        val tail = if (gap == null) "" else {
+            val percent = gap.second
+            val sign = if (percent > 0) "+" else ""
+            " · ${sign}${"%.1f".format(percent)}%"
+        }
+        val picked = if (benchmarks.ref(bib) == null) "приложение выберет" else "выбран"
+        return "Ориентир ($picked): $who$tail"
+    }
+
+    private fun goalCaption(): String {
+        val bib = armedBib()
+        if (bib == 0) return ""
+        val goal = goals.goal(bib, trainingStart(), trainingOpen())
+        val last = console.results.filter { it.bib == bib }.maxByOrNull { it.at }
+        val notes = if (last != null) RunComparison.notes(last, console.results, goal, bounds()) else emptyList()
+        if (notes.isNotEmpty()) return notes.joinToString(" · ") { it.text }
+        return goal?.let { "цель ${TimeFormat.format(it)}" }.orEmpty()
+    }
+
+    private fun openHeat(): HeatDraft? {
+        val grid = bracket ?: return null
+        val heat = grid.rounds().asSequence().flatMap { it.heats.asSequence() }
+            .firstOrNull { it.ranking == null && it.bibs.size >= 2 } ?: return null
+        return HeatDraft(heat.id, heat.title, heat.bibs, grid.format == KnockoutFormat.PARALLEL)
+    }
+
+    private fun bracketLines(grid: Bracket): String {
+        val rounds = grid.rounds().joinToString("\n") { round ->
+            round.title + ": " + round.heats.joinToString("; ") { heat ->
+                heat.bibs.joinToString("–") { "№ ${Cmd.pad(it, 3)}" }.ifEmpty { "нет пары" } +
+                    (heat.ranking?.let { " → " + it.joinToString("–") } ?: "")
+            }
+        }
+        val places = grid.standings().joinToString("\n") { row ->
+            val place = row.place?.toString() ?: "·"
+            "$place  № ${Cmd.pad(row.bib, 3)}  ${row.stage}"
+        }
+        return grid.statusText + "\n" + rounds + if (places.isBlank()) "" else "\n" + places
+    }
+
+    private fun exportDir() = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
+
+    private fun cloudReady(): Boolean {
+        if (!prefs.getBoolean("cloud.on", false)) return false
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        val access = prefs.getString("cloud.key", "").orEmpty().trim()
+        val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
+        return bucket.isNotEmpty() && access.isNotEmpty() && secret.isNotEmpty()
+    }
+
+    private fun shareSummary(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page): ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page {
+        if (!cloudReady()) return page
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        val url = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveUrl(
+            bucket,
+            prefs.getString("cloud.folder", "live").orEmpty(),
+            page.fileDay,
+        )
+        return page.copy(shareText = page.text + "\n\nРезультаты и протокол: " + url)
+    }
+
+    private fun publishSummary(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page) {
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        val access = prefs.getString("cloud.key", "").orEmpty().trim()
+        val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
+        if (bucket.isEmpty() || access.isEmpty() || secret.isEmpty()) return
+        val folder = prefs.getString("cloud.folder", "live").orEmpty()
+        val key = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveKey(folder, page.fileDay)
+        val signed = S3Signer.put(bucket, key, page.html.toByteArray(Charsets.UTF_8), access, secret, amzNow())
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val conn = URL(signed.url).openConnection() as HttpURLConnection
+                conn.requestMethod = "PUT"
+                conn.setRequestProperty("Content-Type", "text/html; charset=utf-8")
+                conn.setRequestProperty("x-amz-acl", "public-read")
+                conn.setRequestProperty("x-amz-content-sha256", signed.payloadHash)
+                conn.setRequestProperty("x-amz-date", signed.amzDate)
+                conn.setRequestProperty("Authorization", signed.authorization)
+                conn.doOutput = true
+                conn.outputStream.use { it.write(signed.body) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }
+    }
+
+    fun exportReports() {
+        val title = console.competition?.name ?: console.variant.title
+        val who = { bib: Int -> roster.athlete(bib) }
+        val text = FederationProtocol.text(console.results, title, System.currentTimeMillis(), who)
+        val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+        File(dir, "Протокол_$stamp.txt").writeBytes(Windows1251.encode(text))
+        File(dir, "Тренировка_$stamp.xlsx").writeBytes(
+            TrainingWorkbook.xlsx(console.results, who, stamp, title),
+        )
+        val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
+        File(dir, "Протокол_$stamp.pdf").writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))
+        console.banner = "Файлы в ${dir.absolutePath}: протокол Windows-1251, xlsx и pdf"
+        publish()
+    }
+
+    fun seenBib(lines: List<String>): Int? {
+        val known = roster.queue().map { it.bib }.toSet()
+        return ru.fotofinish.splittime.protocol.BibRecognition.pick(
+            ru.fotofinish.splittime.protocol.BibRecognition.numbers(lines),
+            known,
+        )
+    }
+
+    override fun onCleared() {
+        finder.stop()
+        link.disconnect()
+        ble.close()
+        editServer.stop()
+        tts?.shutdown()
+        runCatching { getApplication<Application>().stopService(Intent(getApplication(), BridgeKeepAlive::class.java)) }
+        super.onCleared()
+    }
+}
+
+private data class EditorSave(val allowed: Map<String, String> = emptyMap())
+
+/** Пауза до границы секунды, не короче 4 с после даты — как iOS `Cmd` / `clockTimeDelay`. */
+fun Cmd.clockTimeDelay(nowMs: Long): Long {
+    val pause = 4_000L
+    val target = ((nowMs + pause + 999) / 1000) * 1000
+    return (target - nowMs).coerceAtLeast(pause)
+}
+
+fun externalTitle(code: Int): String = ExternalSensor.options.firstOrNull { it.first == code }?.second ?: "код $code"

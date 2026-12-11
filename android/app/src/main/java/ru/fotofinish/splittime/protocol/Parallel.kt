@@ -1,0 +1,173 @@
+package ru.fotofinish.splittime.protocol
+
+/**
+ * Параллельный старт: до 14 дорожек номерами или 4 цветами.
+ * Дорожка — по номеру финишного датчика в строке, иначе первая без результата.
+ * Как iOS `ParallelHeat`.
+ */
+class ParallelHeat {
+    enum class Style { NUMBER, COLOR }
+
+    data class Lane(
+        val id: Int,
+        var bib: Int,
+        var resultId: Long? = null,
+        var seconds: Double? = null,
+        var text: String? = null,
+        var colorIndex: Int? = null,
+    )
+
+    var style = Style.NUMBER
+    var allOnFinish = false
+    var heat = 1
+        private set
+    val lanes = ArrayList<Lane>()
+    private var previous = ArrayList<Lane>()
+    var heatStartedAt: Long? = null
+        private set
+
+    var laneCount: Int = 2
+        set(value) {
+            field = value.coerceIn(1, maxLanes)
+            resize()
+        }
+
+    val maxLanes: Int get() = if (style == Style.COLOR) 4 else 14
+
+    init {
+        resize()
+    }
+
+    fun name(lane: Int): String {
+        val color = colorIndex(lane)
+        return if (color != null) COLOR_NAMES[color] else "Дорожка $lane"
+    }
+
+    fun colorIndex(lane: Int): Int? {
+        if (style != Style.COLOR) return null
+        val stored = lanes.firstOrNull { it.id == lane }?.colorIndex
+        if (stored != null && stored in 0..3) return stored
+        return if (lane in 1..4) lane - 1 else null
+    }
+
+    fun setBib(bib: Int, lane: Int): Long? {
+        val row = lanes.firstOrNull { it.id == lane } ?: return null
+        row.bib = bib.coerceIn(0, 999)
+        return row.resultId
+    }
+
+    fun bib(lane: Int): Int? = lanes.firstOrNull { it.id == lane }?.bib
+
+    fun markStart(at: Long) {
+        heatStartedAt = at
+    }
+
+    fun belongsToPrevious(start: Long): Boolean {
+        val began = heatStartedAt ?: return false
+        if (previous.isEmpty()) return false
+        return start < began - HEAT_SLACK_MS
+    }
+
+    fun nextHeat() {
+        previous = ArrayList(lanes.map { it.copy() })
+        val step = lanes.size
+        lanes.forEach { lane ->
+            lane.bib = minOf(999, lane.bib + step)
+            lane.resultId = null
+            lane.seconds = null
+            lane.text = null
+        }
+        heat += 1
+    }
+
+    fun newHeat() {
+        if (lanes.none { it.resultId != null }) return
+        previous = ArrayList(lanes.map { it.copy() })
+        lanes.forEach {
+            it.resultId = null
+            it.seconds = null
+            it.text = null
+        }
+        heat += 1
+    }
+
+    fun laneFor(line: String): Int? {
+        val sensor = sensorNumber(line)
+        if (sensor != null) {
+            val lane = if (allOnFinish) sensor else sensor - 1
+            if (lanes.any { it.id == lane }) return lane
+        }
+        return lanes.firstOrNull { it.resultId == null }?.id
+    }
+
+    fun laneIsFromSensor(line: String): Boolean {
+        val sensor = sensorNumber(line) ?: return false
+        val lane = if (allOnFinish) sensor else sensor - 1
+        return lanes.any { it.id == lane }
+    }
+
+    fun record(resultId: Long, seconds: Double?, text: String, lane: Int) {
+        val row = lanes.firstOrNull { it.id == lane } ?: return
+        row.resultId = resultId
+        row.seconds = seconds
+        row.text = text
+    }
+
+    fun recordDnf(resultId: Long, text: String, bib: Int): Int? {
+        val lane = lanes.firstOrNull { it.bib == bib && it.resultId == null }?.id ?: return null
+        record(resultId, null, text, lane)
+        return lane
+    }
+
+    private fun resize() {
+        if (lanes.size > laneCount) {
+            while (lanes.size > laneCount) lanes.removeAt(lanes.lastIndex)
+        }
+        while (lanes.size < laneCount) {
+            val next = (lanes.lastOrNull()?.bib ?: 0) + 1
+            lanes += Lane(lanes.size + 1, next)
+        }
+        if (style == Style.COLOR) normalizeColors()
+    }
+
+    private fun normalizeColors() {
+        val used = HashSet<Int>()
+        lanes.forEach { lane ->
+            val color = lane.colorIndex
+            if (color != null && color in 0..3 && color !in used) used += color else lane.colorIndex = null
+        }
+        lanes.forEach { lane ->
+            if (lane.colorIndex != null) return@forEach
+            val preferred = lane.id - 1
+            val color = if (preferred in 0..3 && preferred !in used) preferred else (0..3).firstOrNull { it !in used }
+            lane.colorIndex = color
+            if (color != null) used += color
+        }
+    }
+
+    companion object {
+        val COLOR_NAMES = listOf("Красная", "Синяя", "Жёлтая", "Зелёная")
+        const val HEAT_SLACK_MS = 1_000L
+        private val PATTERNS = listOf(
+            Regex("""(?i)^\s*(?:Fin|Res|F|D|N|S)\s*0?(\d{1,2})\s*[:=\s]"""),
+            Regex("""#\s*0?(\d{1,2})\b"""),
+            Regex("""\[\s*0?(\d{1,2})\s*]"""),
+        )
+
+        fun sensorNumber(line: String): Int? {
+            for (pattern in PATTERNS) {
+                val n = pattern.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
+                if (n in 1..15) return n
+            }
+            return null
+        }
+
+        fun journalLane(line: String, fresh: Boolean, variant: RaceVariant, heat: ParallelHeat?): Int? {
+            if (variant != RaceVariant.PARALLEL || !fresh || heat == null) return null
+            if (!heat.laneIsFromSensor(line)) return null
+            val lane = heat.laneFor(line) ?: return null
+            if (heat.lanes.firstOrNull { it.id == lane }?.resultId != null) return null
+            return lane
+        }
+    }
+}
