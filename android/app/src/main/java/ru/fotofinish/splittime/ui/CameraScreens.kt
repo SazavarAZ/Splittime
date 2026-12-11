@@ -5,7 +5,6 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Recorder
-import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
@@ -30,8 +29,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
+import ru.fotofinish.splittime.link.Mp4Splice
 import ru.fotofinish.splittime.protocol.BibRecognition
 import ru.fotofinish.splittime.protocol.FinishClip
+import ru.fotofinish.splittime.protocol.FinishVideo
 import ru.fotofinish.splittime.protocol.StableReading
 import java.io.File
 
@@ -86,17 +91,21 @@ fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
 }
 
 /**
- * Ролик финиша: камера пишет файл, имя — идентификатор результата и «.mp4», как iOS.
- * Окно склейки — 3 с до и 2 с после; здесь пишется сам файл камеры.
+ * Ролик финиша, как iOS: пока камера включена, пишутся куски по 2 с (хранятся 14 с).
+ * Новый финиш ждёт 2 с и ещё 0,3 с, затем куски, попавшие в окно «3 с до — 2 с после»,
+ * склеиваются в файл `<id>.mp4`.
  */
 @Composable
-fun FinishCamera(resultId: Long?, onClose: () -> Unit) {
+fun FinishCamera(latestId: Long?, latestAt: Long?, onClose: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf("Камера финиша") }
-    var recording by remember { mutableStateOf<Recording?>(null) }
+    var armed by remember { mutableStateOf(false) }
     val capture = remember { VideoCapture.withOutput(Recorder.Builder().build()) }
     val preview = remember { PreviewView(context) }
+    val pieces = remember { mutableListOf<Piece>() }
+    var pending by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var spliced by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         val provider = ProcessCameraProvider.getInstance(context).get()
         val previewUse = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
@@ -106,26 +115,48 @@ fun FinishCamera(resultId: Long?, onClose: () -> Unit) {
             status = "Камера готова"
         }.onFailure { status = "Камеры нет" }
     }
+    LaunchedEffect(latestId, armed) {
+        if (armed && latestId != null && latestAt != null && latestId != spliced) pending = latestId to latestAt
+    }
+    LaunchedEffect(armed) {
+        if (!armed) return@LaunchedEffect
+        val dir = File(context.filesDir, "FinishVideos").apply { mkdirs() }
+        while (isActive && armed) {
+            val start = System.currentTimeMillis()
+            val file = File(dir, "seg-$start.mp4")
+            val done = CompletableDeferred<Unit>()
+            val recording = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
+                .start(ContextCompat.getMainExecutor(context)) { event ->
+                    if (event is VideoRecordEvent.Finalize) done.complete(Unit)
+                }
+            status = "Кусок ${pieces.size + 1}"
+            delay(FinishVideo.SEGMENT_MS)
+            recording.stop()
+            withTimeoutOrNull(1_500) { done.await() }
+            val end = System.currentTimeMillis()
+            pieces += Piece(file, start, end)
+            val kept = FinishClip.dropOlderThan(pieces.map { it.start to it.end }, end).toSet()
+            pieces.removeAll { (it.start to it.end) !in kept }
+            val job = pending
+            if (job != null && end >= job.second + FinishVideo.SPLICE_WAIT_MS) {
+                val plan = FinishVideo.splice(pieces.map { FinishVideo.Segment(it.start, it.end) }, job.second)
+                val out = File(dir, FinishClip.fileName(job.first))
+                val wrote = Mp4Splice.join(pieces.map { it.file }, plan, out)
+                spliced = job.first
+                pending = null
+                status = if (wrote) "Ролик ${out.name}" else "В окне финиша нет кусков"
+            }
+        }
+    }
     Column {
         AndroidView(factory = { preview }, modifier = Modifier.fillMaxWidth().height(180.dp))
         Text(status, color = RaceColors.secondary, fontSize = 13.sp)
-        SmallAction(if (recording == null) "Писать" else "Стоп и сохранить", RaceColors.accent) {
-            if (recording == null) {
-                val dir = File(context.filesDir, "FinishVideos").apply { mkdirs() }
-                val name = FinishClip.fileName(resultId ?: System.currentTimeMillis())
-                val options = FileOutputOptions.Builder(File(dir, name)).build()
-                recording = capture.output.prepareRecording(context, options).start(ContextCompat.getMainExecutor(context)) { event ->
-                    if (event is VideoRecordEvent.Finalize) status = "Файл $name"
-                }
-                status = "Пишу $name"
-            } else {
-                recording?.stop()
-                recording = null
-            }
-        }
+        SmallAction(if (armed) "Стоп" else "Писать кусками", RaceColors.accent) { armed = !armed }
         SmallAction("Закрыть", RaceColors.cardHi) {
-            recording?.stop()
+            armed = false
             onClose()
         }
     }
 }
+
+private data class Piece(val file: File, val start: Long, val end: Long)

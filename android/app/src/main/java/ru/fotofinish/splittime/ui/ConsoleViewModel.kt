@@ -15,6 +15,7 @@ import ru.fotofinish.splittime.link.BridgeFinder
 import ru.fotofinish.splittime.link.BridgeLink
 import ru.fotofinish.splittime.link.EditServer
 import ru.fotofinish.splittime.link.PrefsDelayStore
+import ru.fotofinish.splittime.protocol.AthleteGoals
 import ru.fotofinish.splittime.protocol.Announcer
 import ru.fotofinish.splittime.protocol.BleLink
 import ru.fotofinish.splittime.protocol.Bracket
@@ -33,11 +34,14 @@ import ru.fotofinish.splittime.protocol.FederationProtocol
 import ru.fotofinish.splittime.protocol.FinishEdit
 import ru.fotofinish.splittime.protocol.FisTime
 import ru.fotofinish.splittime.protocol.Gender
+import ru.fotofinish.splittime.protocol.HeatEntry
+import ru.fotofinish.splittime.protocol.HeatOutcome
 import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LineEnding
 import ru.fotofinish.splittime.protocol.LineSplitter
 import ru.fotofinish.splittime.protocol.LiveEdit
 import ru.fotofinish.splittime.protocol.OperatorGate
+import ru.fotofinish.splittime.protocol.RunComparison
 import ru.fotofinish.splittime.protocol.PersistedRace
 import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolEntry
@@ -147,10 +151,22 @@ data class UiState(
     val pultOnline: Boolean = false,
     val pultQueue: String = "",
     val bracketText: String = "",
+    val goalLine: String = "",
+    val trainingOpen: Boolean = false,
+    val heat: HeatDraft? = null,
 )
+
+/** Нерешённый заезд сетки, в который судья вписывает итог. */
+data class HeatDraft(val id: String, val title: String, val bibs: List<Int>, val parallel: Boolean)
 
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
+    private val goals = AthleteGoals(
+        read = { prefs.getString(it, null) },
+        write = { key, value ->
+            prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+        },
+    )
     val console = JudgeConsole(delayStore = PrefsDelayStore(prefs))
     private val link = BridgeLink(viewModelScope)
     private val ble = BleUart(app) { event ->
@@ -966,6 +982,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             pultOnline = console.pult.online,
             pultQueue = console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" },
             bracketText = bracketText,
+            goalLine = goalCaption(),
+            trainingOpen = trainingOpen(),
+            heat = openHeat(),
         )
         speakLatest()
     }
@@ -1806,6 +1825,66 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** Итог заезда сетки: для параллели два времени (или dnf/dsq/dns), для кросса — место. */
+    fun saveHeat(id: String, fields: Map<Int, Pair<String, String>>) {
+        val grid = bracket ?: return
+        val outcome = HeatOutcome()
+        fields.forEach { (bib, pair) ->
+            outcome[bib] = if (grid.format == KnockoutFormat.PARALLEL) {
+                HeatEntry.fromText(pair.first, pair.second)
+            } else {
+                HeatEntry.fromPlace(pair.first)
+            }
+        }
+        grid.outcomes[id] = outcome
+        bracketText = bracketLines(grid)
+        publish()
+    }
+
+    fun setGoal(text: String) {
+        val bib = armedBib()
+        if (bib == 0) return
+        goals.set(bib, text, trainingStart(), trainingOpen())
+        publish()
+    }
+
+    fun beginTraining() {
+        val now = System.currentTimeMillis()
+        goals.adopt(now)
+        prefs.edit().putLong("training.start", now).remove("training.end").apply()
+        publish()
+    }
+
+    fun endTraining() {
+        prefs.edit().putLong("training.end", System.currentTimeMillis()).apply()
+        publish()
+    }
+
+    private fun trainingStart(): Long? = prefs.getLong("training.start", 0L).takeIf { it > 0L }
+
+    private fun trainingOpen(): Boolean {
+        val start = trainingStart() ?: return false
+        if (prefs.contains("training.end")) return false
+        return AthleteGoals.sameDay(start, System.currentTimeMillis())
+    }
+
+    private fun goalCaption(): String {
+        val bib = armedBib()
+        if (bib == 0) return ""
+        val goal = goals.goal(bib, trainingStart(), trainingOpen())
+        val last = console.results.filter { it.bib == bib }.maxByOrNull { it.at }
+        val notes = if (last != null) RunComparison.notes(last, console.results, goal) else emptyList()
+        if (notes.isNotEmpty()) return notes.joinToString(" · ") { it.text }
+        return goal?.let { "цель ${TimeFormat.format(it)}" }.orEmpty()
+    }
+
+    private fun openHeat(): HeatDraft? {
+        val grid = bracket ?: return null
+        val heat = grid.rounds().asSequence().flatMap { it.heats.asSequence() }
+            .firstOrNull { it.ranking == null && it.bibs.size >= 2 } ?: return null
+        return HeatDraft(heat.id, heat.title, heat.bibs, grid.format == KnockoutFormat.PARALLEL)
+    }
+
     private fun bracketLines(grid: Bracket): String {
         val rounds = grid.rounds().joinToString("\n") { round ->
             round.title + ": " + round.heats.joinToString("; ") { heat ->
@@ -1830,9 +1909,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         File(dir, "Тренировка_$stamp.xlsx").writeBytes(
             TrainingWorkbook.xlsx(console.results, who, stamp, title),
         )
-        File(dir, "Протокол_$stamp.pdf").writeBytes(
-            ProtocolPdf.bytes(ProtocolPdf.protocolLines(title, text), stamp),
-        )
+        val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
+        File(dir, "Протокол_$stamp.pdf").writeBytes(ProtocolPdf.colored(title, rows, stamp))
         console.banner = "Файлы в ${dir.absolutePath}: протокол Windows-1251, xlsx и pdf"
         publish()
     }

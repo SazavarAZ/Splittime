@@ -1,6 +1,9 @@
 package ru.fotofinish.splittime.protocol
 
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
 
@@ -135,8 +138,15 @@ object Announcer {
 object FinishVideo {
     const val PRE_ROLL_MS = 3_000L
     const val POST_ROLL_MS = 2_000L
+    const val SEGMENT_MS = 2_000L
+    const val KEEP_MS = 14_000L
+    /** После финиша iOS ждёт post-roll и ещё 0,3 с, затем закрывает кусок. */
+    const val SPLICE_WAIT_MS = POST_ROLL_MS + 300L
 
     data class Segment(val start: Long, val end: Long)
+
+    /** Кусок файла, который попадает в ролик: от fromMs до toMs внутри файла, на шкале ролика с timelineMs. */
+    data class Slice(val index: Int, val fromMs: Long, val toMs: Long, val timelineMs: Long)
 
     fun window(finishAt: Long): LongRange = (finishAt - PRE_ROLL_MS)..(finishAt + POST_ROLL_MS)
 
@@ -146,31 +156,157 @@ object FinishVideo {
         return segments.filter { it.end > from && it.start < to }
     }
 
-    /** Время заезда на кадре: финиш приходится на 3-ю секунду ролика. */
-    fun raceTime(clipTime: Double, total: Double, preRoll: Double = 3.0): Double = total + (clipTime - preRoll)
-}
-
-/** Сравнение с лучшим сегодня и с целью. Демо в счёт не идёт. */
-object RunComparison {
-    data class Note(val text: String, val good: Boolean)
-
-    fun notes(now: ProtocolEntry, all: List<ProtocolEntry>, goal: Double?): List<Note> {
-        val out = ArrayList<Note>()
-        val best = all.filter { it.bib == now.bib && it.id != now.id && !it.demo && it.seconds != null && sameDay(it.at, now.at) }
-            .minOfOrNull { it.seconds!! }
-        val mine = now.seconds
-        if (best != null && mine != null) {
-            val delta = mine - best
-            val good = delta < -0.0005
-            val sign = if (delta > 0) "+" else ""
-            out += Note("$sign%.2f к лучшей в тренировке".format(delta), good)
-        }
-        if (goal != null && mine != null) {
-            val good = mine <= goal + 0.0005
-            out += Note(if (good) "цель ${TimeFormat.format(goal)} выполнена" else "цель ${TimeFormat.format(goal)}", good)
+    /**
+     * Те же отрезки, что `FinishVideoRecorder.compose`: у каждого куска берётся пересечение
+     * с окном «3 с до — 2 с после», по порядку, без дыр на шкале ролика.
+     */
+    fun splice(segments: List<Segment>, finishAt: Long): List<Slice> {
+        val from = finishAt - PRE_ROLL_MS
+        val to = finishAt + POST_ROLL_MS
+        val out = ArrayList<Slice>()
+        var cursor = 0L
+        segments.forEachIndexed { index, segment ->
+            val duration = segment.end - segment.start
+            val startInFile = maxOf(0L, from - segment.start)
+            val endInFile = minOf(duration, to - segment.start)
+            if (endInFile > startInFile) {
+                out += Slice(index, startInFile, endInFile, cursor)
+                cursor += endInFile - startInFile
+            }
         }
         return out
     }
 
-    private fun sameDay(a: Long, b: Long): Boolean = kotlin.math.abs(a - b) < 18 * 3_600_000
+    /** Время заезда на кадре: финиш приходится на 3-ю секунду ролика. */
+    fun raceTime(clipTime: Double, total: Double, preRoll: Double = 3.0): Double = total + (clipTime - preRoll)
+
+    /**
+     * Подпись кадра, как `FinishVideoClock.overlay`: до финиша идёт время заезда, с финиша стоит итог.
+     * Возвращает текст и признак «финиш уже был».
+     */
+    fun overlay(total: Double?, finishAt: Long, wall: Long): Pair<String, Boolean> {
+        if (total == null || total <= 0.0) return "" to false
+        if (wall >= finishAt) return TimeFormat.format(total) to true
+        val elapsed = total + (wall - finishAt) / 1000.0
+        val clock = if (elapsed >= 60.0) TimeFormat.format(elapsed) else "%.2f".format(kotlin.math.max(0.0, elapsed))
+        return clock to false
+    }
+}
+
+/** Сравнение с лучшей попыткой этой тренировки и с целью. Демо сравнивается только с демо. */
+object RunComparison {
+    data class Note(val text: String, val good: Boolean)
+
+    fun notes(now: ProtocolEntry, all: List<ProtocolEntry>, goal: Double?): List<Note> {
+        val time = now.seconds ?: return emptyList()
+        val out = ArrayList<Note>()
+        val best = bestBefore(now, all)
+        if (best != null) {
+            if (time < best - 0.0005) {
+                out += Note("Лучшая попытка тренировки: −${TimeFormat.format(best - time)}", true)
+            } else {
+                out += Note(
+                    "${TimeFormat.formatGap(time - best)} к лучшей в тренировке ${TimeFormat.format(best)}",
+                    false,
+                )
+            }
+        }
+        if (goal != null) {
+            val met = time <= goal + 0.0005
+            out += Note(
+                if (met) "Цель ${TimeFormat.format(goal)} выполнена" else "+${TimeFormat.format(time - goal)} до цели ${TimeFormat.format(goal)}",
+                met,
+            )
+        }
+        return out
+    }
+
+    /** Лучшее время того же номера до этого заезда: тот же режим, то же соревнование, тот же день, тот же признак демо. */
+    fun bestBefore(now: ProtocolEntry, all: List<ProtocolEntry>): Double? {
+        val bib = now.bib ?: return null
+        return all.filter { other ->
+            other.bib == bib && other.id != now.id && other.demo == now.demo && other.mode == now.mode &&
+                other.competitionId == now.competitionId && other.at < now.at && other.seconds != null &&
+                AthleteGoals.sameDay(other.at, now.at)
+        }.minOfOrNull { it.seconds!! }
+    }
+}
+
+/**
+ * Цель на заезд, как `AthleteGoals`: на день, пока тренировка не начата; с «Новая тренировка»
+ * дневные цели переходят в неё и с дня снимаются. После «Закончить» ключ тренировки больше не читается.
+ */
+class AthleteGoals(
+    private val read: (String) -> String?,
+    private val write: (String, String?) -> Unit,
+) {
+    fun goal(bib: Int, start: Long?, open: Boolean, now: Long = System.currentTimeMillis()): Double? =
+        decode(read(currentKey(now, start, open)))[bib]
+
+    fun set(bib: Int, text: String, start: Long?, open: Boolean, now: Long = System.currentTimeMillis()) {
+        val key = currentKey(now, start, open)
+        val map = decode(read(key)).toMutableMap()
+        val seconds = parse(text)
+        if (seconds == null || seconds <= 0.0) map.remove(bib) else map[bib] = seconds
+        write(key, encode(map))
+    }
+
+    /** Дневные цели, заданные до старта, переходят в тренировку и с дня снимаются. */
+    fun adopt(start: Long) {
+        val dayKey = dayKey(start)
+        val raw = decode(read(dayKey))
+        if (raw.isEmpty()) return
+        val training = trainingKey(start)
+        val merged = decode(read(training)).toMutableMap()
+        raw.forEach { (bib, seconds) -> if (bib !in merged) merged[bib] = seconds }
+        write(training, encode(merged))
+        write(dayKey, null)
+    }
+
+    companion object {
+        fun dayKey(ms: Long) = "athlete.goals.${stamp(ms)}"
+        fun trainingKey(start: Long) = "athlete.goals.training.${start / 1000}"
+
+        fun currentKey(now: Long, start: Long?, open: Boolean): String {
+            if (start != null && open && sameDay(start, now)) return trainingKey(start)
+            return dayKey(now)
+        }
+
+        fun sameDay(a: Long, b: Long): Boolean = stamp(a) == stamp(b)
+
+        /** «1:01.50», «61.5», «61,5» → секунды. Пусто — цели нет. */
+        fun parse(raw: String): Double? {
+            val text = raw.trim().replace(',', '.')
+            if (text.isEmpty()) return null
+            val parts = text.split(':')
+            if (parts.size == 2) {
+                val minutes = parts[0].toDoubleOrNull() ?: return null
+                val seconds = parts[1].toDoubleOrNull() ?: return null
+                if (seconds >= 60.0) return null
+                return minutes * 60.0 + seconds
+            }
+            if (parts.size == 1) return parts[0].toDoubleOrNull()
+            return null
+        }
+
+        private fun stamp(ms: Long): String =
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getDefault() }.format(Date(ms))
+
+        fun decode(raw: String?): Map<Int, Double> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val out = LinkedHashMap<Int, Double>()
+            raw.split(';').forEach { piece ->
+                val bits = piece.split('=')
+                if (bits.size == 2) {
+                    val bib = bits[0].toIntOrNull()
+                    val seconds = bits[1].toDoubleOrNull()
+                    if (bib != null && seconds != null && seconds > 0.0) out[bib] = seconds
+                }
+            }
+            return out
+        }
+
+        fun encode(map: Map<Int, Double>): String? =
+            if (map.isEmpty()) null else map.entries.joinToString(";") { "${it.key}=${it.value}" }
+    }
 }

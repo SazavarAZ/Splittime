@@ -449,6 +449,8 @@ object TimeFormat {
         return total.takeIf { it.isFinite() && it < MAX_SECONDS }
     }
 
+    fun formatGap(seconds: Double): String = if (seconds < 0.005) "—" else "+" + format(seconds)
+
     fun format(seconds: Double): String {
         val safe = when {
             !seconds.isFinite() -> 0.0

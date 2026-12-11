@@ -20,6 +20,32 @@ data class HeatEntry(
 ) {
     val hasRun1: Boolean get() = run1 != null || run1Status != null
     val hasRun2: Boolean get() = run2 != null || run2Status != null
+
+    companion object {
+        /** Поле заезда: время, либо «dnf» / «сход», «dsq», «dns». Пусто — заезда не было. */
+        fun fromText(run1: String, run2: String): HeatEntry {
+            val (time1, status1) = mark(run1)
+            val (time2, status2) = mark(run2)
+            return HeatEntry(run1 = time1, run1Status = status1, run2 = time2, run2Status = status2)
+        }
+
+        /** Место в сноуборд-кроссе: число 1–4 или статус. */
+        fun fromPlace(raw: String): HeatEntry {
+            val (time, status) = mark(raw)
+            return HeatEntry(place = raw.trim().toIntOrNull(), status = status, time = time)
+        }
+
+        private fun mark(raw: String): Pair<Double?, String?> {
+            val text = raw.trim()
+            if (text.isEmpty()) return null to null
+            return when (text.lowercase()) {
+                "dnf", "сход" -> null to "DNF"
+                "dsq" -> null to "DSQ"
+                "dns" -> null to "DNS"
+                else -> AthleteGoals.parse(text) to null
+            }
+        }
+    }
 }
 
 class HeatOutcome {

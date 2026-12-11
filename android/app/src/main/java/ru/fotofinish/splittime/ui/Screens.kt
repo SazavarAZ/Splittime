@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -177,6 +178,8 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
         ui.banner?.let { Banner(it, vm) }
         Text(ui.variant.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
         Text(finishRule(ui.variant), color = RaceColors.secondary, fontSize = 13.sp)
+        if (ui.goalLine.isNotEmpty()) Text(ui.goalLine, color = RaceColors.text, fontSize = 16.sp)
+        GoalRow(ui, vm)
         if (ui.observer) {
             SmallAction("Стать оператором", RaceColors.wait) { vm.becomeOperator() }
         }
@@ -236,7 +239,10 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
                 }
             }
             if (camera == "bib") BibCamera(ui.queue.map { it.bib }.toSet(), { vm.pickBib(it); camera = "" }, { camera = "" })
-            if (camera == "video") FinishCamera(ui.results.firstOrNull()?.id, { camera = "" })
+            if (camera == "video") {
+                val latest = ui.results.maxByOrNull { it.id }
+                FinishCamera(latest?.id, latest?.at, { camera = "" })
+            }
             Keypad(vm::press)
         } else if (ui.role == PhoneRole.FINISH && ui.course.isEmpty()) {
             Text(
@@ -436,6 +442,7 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
             if (ui.bracketText.isNotEmpty()) {
                 Text(ui.bracketText, color = RaceColors.secondary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
             }
+            ui.heat?.let { HeatForm(it, vm) }
             SmallAction("Файлы: txt, xlsx, pdf", RaceColors.accent) { vm.exportReports() }
         }
         Section("Голос, страница, облако") {
@@ -798,6 +805,38 @@ internal fun SmallAction(title: String, color: Color, onClick: () -> Unit) {
         shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = if (color == RaceColors.accent || color == RaceColors.wait) Color.Black else RaceColors.text),
     ) { Text(title, fontWeight = FontWeight.SemiBold) }
+}
+
+@Composable
+private fun GoalRow(ui: UiState, vm: ConsoleViewModel) {
+    var text by remember { mutableStateOf("") }
+    Field("Цель, например 1:01.50", text) { text = it }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallAction("Сохранить цель", RaceColors.accent) { vm.setGoal(text) }
+        SmallAction(if (ui.trainingOpen) "Закончить тренировку" else "Новая тренировка", RaceColors.cardHi) {
+            if (ui.trainingOpen) vm.endTraining() else vm.beginTraining()
+        }
+    }
+}
+
+@Composable
+private fun HeatForm(heat: HeatDraft, vm: ConsoleViewModel) {
+    val first = remember(heat.id) { mutableStateMapOf<Int, String>() }
+    val second = remember(heat.id) { mutableStateMapOf<Int, String>() }
+    Text(heat.title, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+    heat.bibs.forEach { bib ->
+        val label = "№ ${Cmd.pad(bib, 3)}"
+        if (heat.parallel) {
+            Field("$label заезд 1", first[bib].orEmpty()) { first[bib] = it }
+            Field("$label заезд 2", second[bib].orEmpty()) { second[bib] = it }
+        } else {
+            Field("$label место", first[bib].orEmpty()) { first[bib] = it }
+        }
+    }
+    Text("Пусто — заезда не было. dnf, dsq или dns — статус.", color = RaceColors.secondary, fontSize = 12.sp)
+    SmallAction("Сохранить заезд", RaceColors.accent) {
+        vm.saveHeat(heat.id, heat.bibs.associateWith { bib -> first[bib].orEmpty() to second[bib].orEmpty() })
+    }
 }
 
 @Composable

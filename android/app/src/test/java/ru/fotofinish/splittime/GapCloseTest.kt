@@ -6,17 +6,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.fotofinish.splittime.protocol.AthleteGoals
 import ru.fotofinish.splittime.protocol.BibRecognition
 import ru.fotofinish.splittime.protocol.BleLink
 import ru.fotofinish.splittime.protocol.Bracket
 import ru.fotofinish.splittime.protocol.FinishClip
+import ru.fotofinish.splittime.protocol.FinishVideo
 import ru.fotofinish.splittime.protocol.HeatEntry
 import ru.fotofinish.splittime.protocol.HeatOutcome
 import ru.fotofinish.splittime.protocol.KeepAlivePolicy
 import ru.fotofinish.splittime.protocol.KnockoutFormat
 import ru.fotofinish.splittime.protocol.LineDelay
 import ru.fotofinish.splittime.protocol.MemoryDelayStore
+import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.ProtocolPdf
+import ru.fotofinish.splittime.protocol.RunComparison
+import ru.fotofinish.splittime.protocol.TimeFormat
 import ru.fotofinish.splittime.protocol.ScoreboardJob
 import ru.fotofinish.splittime.protocol.ScoreboardPlace
 import ru.fotofinish.splittime.protocol.StableReading
@@ -154,6 +159,121 @@ class GapCloseTest {
         assertTrue(KeepAlivePolicy.locks.contains("wifi-high-perf"))
         assertEquals(7, KeepAlivePolicy.NOTIFICATION_ID)
     }
+
+    @Test
+    fun finishClipSplicesTheTwoSecondPiecesAroundTheFinish() {
+        val segments = listOf(
+            FinishVideo.Segment(0, 2_000),
+            FinishVideo.Segment(2_000, 4_000),
+            FinishVideo.Segment(4_000, 6_000),
+            FinishVideo.Segment(6_000, 8_000),
+        )
+        val slices = FinishVideo.splice(segments, 5_000)
+        assertEquals(3, slices.size)
+        assertEquals(1, slices[0].index)
+        assertEquals(0L, slices[0].fromMs)
+        assertEquals(2_000L, slices[0].toMs)
+        assertEquals(0L, slices[0].timelineMs)
+        assertEquals(2_000L, slices[1].timelineMs)
+        assertEquals(3, slices[2].index)
+        assertEquals(0L, slices[2].fromMs)
+        assertEquals(1_000L, slices[2].toMs)
+        assertEquals(4_000L, slices[2].timelineMs)
+        val partial = FinishVideo.splice(listOf(FinishVideo.Segment(0, 2_000)), 3_500)
+        assertEquals(500L, partial.single().fromMs)
+        assertEquals(2_000L, partial.single().toMs)
+        assertEquals("30.00" to false, FinishVideo.overlay(31.0, 10_000, 9_000))
+        assertEquals(TimeFormat.format(31.0) to true, FinishVideo.overlay(31.0, 10_000, 10_000))
+        assertEquals(2_300L, FinishVideo.SPLICE_WAIT_MS)
+    }
+
+    @Test
+    fun heatResultTypedOnTheBracketDecidesThePair() {
+        val grid = Bracket.make(KnockoutFormat.PARALLEL, listOf(1, 2, 3, 4), 4)
+        val heat = grid.rounds().first().heats.first { it.ranking == null }
+        assertEquals("R0-H0", heat.id)
+        val outcome = HeatOutcome()
+        outcome[heat.bibs[0]] = HeatEntry.fromText("20.00", "20.00")
+        outcome[heat.bibs[1]] = HeatEntry.fromText("21.0", "21,0")
+        grid.outcomes[heat.id] = outcome
+        val decided = grid.rounds().first().heats.first { it.id == heat.id }
+        assertEquals(heat.bibs[0], decided.ranking?.first())
+        assertEquals("DNF", HeatEntry.fromText("dnf", "19.0").run1Status)
+        val cross = Bracket.make(KnockoutFormat.SNOWBOARD_CROSS, listOf(1, 2, 3, 4), 4)
+        val board = cross.rounds().first().heats.first { it.ranking == null }
+        val places = HeatOutcome()
+        board.bibs.forEachIndexed { index, bib -> places[bib] = HeatEntry.fromPlace((index + 1).toString()) }
+        cross.outcomes[board.id] = places
+        assertEquals(board.bibs, cross.rounds().first().heats.first { it.id == board.id }.ranking)
+    }
+
+    @Test
+    fun workbookChartsAndColoredPdfMatchTheIphoneLayout() {
+        val at = System.currentTimeMillis()
+        val items = listOf(
+            entry(1, at, 7, 30.0),
+            entry(2, at + 1_000, 7, 29.5),
+            entry(3, at + 2_000, 8, 31.0),
+            entry(4, at + 3_000, 9, 30.0),
+        )
+        val xlsx = TrainingWorkbook.xlsx(items, { null }, "сегодня", "Лыжи")
+        val xml = String(xlsx, Charset.forName("ISO-8859-1"))
+        assertTrue(xml.contains("xl/charts/chart1.xml"))
+        assertTrue(xml.contains("xl/charts/chart2.xml"))
+        assertTrue(xml.contains("c:lineChart"))
+        assertTrue(xml.contains("2A78D6"))
+        assertTrue(xml.contains("EB6834"))
+        val title = String("Прогресс по попыткам, с".toByteArray(Charsets.UTF_8), Charset.forName("ISO-8859-1"))
+        assertTrue(xml.contains(title))
+        val tied = ProtocolPdf.standings(
+            listOf(entry(1, at, 1, 30.0), entry(2, at + 1, 2, 30.0), entry(3, at + 2, 3, 31.0)),
+        ) { "" }
+        assertEquals(listOf("1", "1", "3"), tied.map { it.cells[0] })
+        val rows = ProtocolPdf.standings(items) { "Иванов" }
+        assertTrue(rows.first().green)
+        val pdf = ProtocolPdf.colored("Кубок", rows, "11.12.2026")
+        val text = String(pdf, Charsets.ISO_8859_1)
+        assertTrue(text.startsWith("%PDF-1.4"))
+        assertTrue(text.contains("0 0 595 842"))
+        assertTrue(text.contains("1 0.48 0 rg"))
+        assertTrue(text.contains("0.15 0.15 0.15 rg"))
+        assertTrue(text.contains("0.96 0.96 0.96 rg"))
+        assertTrue(text.contains("0.10 0.62 0.27 rg"))
+        assertTrue(text.contains("0.40 0.40 0.40 rg"))
+    }
+
+    @Test
+    fun raceGoalFollowsTheTrainingAndTheFinishNote() {
+        val book = HashMap<String, String?>()
+        val goals = AthleteGoals({ book[it] }, { key, value -> if (value == null) book.remove(key) else book[key] = value })
+        val now = System.currentTimeMillis()
+        assertEquals(61.5, AthleteGoals.parse("1:01.50")!!, 0.001)
+        assertNull(AthleteGoals.parse("1:60"))
+        goals.set(12, "1:01.50", null, false, now)
+        assertEquals(61.5, goals.goal(12, null, false, now)!!, 0.001)
+        goals.adopt(now)
+        assertNull(goals.goal(12, null, false, now))
+        assertEquals(61.5, goals.goal(12, now, true, now)!!, 0.001)
+        assertNull(goals.goal(12, now, false, now))
+        val earlier = entry(1, now - 60_000, 12, 31.0)
+        val better = entry(2, now - 30_000, 12, 30.5)
+        val later = entry(3, now, 12, 10.0)
+        val demo = entry(4, now - 50_000, 12, 5.0, demo = true)
+        val met = RunComparison.notes(better, listOf(earlier, better, later, demo), 31.5)
+        assertEquals("Лучшая попытка тренировки: −${TimeFormat.format(0.5)}", met[0].text)
+        assertTrue(met[0].good)
+        assertEquals("Цель ${TimeFormat.format(31.5)} выполнена", met[1].text)
+        val missed = RunComparison.notes(entry(5, now - 10_000, 12, 33.0), listOf(earlier), 31.5)
+        assertEquals("+2.00 к лучшей в тренировке 31.00", missed[0].text)
+        assertFalse(missed[0].good)
+        assertEquals("+1.50 до цели 31.50", missed[1].text)
+        val onlyDemo = RunComparison.notes(entry(6, now, 12, 40.0), listOf(demo), null)
+        assertTrue(onlyDemo.isEmpty())
+    }
+
+    private fun entry(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(
+        id, at, bib, seconds, seconds.toString(), "", false, "", "лыжи", null, demo,
+    )
 
     private fun line(delay: LineDelay, seconds: Double, at: Long): Long {
         delay.stamp((seconds * 1000).toLong(), at)

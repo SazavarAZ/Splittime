@@ -96,12 +96,16 @@ class StoredZip {
 /** Книга Excel с листами iOS «Сводка», «Спортсмены», «Попытки», «Прогресс». Диаграмм в файле нет. */
 object TrainingWorkbook {
     val SHEETS = listOf("Сводка", "Спортсмены", "Попытки", "Прогресс")
+    val PALETTE = listOf("2A78D6", "EB6834", "1BAF7A", "EDA100", "E87BA4", "008300", "6250D6", "E34948")
 
     fun xlsx(items: List<ProtocolEntry>, athlete: (Int) -> Athlete?, period: String, discipline: String): ByteArray {
         val timed = items.filter { it.seconds != null && it.bib != null && !it.demo }
         val athletes = timed.groupBy { it.bib }
+        val progress = progressRows(athletes, athlete)
+        val attempts = attemptRows(timed, athlete)
+        val charts = charts(attempts, progress, timed.mapNotNull { it.seconds })
         val zip = StoredZip()
-        zip.add("[Content_Types].xml", contentTypes())
+        zip.add("[Content_Types].xml", contentTypes(charts.size))
         zip.add("_rels/.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
@@ -110,8 +114,14 @@ object TrainingWorkbook {
         zip.add("xl/_rels/workbook.xml.rels", rels())
         zip.add("xl/worksheets/sheet1.xml", sheet(summaryRows(athletes.size, timed.size, items.count { it.seconds == null && !it.demo }, period, discipline)))
         zip.add("xl/worksheets/sheet2.xml", sheet(athleteRows(athletes, athlete)))
-        zip.add("xl/worksheets/sheet3.xml", sheet(attemptRows(timed, athlete)))
-        zip.add("xl/worksheets/sheet4.xml", sheet(progressRows(athletes, athlete)))
+        zip.add("xl/worksheets/sheet3.xml", sheet(attempts, drawing = charts.any { it.sheet == 3 }))
+        zip.add("xl/worksheets/sheet4.xml", sheet(progress, drawing = charts.any { it.sheet == 4 }))
+        charts.forEach { chart ->
+            zip.add("xl/worksheets/_rels/sheet${chart.sheet}.xml.rels", drawingRel(chart.number))
+            zip.add("xl/drawings/drawing${chart.number}.xml", drawingXml(chart))
+            zip.add("xl/drawings/_rels/drawing${chart.number}.xml.rels", chartRel(chart.number))
+            zip.add("xl/charts/chart${chart.number}.xml", chartXml(chart))
+        }
         return zip.finish()
     }
 
@@ -143,13 +153,74 @@ object TrainingWorkbook {
         }
     }
 
-    private fun progressRows(groups: Map<Int?, List<ProtocolEntry>>, athlete: (Int) -> Athlete?) = buildList {
-        add(listOf("Прогресс спортсменов по попыткам"))
-        val names = groups.keys.filterNotNull().map { bib -> bib.toString() + " " + (athlete(bib)?.name.orEmpty()) }
-        add(listOf("Попытка") + names)
+    private fun progressRows(groups: Map<Int?, List<ProtocolEntry>>, athlete: (Int) -> Athlete?): List<List<String>> {
+        val ordered = groups.entries.filter { it.key != null }
+            .sortedBy { it.value.minOf { row -> row.seconds ?: Double.MAX_VALUE } }
+        val lists = ordered.map { it.value.sortedBy { row -> row.at } }
+        val maxAttempts = lists.maxOfOrNull { it.size } ?: 0
+        val rows = ArrayList<List<String>>()
+        rows += listOf("Прогресс спортсменов по попыткам")
+        rows += listOf("Время каждой попытки, с. На графике — до восьми лучших.")
+        rows += listOf("Попытка") + ordered.map { (bib, _) -> "№ $bib ${athlete(bib!!)?.name.orEmpty()}".trim() }
+        for (attempt in 0 until maxAttempts) {
+            rows += listOf((attempt + 1).toString()) + lists.map { list ->
+                list.getOrNull(attempt)?.seconds?.toString().orEmpty()
+            }
+        }
+        return rows
     }
 
-    private fun contentTypes() = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    private data class Chart(
+        val number: Int,
+        val sheet: Int,
+        val sheetName: String,
+        val title: String,
+        val categories: String,
+        val series: List<Pair<String, String>>,
+        val yMin: Double?,
+        val yMax: Double?,
+    )
+
+    private fun charts(attempts: List<List<String>>, progress: List<List<String>>, times: List<Double>): List<Chart> {
+        val out = ArrayList<Chart>()
+        val range = padded(times)
+        val attemptLast = attempts.size
+        if (attemptLast >= 3) {
+            out += Chart(
+                1, 3, "Попытки", "Время по попыткам, с",
+                "\$A\$3:\$A\$$attemptLast",
+                listOf("Результат, с" to "\$C\$3:\$C\$$attemptLast"),
+                range?.first, range?.second,
+            )
+        }
+        val progressLast = progress.size
+        val names = progress.getOrNull(2).orEmpty().drop(1)
+        if (progressLast >= 4 && names.isNotEmpty()) {
+            val series = names.take(PALETTE.size).mapIndexed { index, name ->
+                val column = ('B' + index)
+                name to "\$$column\$4:\$$column\$$progressLast"
+            }
+            out += Chart(
+                out.size + 1, 4, "Прогресс", "Прогресс по попыткам, с",
+                "\$A\$4:\$A\$$progressLast",
+                series,
+                range?.first, range?.second,
+            )
+        }
+        return out
+    }
+
+    private fun padded(values: List<Double>): Pair<Double, Double>? {
+        if (values.isEmpty()) return null
+        val low = values.min()
+        val high = values.max()
+        val pad = maxOf(0.5, (high - low) * 0.15)
+        val min = kotlin.math.floor(maxOf(0.0, low - pad) * 10.0) / 10.0
+        val max = kotlin.math.ceil((high + pad) * 10.0) / 10.0
+        return min to max
+    }
+
+    private fun contentTypes(charts: Int) = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
@@ -158,6 +229,10 @@ object TrainingWorkbook {
 <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
 <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
 <Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+${(1..charts).joinToString("") { n ->
+        """<Override PartName="/xl/drawings/drawing$n.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>""" +
+            """<Override PartName="/xl/charts/chart$n.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"""
+    }}
 </Types>"""
 
     private fun workbook(): String {
@@ -176,7 +251,7 @@ object TrainingWorkbook {
 <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/>
 </Relationships>"""
 
-    private fun sheet(rows: List<List<String>>): String {
+    private fun sheet(rows: List<List<String>>, drawing: Boolean = false): String {
         val body = rows.mapIndexed { rowIndex, row ->
             val cells = row.mapIndexed { col, value ->
                 val ref = ('A' + col) + (rowIndex + 1).toString()
@@ -184,8 +259,39 @@ object TrainingWorkbook {
             }.joinToString("")
             """<row r="${rowIndex + 1}">$cells</row>"""
         }.joinToString("")
+        val extra = if (drawing) " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"" else ""
+        val anchor = if (drawing) "<drawing r:id=\"rId1\"/>" else ""
         return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>$body</sheetData></worksheet>"""
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"$extra><sheetData>$body</sheetData>$anchor</worksheet>"""
+    }
+
+    private fun drawingRel(number: Int) = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing$number.xml"/>
+</Relationships>"""
+
+    private fun chartRel(number: Int) = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart$number.xml"/>
+</Relationships>"""
+
+    private fun drawingXml(chart: Chart) = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>12</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>9</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>32</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="${xml(chart.title)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"""
+
+    private fun chartXml(chart: Chart): String {
+        val sheet = "'" + chart.sheetName.replace("'", "''") + "'"
+        val series = chart.series.mapIndexed { index, (name, values) ->
+            val color = PALETTE[index % PALETTE.size]
+            "<c:ser><c:idx val=\"$index\"/><c:order val=\"$index\"/><c:tx><c:v>${xml(name)}</c:v></c:tx>" +
+                "<c:spPr><a:ln w=\"25400\" cap=\"rnd\"><a:solidFill><a:srgbClr val=\"$color\"/></a:solidFill><a:round/></a:ln></c:spPr>" +
+                "<c:marker><c:symbol val=\"circle\"/><c:size val=\"6\"/><c:spPr><a:solidFill><a:srgbClr val=\"$color\"/></a:solidFill></c:spPr></c:marker>" +
+                "<c:cat><c:strRef><c:f>$sheet!${chart.categories}</c:f></c:strRef></c:cat>" +
+                "<c:val><c:numRef><c:f>$sheet!$values</c:f></c:numRef></c:val><c:smooth val=\"0\"/></c:ser>"
+        }.joinToString("")
+        val limits = (chart.yMax?.let { "<c:max val=\"%.6f\"/>".format(it) } ?: "") +
+            (chart.yMin?.let { "<c:min val=\"%.6f\"/>".format(it) } ?: "")
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${xml(chart.title)}</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:lineChart><c:grouping val="standard"/>$series<c:marker val="1"/><c:axId val="1001"/><c:axId val="1002"/></c:lineChart><c:valAx><c:scaling>$limits</c:scaling></c:valAx></c:plotArea></c:chart></c:chartSpace>"""
     }
 
     private fun xml(text: String) = text
@@ -205,6 +311,27 @@ object ProtocolPdf {
 
     fun footer(created: String, page: Int) =
         "СплитТайм SBL · Ski&Board Liberty · создано $created · стр. $page"
+
+    /** Строка протокола. Первая — лучшее время, её рисуем зелёным. */
+    data class Row(val cells: List<String>, val green: Boolean = false)
+
+    /**
+     * Места протокола: одинаковое время делит место, следующее пропускается.
+     * Колонки: место, номер, имя, лучшее, отставание.
+     */
+    fun standings(items: List<ProtocolEntry>, name: (Int) -> String): List<Row> {
+        val bests = items.filter { it.bib != null && it.seconds != null && !it.demo }
+            .groupBy { it.bib!! }
+            .map { (bib, rows) -> bib to rows.minOf { it.seconds!! } }
+            .sortedWith(compareBy<Pair<Int, Double>> { it.second }.thenBy { it.first })
+        val leader = bests.firstOrNull()?.second
+        var place = 1
+        return bests.mapIndexed { index, (bib, seconds) ->
+            if (index > 0 && kotlin.math.abs(seconds - bests[index - 1].second) > 0.0005) place = index + 1
+            val gap = if (leader == null || seconds - leader < 0.0005) "—" else "+${"%.2f".format(seconds - leader)}"
+            Row(listOf(place.toString(), "%03d".format(bib), name(bib), TimeFormat.format(seconds), gap), green = place == 1)
+        }
+    }
 
     fun pages(lines: List<String>): List<List<String>> {
         val room = (PAGE_H - MARGIN - FOOTER) / LINE
@@ -249,6 +376,72 @@ object ProtocolPdf {
 
     fun protocolLines(title: String, table: String): List<String> =
         listOf(title, "Протокол результатов") + table.split("\n").filter { it.isNotEmpty() }
+
+    /**
+     * Цветная страница, как `PDFReport`: оранжевая шапка, тёмная строка колонок,
+     * зебра через строку, лучшее время зелёным, серый подвал. Логотип клуба рисуется,
+     * только если он задан; в этой сборке файла логотипа нет.
+     */
+    fun colored(title: String, rows: List<Row>, created: String): ByteArray {
+        val chunks = if (rows.isEmpty()) listOf(emptyList()) else rows.chunked(40)
+        return document(chunks.mapIndexed { index, chunk -> paint(title, chunk, created, index + 1, chunks.size) })
+    }
+
+    private fun paint(title: String, rows: List<Row>, created: String, page: Int, pages: Int): String {
+        val ops = StringBuilder()
+        fun fill(color: String, x: Int, y: Int, w: Int, h: Int) {
+            ops.append("$color rg $x $y $w $h re f\n")
+        }
+        fun text(value: String, x: Int, y: Int, size: Int, color: String) {
+            val hex = value.toByteArray(Charsets.UTF_16BE).joinToString("") { "%02X".format(it) }
+            ops.append("$color rg BT /F1 $size Tf 1 0 0 1 $x $y Tm <FEFF$hex> Tj ET\n")
+        }
+        val width = PAGE_W - 2 * MARGIN
+        fill("1 0.48 0", MARGIN, PAGE_H - MARGIN - 28, width, 28)
+        text(title, MARGIN + 8, PAGE_H - MARGIN - 20, 16, "1 1 1")
+        var y = PAGE_H - MARGIN - 48
+        fill("0.15 0.15 0.15", MARGIN, y, width, 16)
+        text("Место   №   Спортсмен   Лучшее   Отстав.", MARGIN + 4, y + 4, 8, "1 1 1")
+        y -= 18
+        rows.forEachIndexed { index, row ->
+            if (index % 2 == 1) fill("0.96 0.96 0.96", MARGIN, y, width, 16)
+            val line = row.cells.joinToString("   ")
+            text(line, MARGIN + 4, y + 4, 9, if (row.green) "0.10 0.62 0.27" else "0 0 0")
+            y -= 16
+        }
+        text(footer(created, page) + if (pages > 1) "" else "", MARGIN, 24, 8, "0.40 0.40 0.40")
+        return ops.toString()
+    }
+
+    private fun document(streams: List<String>): ByteArray {
+        val objects = ArrayList<ByteArray>()
+        fun add(body: String) = objects.add(body.toByteArray(Charsets.ISO_8859_1))
+        val kids = streams.indices.joinToString(" ") { "${it + 3} 0 R" }
+        add("<< /Type /Catalog /Pages 2 0 R >>")
+        add("<< /Type /Pages /Count ${streams.size} /Kids [$kids] >>")
+        streams.forEachIndexed { index, _ ->
+            val contentId = 3 + streams.size + index
+            add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $PAGE_W $PAGE_H] /Contents $contentId 0 R /Resources << /Font << /F1 ${3 + streams.size * 2} 0 R >> >> >>")
+        }
+        streams.forEach { stream ->
+            add("<< /Length ${stream.length} >>\nstream\n$stream\nendstream")
+        }
+        add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        val body = StringBuilder("%PDF-1.4\n")
+        val offsets = IntArray(objects.size)
+        objects.forEachIndexed { index, bytes ->
+            offsets[index] = body.length
+            body.append("${index + 1} 0 obj\n")
+            body.append(String(bytes, Charsets.ISO_8859_1))
+            body.append("\nendobj\n")
+        }
+        val xref = body.length
+        body.append("xref\n0 ${objects.size + 1}\n")
+        body.append("0000000000 65535 f \n")
+        offsets.forEach { body.append("%010d 00000 n \n".format(it)) }
+        body.append("trailer << /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF")
+        return body.toString().toByteArray(Charsets.ISO_8859_1)
+    }
 }
 
 /** Номер с камеры и ролик финиша: решения iOS `BibRecognition`, `StableReading`, `FinishVideoRecorder`. */
