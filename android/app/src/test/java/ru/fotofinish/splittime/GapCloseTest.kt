@@ -6,7 +6,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.fotofinish.splittime.protocol.Athlete
+import ru.fotofinish.splittime.protocol.AthleteBenchmark
 import ru.fotofinish.splittime.protocol.AthleteGoals
+import ru.fotofinish.splittime.protocol.BridgeSensorState
+import ru.fotofinish.splittime.protocol.FinishEdit
+import ru.fotofinish.splittime.protocol.Gender
+import ru.fotofinish.splittime.protocol.JudgeConsole
+import ru.fotofinish.splittime.protocol.LiveEdit
+import ru.fotofinish.splittime.protocol.LivePage
 import ru.fotofinish.splittime.protocol.BibRecognition
 import ru.fotofinish.splittime.protocol.BleLink
 import ru.fotofinish.splittime.protocol.Bracket
@@ -19,9 +27,13 @@ import ru.fotofinish.splittime.protocol.KnockoutFormat
 import ru.fotofinish.splittime.protocol.LineDelay
 import ru.fotofinish.splittime.protocol.MemoryDelayStore
 import ru.fotofinish.splittime.protocol.ProtocolEntry
+import ru.fotofinish.splittime.protocol.ResultIds
+import ru.fotofinish.splittime.protocol.SensorConfig
+import ru.fotofinish.splittime.protocol.SessionPage
 import ru.fotofinish.splittime.protocol.ProtocolPdf
 import ru.fotofinish.splittime.protocol.RunComparison
 import ru.fotofinish.splittime.protocol.TimeFormat
+import ru.fotofinish.splittime.protocol.VideoStamp
 import ru.fotofinish.splittime.protocol.ScoreboardJob
 import ru.fotofinish.splittime.protocol.ScoreboardPlace
 import ru.fotofinish.splittime.protocol.StableReading
@@ -269,6 +281,107 @@ class GapCloseTest {
         assertEquals("+1.50 до цели 31.50", missed[1].text)
         val onlyDemo = RunComparison.notes(entry(6, now, 12, 40.0), listOf(demo), null)
         assertTrue(onlyDemo.isEmpty())
+    }
+
+    @Test
+    fun finishFrameStampMatchesTheIphoneLabel() {
+        val before = VideoStamp.label(1920, 31.0, 10_000, 9_000)
+        assertEquals("30.00", before.text)
+        assertFalse(before.finished)
+        assertEquals(1.0, before.red, 0.001)
+        assertEquals(64.0 * 1920 / 1080, before.fontPx, 0.001)
+        assertEquals(14.0 * 1920 / 1080, before.padPx, 0.001)
+        assertEquals(1920 * 0.025, before.bottomGapPx, 0.001)
+        assertEquals(VideoStamp.BAR_ALPHA, 0.55, 0.001)
+        val after = VideoStamp.label(720, 31.0, 10_000, 10_000)
+        assertEquals(TimeFormat.format(31.0), after.text)
+        assertTrue(after.finished)
+        assertEquals(VideoStamp.GREEN_R, after.red, 0.001)
+        assertEquals(VideoStamp.GREEN_G, after.green, 0.001)
+        assertEquals(VideoStamp.GREEN_B, after.blue, 0.001)
+        assertEquals(64.0, after.fontPx, 0.001)
+        assertEquals(18.0, after.bottomGapPx, 0.001)
+        assertTrue(FinishVideo.overlay(null, 0, 1_700_000_000_000).first.matches(Regex("\\d{2}:\\d{2}:\\d{2}\\.\\d{2}")))
+    }
+
+    @Test
+    fun seasonBenchmarkPicksAPeerAndReportsThePercentGap() {
+        val book = HashMap<String, String?>()
+        val marks = AthleteBenchmark({ book["k"] }, { book["k"] = it })
+        marks.set(12, 12)
+        assertNull(marks.ref(12))
+        marks.set(12, 7)
+        assertEquals(7, marks.ref(12))
+        val mine = mapOf("2026-12-11|лыжи" to 32.0, "2026-12-10|лыжи" to 30.0)
+        val ref = mapOf("2026-12-11|лыжи" to 40.0)
+        val gaps = AthleteBenchmark.gaps(mine, ref)
+        assertEquals(1, gaps.size)
+        assertEquals(-20.0, gaps.single().second, 0.001)
+        val candidates = listOf(
+            AthleteBenchmark.Candidate(2, 2014, setOf("a", "b")),
+            AthleteBenchmark.Candidate(3, 2014, setOf("a")),
+            AthleteBenchmark.Candidate(4, 2011, setOf("a", "b", "c")),
+        )
+        assertEquals(2, AthleteBenchmark.peer(1, 2014, candidates, setOf("a", "b")))
+        assertEquals(3, AthleteBenchmark.peer(1, 2014, listOf(candidates[1], AthleteBenchmark.Candidate(5, 2014, setOf("a"))), setOf("a")))
+        assertNull(AthleteBenchmark.peer(1, null, candidates, setOf("a")))
+        val others = AthleteBenchmark.sortedOthers(
+            2014,
+            listOf(Athlete(9, "А", "", 2012, Gender.MALE), Athlete(3, "Б", "", 2014, Gender.MALE), Athlete(1, "Я", "", 2014, Gender.MALE)),
+            1,
+        )
+        assertEquals(listOf(3, 9), others.map { it.bib })
+    }
+
+    @Test
+    fun parentPageMatchesTheIphoneAndResultIdsAreUuids() {
+        val html = LivePage.html()
+        assertTrue(html.contains("fetch('data.json'"))
+        assertTrue(html.contains("Мой спортсмен"))
+        assertTrue(html.contains("SKI&amp;BOARD LIBERTY"))
+        assertTrue(html.contains(LivePage.OK))
+        assertTrue(html.contains("2000"))
+        assertFalse(html.contains("__REFRESH"))
+        assertEquals("−0,27", LivePage.correctionPercent(2680.0))
+        assertNull(LivePage.correctionPercent(0.0))
+        var now = 5_000_000L
+        val console = JudgeConsole { now }
+        console.linkReady = true
+        console.bridgeState = BridgeSensorState.Connected("x")
+        console.sensorConfig = SensorConfig(number = 1, total = 2, mode = 0, version = "3.3")
+        console.planStart(7, false)
+        console.ingest("Start 1: x")
+        val crossed = console.course.single().crossedAt!!
+        now = crossed + 31_480
+        console.ingest("Fin: 00-00-31-48")
+        val row = console.results.single()
+        assertTrue(ResultIds.isUuid(row.uuid!!))
+        assertEquals(row.uuid, ResultIds.of(row))
+        val session = SessionPage.json("Тренировка", "Старт", now, console.results, emptyList(), null, emptyList(), emptyList())
+        assertTrue(session.contains(row.uuid!!))
+        assertTrue(console.applyRemoteEdit(FinishEdit("bib", row.uuid, 8, "Финиш")))
+        assertEquals(8, console.results.single().bib)
+        val old = entry(4, now, 4, 40.0)
+        assertEquals(ResultIds.stable(4), ResultIds.of(old))
+        val data = LivePage.snapshot(console.results, emptyList(), { "Иванов" }, { 2014 }, now)
+        assertTrue(data.contains("\"title\":\"Тренировка\""))
+        assertTrue(data.contains("008"))
+        assertTrue(data.contains("Иванов"))
+        assertTrue(data.contains("Лучшее время"))
+        val gate = ru.fotofinish.splittime.protocol.EditorAccess(mapOf("abcdefghij123456" to "Финиш"))
+        val reply = LiveEdit.respond(
+            "GET /data.json?k=secret HTTP/1.1\r\n\r\n",
+            "secret",
+            gate,
+            now,
+            pageHtml = html,
+            dataJson = data,
+        ) { false }
+        assertTrue(reply.contains("200"))
+        assertTrue(reply.contains("Лучшее время"))
+        val page = LiveEdit.respond("GET /?k=secret HTTP/1.1\r\n\r\n", "secret", gate, now, pageHtml = html, dataJson = data) { false }
+        assertTrue(page.contains("Мой спортсмен"))
+        assertFalse(page.contains("<table><tr><th>Номер</th>"))
     }
 
     private fun entry(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(

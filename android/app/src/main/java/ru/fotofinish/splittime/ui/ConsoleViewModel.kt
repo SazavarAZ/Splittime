@@ -15,6 +15,7 @@ import ru.fotofinish.splittime.link.BridgeFinder
 import ru.fotofinish.splittime.link.BridgeLink
 import ru.fotofinish.splittime.link.EditServer
 import ru.fotofinish.splittime.link.PrefsDelayStore
+import ru.fotofinish.splittime.protocol.AthleteBenchmark
 import ru.fotofinish.splittime.protocol.AthleteGoals
 import ru.fotofinish.splittime.protocol.Announcer
 import ru.fotofinish.splittime.protocol.BleLink
@@ -37,6 +38,7 @@ import ru.fotofinish.splittime.protocol.Gender
 import ru.fotofinish.splittime.protocol.HeatEntry
 import ru.fotofinish.splittime.protocol.HeatOutcome
 import ru.fotofinish.splittime.protocol.JudgeConsole
+import ru.fotofinish.splittime.protocol.LivePage
 import ru.fotofinish.splittime.protocol.LineEnding
 import ru.fotofinish.splittime.protocol.LineSplitter
 import ru.fotofinish.splittime.protocol.LiveEdit
@@ -152,6 +154,8 @@ data class UiState(
     val pultQueue: String = "",
     val bracketText: String = "",
     val goalLine: String = "",
+    val benchmarkLine: String = "",
+    val benchmarkChoices: List<BenchmarkChoice> = emptyList(),
     val trainingOpen: Boolean = false,
     val heat: HeatDraft? = null,
 )
@@ -159,8 +163,17 @@ data class UiState(
 /** Нерешённый заезд сетки, в который судья вписывает итог. */
 data class HeatDraft(val id: String, val title: String, val bibs: List<Int>, val parallel: Boolean)
 
+/** Строка выбора ориентира: 0 — «ровесник выберет приложение». */
+data class BenchmarkChoice(val bib: Int, val label: String)
+
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
+    private val benchmarks = AthleteBenchmark(
+        read = { prefs.getString("athlete.benchmark", null) },
+        write = { value ->
+            prefs.edit().apply { if (value == null) remove("athlete.benchmark") else putString("athlete.benchmark", value) }.apply()
+        },
+    )
     private val goals = AthleteGoals(
         read = { prefs.getString(it, null) },
         write = { key, value ->
@@ -983,6 +996,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             pultQueue = console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" },
             bracketText = bracketText,
             goalLine = goalCaption(),
+            benchmarkLine = benchmarkCaption(),
+            benchmarkChoices = benchmarkChoices(),
             trainingOpen = trainingOpen(),
             heat = openHeat(),
         )
@@ -1365,7 +1380,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val reply = LiveEdit.respond(
             raw, accessKey, editors, System.currentTimeMillis(),
             sessionJson = sessionJson(),
-            pageHtml = SessionPage.html("СплитТайм SBL", console.results, console.course),
+            pageHtml = LivePage.html(),
+            dataJson = liveJson(),
         ) { edit ->
             console.remoteCommands = emptyList()
             val ok = console.applyRemoteEdit(edit)
@@ -1841,6 +1857,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    fun setBenchmark(bib: Int) {
+        val me = armedBib()
+        if (me == 0) return
+        benchmarks.set(me, bib.takeIf { it != 0 })
+        publish()
+    }
+
     fun setGoal(text: String) {
         val bib = armedBib()
         if (bib == 0) return
@@ -1866,6 +1889,61 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val start = trainingStart() ?: return false
         if (prefs.contains("training.end")) return false
         return AthleteGoals.sameDay(start, System.currentTimeMillis())
+    }
+
+    private fun liveJson(): String = LivePage.snapshot(
+        items = console.results,
+        onCourse = console.course,
+        name = { bib -> roster.athlete(bib)?.name.orEmpty() },
+        year = { bib -> roster.athlete(bib)?.birthYear?.takeIf { it > 0 } },
+        now = System.currentTimeMillis(),
+        benchmarks = benchmarks.all(),
+        competition = console.competition,
+        bracket = bracket,
+    )
+
+    private fun dayBests(bib: Int): Map<String, Double> {
+        val out = HashMap<String, Double>()
+        console.results.forEach { row ->
+            if (row.bib != bib || row.demo || row.seconds == null) return@forEach
+            val key = LivePage.dayKey(row.at) + "|" + row.mode
+            out[key] = minOf(out[key] ?: Double.POSITIVE_INFINITY, row.seconds)
+        }
+        return out
+    }
+
+    private fun benchmarkChoices(): List<BenchmarkChoice> {
+        val bib = armedBib()
+        if (bib == 0) return emptyList()
+        val me = roster.athlete(bib)?.birthYear ?: 0
+        val others = AthleteBenchmark.sortedOthers(me, roster.master.toList(), bib)
+        return listOf(BenchmarkChoice(0, "Ровесник")) + others.map { athlete ->
+            BenchmarkChoice(athlete.bib, "№ ${Cmd.pad(athlete.bib, 3)} ${athlete.name}")
+        }
+    }
+
+    private fun benchmarkCaption(): String {
+        val bib = armedBib()
+        if (bib == 0) return ""
+        val mine = dayBests(bib)
+        val candidates = roster.master.map { athlete ->
+            AthleteBenchmark.Candidate(athlete.bib, athlete.birthYear.takeIf { it > 0 }, dayBests(athlete.bib).keys)
+        }
+        val ref = benchmarks.ref(bib) ?: AthleteBenchmark.peer(
+            bib,
+            roster.athlete(bib)?.birthYear?.takeIf { it > 0 },
+            candidates,
+            mine.keys,
+        )
+        val who = ref?.let { "№ ${Cmd.pad(it, 3)} ${roster.athlete(it)?.name.orEmpty()}".trim() } ?: "не выбран"
+        val gap = ref?.let { AthleteBenchmark.gaps(mine, dayBests(it)).lastOrNull() }
+        val tail = if (gap == null) "" else {
+            val percent = gap.second
+            val sign = if (percent > 0) "+" else ""
+            " · ${sign}${"%.1f".format(percent)}%"
+        }
+        val picked = if (benchmarks.ref(bib) == null) "приложение выберет" else "выбран"
+        return "Ориентир ($picked): $who$tail"
     }
 
     private fun goalCaption(): String {

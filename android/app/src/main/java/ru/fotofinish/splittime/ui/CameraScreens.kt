@@ -34,6 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import ru.fotofinish.splittime.link.Mp4Splice
+import ru.fotofinish.splittime.link.Mp4Stamp
 import ru.fotofinish.splittime.protocol.BibRecognition
 import ru.fotofinish.splittime.protocol.FinishClip
 import ru.fotofinish.splittime.protocol.FinishVideo
@@ -93,10 +94,10 @@ fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
 /**
  * Ролик финиша, как iOS: пока камера включена, пишутся куски по 2 с (хранятся 14 с).
  * Новый финиш ждёт 2 с и ещё 0,3 с, затем куски, попавшие в окно «3 с до — 2 с после»,
- * склеиваются в файл `<id>.mp4`.
+ * склеиваются в файл `<id>.mp4`, и в кадры впечатывается время заезда.
  */
 @Composable
-fun FinishCamera(latestId: Long?, latestAt: Long?, onClose: () -> Unit) {
+fun FinishCamera(latestId: Long?, latestAt: Long?, total: Double?, fileName: String?, onClose: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf("Камера финиша") }
@@ -104,7 +105,7 @@ fun FinishCamera(latestId: Long?, latestAt: Long?, onClose: () -> Unit) {
     val capture = remember { VideoCapture.withOutput(Recorder.Builder().build()) }
     val preview = remember { PreviewView(context) }
     val pieces = remember { mutableListOf<Piece>() }
-    var pending by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var pending by remember { mutableStateOf<ClipJob?>(null) }
     var spliced by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         val provider = ProcessCameraProvider.getInstance(context).get()
@@ -116,7 +117,9 @@ fun FinishCamera(latestId: Long?, latestAt: Long?, onClose: () -> Unit) {
         }.onFailure { status = "Камеры нет" }
     }
     LaunchedEffect(latestId, armed) {
-        if (armed && latestId != null && latestAt != null && latestId != spliced) pending = latestId to latestAt
+        if (armed && latestId != null && latestAt != null && latestId != spliced) {
+            pending = ClipJob(latestId, latestAt, fileName ?: FinishClip.fileName(latestId), total)
+        }
     }
     LaunchedEffect(armed) {
         if (!armed) return@LaunchedEffect
@@ -138,11 +141,20 @@ fun FinishCamera(latestId: Long?, latestAt: Long?, onClose: () -> Unit) {
             val kept = FinishClip.dropOlderThan(pieces.map { it.start to it.end }, end).toSet()
             pieces.removeAll { (it.start to it.end) !in kept }
             val job = pending
-            if (job != null && end >= job.second + FinishVideo.SPLICE_WAIT_MS) {
-                val plan = FinishVideo.splice(pieces.map { FinishVideo.Segment(it.start, it.end) }, job.second)
-                val out = File(dir, FinishClip.fileName(job.first))
+            if (job != null && end >= job.at + FinishVideo.SPLICE_WAIT_MS) {
+                val plan = FinishVideo.splice(pieces.map { FinishVideo.Segment(it.start, it.end) }, job.at)
+                val out = File(dir, job.name)
                 val wrote = Mp4Splice.join(pieces.map { it.file }, plan, out)
-                spliced = job.first
+                val origin = plan.firstOrNull()?.let { slice -> pieces.getOrNull(slice.index)?.start?.plus(slice.fromMs) }
+                val stamped = if (wrote && origin != null) File(dir, "stamp-${job.name}") else null
+                val burned = if (stamped != null) Mp4Stamp.burn(out, stamped, origin!!, job.at, job.total) else false
+                if (burned && stamped != null && stamped.exists()) {
+                    out.delete()
+                    stamped.renameTo(out)
+                } else {
+                    stamped?.delete()
+                }
+                spliced = job.id
                 pending = null
                 status = if (wrote) "Ролик ${out.name}" else "В окне финиша нет кусков"
             }
@@ -160,3 +172,4 @@ fun FinishCamera(latestId: Long?, latestAt: Long?, onClose: () -> Unit) {
 }
 
 private data class Piece(val file: File, val start: Long, val end: Long)
+private data class ClipJob(val id: Long, val at: Long, val name: String, val total: Double?)

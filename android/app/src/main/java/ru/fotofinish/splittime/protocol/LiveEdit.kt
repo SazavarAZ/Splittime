@@ -114,6 +114,7 @@ object LiveEdit {
         now: Long,
         sessionJson: String? = null,
         pageHtml: String? = null,
+        dataJson: String? = null,
         apply: (FinishEdit) -> Boolean,
     ): String {
         if (keyOf(request) != accessKey) {
@@ -127,6 +128,9 @@ object LiveEdit {
             }
             if (head.startsWith("GET ") && (path == "/" || path == "/index.html") && !pageHtml.isNullOrEmpty()) {
                 return http(200, pageHtml, "text/html; charset=utf-8")
+            }
+            if (head.startsWith("GET ") && path == "/data.json" && !dataJson.isNullOrEmpty()) {
+                return http(200, dataJson, "application/json; charset=utf-8")
             }
             return http(404, "Не найдено")
         }

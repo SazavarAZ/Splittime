@@ -498,6 +498,7 @@ object FinishClip {
     const val KEEP_MS = 14_000L
 
     fun fileName(resultId: Long) = "$resultId.mp4"
+    fun fileName(publicId: String) = if (publicId.endsWith(".mp4")) publicId else "$publicId.mp4"
 
     fun window(at: Long) = at - PRE_MS to at + POST_MS
 

@@ -16,7 +16,7 @@ object SessionPage {
         today: List<Int>,
     ): String {
         val rows = results.joinToString(",") { row ->
-            val id = "%08x-0000-4000-8000-%012x".format(0, row.id)
+            val id = ResultIds.of(row)
             val athlete = row.bib?.toString() ?: "null"
             val seconds = row.seconds?.let { "%.3f".format(it) }
             """{"id":"$id","date":${row.at},"athlete":$athlete,"mode":${q(row.mode)},"text":${q(row.display)},"demo":${row.demo}}"""
@@ -46,6 +46,18 @@ object SessionPage {
 
     private fun q(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
     private fun esc(text: String): String = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+/** UUID строки результата: свой, если записан, иначе устойчивый UUID из числового id. */
+object ResultIds {
+    private val pattern = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+    fun isUuid(text: String) = pattern.matches(text)
+
+    fun of(row: ProtocolEntry): String = row.uuid?.takeIf(::isUuid) ?: stable(row.id)
+
+    /** Старые записи без своего UUID остаются тем же идентификатором между запусками. */
+    fun stable(id: Long) = "%08x-0000-4000-8000-%012x".format(0, id)
 }
 
 /** «@operator allow / deny / force» и « force» у общих команд, когда на мосту несколько телефонов. */

@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import ru.fotofinish.splittime.protocol.Athlete
+import ru.fotofinish.splittime.protocol.FinishClip
+import ru.fotofinish.splittime.protocol.ResultIds
 import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.LineEnding
@@ -241,7 +243,12 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
             if (camera == "bib") BibCamera(ui.queue.map { it.bib }.toSet(), { vm.pickBib(it); camera = "" }, { camera = "" })
             if (camera == "video") {
                 val latest = ui.results.maxByOrNull { it.id }
-                FinishCamera(latest?.id, latest?.at, { camera = "" })
+                FinishCamera(
+                    latest?.id,
+                    latest?.at,
+                    latest?.seconds,
+                    latest?.let { FinishClip.fileName(ResultIds.of(it)) },
+                ) { camera = "" }
             }
             Keypad(vm::press)
         } else if (ui.role == PhoneRole.FINISH && ui.course.isEmpty()) {
@@ -815,6 +822,14 @@ private fun GoalRow(ui: UiState, vm: ConsoleViewModel) {
         SmallAction("Сохранить цель", RaceColors.accent) { vm.setGoal(text) }
         SmallAction(if (ui.trainingOpen) "Закончить тренировку" else "Новая тренировка", RaceColors.cardHi) {
             if (ui.trainingOpen) vm.endTraining() else vm.beginTraining()
+        }
+    }
+    if (ui.benchmarkLine.isNotEmpty()) Text(ui.benchmarkLine, color = RaceColors.secondary, fontSize = 13.sp)
+    if (ui.benchmarkChoices.isNotEmpty()) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ui.benchmarkChoices.forEach { choice ->
+                SmallAction(choice.label, RaceColors.cardHi) { vm.setBenchmark(choice.bib) }
+            }
         }
     }
 }

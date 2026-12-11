@@ -56,6 +56,8 @@ data class ProtocolEntry(
     val lane: Int? = null,
     val laneName: String? = null,
     val competitionId: String? = null,
+    /** Тот же идентификатор, что iPhone кладёт в `RaceResult.id` и что другие телефоны возвращают в правке. */
+    val uuid: String? = null,
 )
 
 data class PersistedRace(
@@ -405,30 +407,28 @@ class JudgeConsole(
 
     /**
      * Правка с телефона на финише. Вызывается только после разрешения судьи.
-     * Номер результата на Android — число, то же, что ушло в ответе. UUID iPhone с ним не совпадёт.
+     * Идентификатор строки — UUID, тот же, что в `session.json`. Числовой id принимается тоже.
      */
     fun applyRemoteEdit(edit: FinishEdit): Boolean {
         if (role == PhoneRole.WATCH) return false
         return when (edit.action) {
             "bib" -> {
-                val id = edit.id?.toLongOrNull() ?: return false
+                val item = findResult(edit.id) ?: return false
                 val bib = edit.bib ?: return false
                 if (bib !in 1..998) return false
-                val item = results.firstOrNull { it.id == id } ?: return false
                 replace(item.copy(bib = bib, note = edit.by.let { by ->
                     listOf(item.note, "номер с финиша${if (by.isBlank()) "" else " · $by"}").filter { it.isNotEmpty() }.joinToString("; ")
                 }))
                 true
             }
             "ok" -> {
-                val id = edit.id?.toLongOrNull() ?: return false
-                val item = results.firstOrNull { it.id == id } ?: return false
+                val item = findResult(edit.id) ?: return false
                 replace(item.copy(note = ""))
                 true
             }
             "dnf" -> {
                 if (edit.id != null) {
-                    val item = results.firstOrNull { it.id == edit.id.toLongOrNull() } ?: return false
+                    val item = findResult(edit.id) ?: return false
                     replace(item.copy(display = "DNF", seconds = null, note = "DNF с финиша"))
                     true
                 } else {
@@ -439,8 +439,7 @@ class JudgeConsole(
                 }
             }
             "dsq" -> {
-                val id = edit.id?.toLongOrNull() ?: return false
-                val item = results.firstOrNull { it.id == id } ?: return false
+                val item = findResult(edit.id) ?: return false
                 val why = edit.reason?.trim().orEmpty().ifEmpty { "без причины" }
                 replace(item.copy(note = "DSQ: $why"))
                 true
@@ -1220,10 +1219,17 @@ class JudgeConsole(
         val entry = ProtocolEntry(
             id, at, bib, seconds, display, raw, manual, note, mode, bridgeSeq, demo,
             run = comp?.run, lane = lane, laneName = laneName, competitionId = comp?.id,
+            uuid = java.util.UUID.randomUUID().toString(),
         )
         val index = results.indexOfFirst { it.at < at }.let { if (it < 0) results.size else it }
         results.add(index, entry)
         return id
+    }
+
+    private fun findResult(id: String?): ProtocolEntry? {
+        if (id.isNullOrBlank()) return null
+        id.toLongOrNull()?.let { number -> results.firstOrNull { it.id == number } }?.let { return it }
+        return results.firstOrNull { ResultIds.of(it) == id }
     }
 
     private fun replace(entry: ProtocolEntry) {

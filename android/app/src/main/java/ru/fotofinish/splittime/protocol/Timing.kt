@@ -185,11 +185,54 @@ object FinishVideo {
      * Возвращает текст и признак «финиш уже был».
      */
     fun overlay(total: Double?, finishAt: Long, wall: Long): Pair<String, Boolean> {
-        if (total == null || total <= 0.0) return "" to false
+        if (total == null || total <= 0.0) return clockTime(wall) to false
         if (wall >= finishAt) return TimeFormat.format(total) to true
         val elapsed = total + (wall - finishAt) / 1000.0
         val clock = if (elapsed >= 60.0) TimeFormat.format(elapsed) else "%.2f".format(kotlin.math.max(0.0, elapsed))
         return clock to false
+    }
+
+    /** «ЧЧ:мм:сс.сс» — часы кадра, когда итога ещё нет. */
+    fun clockTime(wall: Long): String =
+        SimpleDateFormat("HH:mm:ss.SS", Locale.US).apply { timeZone = TimeZone.getDefault() }.format(Date(wall))
+}
+
+/**
+ * Плашка времени на кадре, как `CourseVideoExport.label`: масштаб от 1080, шрифт 64,
+ * поле 14, плашка снизу по центру на 2,5 % ширины, белый текст или зелёный после финиша.
+ */
+object VideoStamp {
+    const val BAR_ALPHA = 0.55
+    const val GREEN_R = 0.3
+    const val GREEN_G = 0.9
+    const val GREEN_B = 0.4
+
+    data class Label(
+        val text: String,
+        val finished: Boolean,
+        val fontPx: Double,
+        val padPx: Double,
+        val bottomGapPx: Double,
+        val red: Double,
+        val green: Double,
+        val blue: Double,
+    )
+
+    fun scale(width: Int): Double = maxOf(1.0, width / 1080.0)
+
+    fun label(width: Int, total: Double?, finishAt: Long, wall: Long): Label {
+        val (text, finished) = FinishVideo.overlay(total, finishAt, wall)
+        val scale = scale(width)
+        return Label(
+            text = text,
+            finished = finished,
+            fontPx = 64.0 * scale,
+            padPx = 14.0 * scale,
+            bottomGapPx = width * 0.025,
+            red = if (finished) GREEN_R else 1.0,
+            green = if (finished) GREEN_G else 1.0,
+            blue = if (finished) GREEN_B else 1.0,
+        )
     }
 }
 
@@ -307,6 +350,79 @@ class AthleteGoals(
         }
 
         fun encode(map: Map<Int, Double>): String? =
+            if (map.isEmpty()) null else map.entries.joinToString(";") { "${it.key}=${it.value}" }
+    }
+}
+
+/**
+ * Ориентир по сезону, как `AthleteBenchmark`: тренер выбирает, с кем сравнивать.
+ * Пусто — ровесник с наибольшим числом общих дней. Отставание — проценты, не секунды.
+ */
+class AthleteBenchmark(
+    private val read: () -> String?,
+    private val write: (String?) -> Unit,
+) {
+    data class Candidate(val bib: Int, val year: Int?, val days: Set<String>)
+
+    fun all(): Map<Int, Int> = decode(read())
+    fun ref(bib: Int): Int? = all()[bib]
+
+    fun set(bib: Int, ref: Int?) {
+        val map = all().toMutableMap()
+        val chosen = ref?.takeIf { it != bib }
+        if (chosen == null) map.remove(bib) else map[bib] = chosen
+        write(encode(map))
+    }
+
+    companion object {
+        /** Отставание по общим дням, %. Минус — быстрее ориентира. */
+        fun gaps(mine: Map<String, Double>, ref: Map<String, Double>): List<Pair<String, Double>> {
+            val out = ArrayList<Pair<String, Double>>()
+            for (day in mine.keys.sorted()) {
+                val m = mine[day] ?: continue
+                val r = ref[day] ?: continue
+                if (r <= 0.0 || m <= 0.0) continue
+                out += day to (m / r - 1.0) * 100.0
+            }
+            return out
+        }
+
+        /** Тот же год, больше всего общих дней; при равенстве — меньший номер. */
+        fun peer(bib: Int, year: Int?, candidates: List<Candidate>, myDays: Set<String>): Int? {
+            if (year == null) return null
+            var best: Int? = null
+            var bestCommon = 0
+            for (candidate in candidates) {
+                if (candidate.bib == bib || candidate.year != year) continue
+                val common = candidate.days.intersect(myDays).size
+                if (common == 0) continue
+                if (common > bestCommon || (common == bestCommon && candidate.bib < (best ?: Int.MAX_VALUE))) {
+                    best = candidate.bib
+                    bestCommon = common
+                }
+            }
+            return best
+        }
+
+        /** Сначала ровесники, потом на год старше и младше. */
+        fun sortedOthers(meYear: Int, others: List<Athlete>, meBib: Int): List<Athlete> =
+            others.filter { it.bib != meBib }.sortedWith(compareBy<Athlete> { kotlin.math.abs(it.birthYear - meYear) }.thenBy { it.bib })
+
+        fun decode(raw: String?): Map<Int, Int> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val out = LinkedHashMap<Int, Int>()
+            raw.split(';').forEach { piece ->
+                val bits = piece.split('=')
+                if (bits.size == 2) {
+                    val bib = bits[0].toIntOrNull()
+                    val ref = bits[1].toIntOrNull()
+                    if (bib != null && ref != null && ref != bib) out[bib] = ref
+                }
+            }
+            return out
+        }
+
+        fun encode(map: Map<Int, Int>): String? =
             if (map.isEmpty()) null else map.entries.joinToString(";") { "${it.key}=${it.value}" }
     }
 }
