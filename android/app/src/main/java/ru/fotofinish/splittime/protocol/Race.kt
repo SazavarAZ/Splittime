@@ -1,0 +1,912 @@
+package ru.fotofinish.splittime.protocol
+
+import kotlin.math.abs
+
+enum class RaceVariant(val storage: String, val title: String, val subtitle: String, val timerMode: Int) {
+    SKI("ski", "Лыжи / сноуборд", "Старт по номеру, один спортсмен на трассе", 0),
+    TIME_TRIAL("timeTrial", "По времени", "Classic: старт — финиш, промежуточные отсечки", 0),
+    SHUTTLE("shuttle", "Челночный бег", "Челнок с заданным числом отрезков", 1),
+    PARALLEL("parallel", "Параллельный старт", "Один старт и до 14 финишей", 3),
+    TURN("turn", "Последовательный старт", "Друг за другом, до 20 спортсменов на трассе", 4),
+    SHORT_TRACK("shortTrack", "Шорт-трек", "Круги на одном датчике", 2);
+
+    companion object {
+        fun fromStored(raw: String?): RaceVariant = entries.firstOrNull { it.storage == raw } ?: SKI
+    }
+}
+
+data class SensorSettings(
+    val group: Int = 1,
+    val sensorNum: Int = 1,
+    val sensorTotal: Int = 2,
+    val auto: Boolean = false,
+    val external: Int = 1,
+    val contactsOpen: Boolean = true,
+    val board: Int = 0,
+    val segments: Int = 2,
+    val displayTime: Int = 6,
+    val splits: Boolean = false,
+)
+
+data class Starter(
+    val bib: Int,
+    val armedAt: Long,
+    val crossedAt: Long? = null,
+    val passedOver: Boolean = false,
+    val marks: List<Long> = emptyList(),
+) {
+    fun allMarks(): List<Long> = listOfNotNull(crossedAt) + marks
+}
+
+data class Ghost(val bib: Int, val crossedAt: Long)
+
+data class ProtocolEntry(
+    val id: Long,
+    val at: Long,
+    val bib: Int?,
+    val seconds: Double?,
+    val display: String,
+    val raw: String,
+    val manual: Boolean,
+    val note: String,
+    val mode: String,
+    val bridgeSeq: Int?,
+    val demo: Boolean,
+)
+
+data class PersistedRace(
+    val results: List<ProtocolEntry> = emptyList(),
+    val course: List<Starter> = emptyList(),
+    val ghosts: List<Ghost> = emptyList(),
+    val syncedSeq: Int = 0,
+    val bridgeId: String? = null,
+)
+
+sealed class StartOutcome {
+    data class Send(val commands: List<String>) : StartOutcome()
+    data class NeedOverride(val runningBib: Int) : StartOutcome()
+    data class Rejected(val reason: String) : StartOutcome()
+}
+
+/**
+ * Судейский цикл одного телефона: взвод старта, «на трассе», финиш, DNF, протокол.
+ * Назначение финиша повторяет ядро iOS `RaceSession.finisherMatch` (допуск 2,5 с).
+ * Не повторяет пульт, правку номера с возвратом на трассу и полную модель опоздания часов датчика.
+ */
+class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
+    var variant: RaceVariant = RaceVariant.SKI
+    var settings: SensorSettings = SensorSettings()
+    var demo: Boolean = false
+
+    val course = ArrayList<Starter>()
+    val results = ArrayList<ProtocolEntry>()
+    val ghosts = ArrayList<Ghost>()
+    val log = ArrayDeque<String>()
+    val devices = ArrayList<BridgeDevice>()
+
+    var bridgeState: BridgeSensorState = BridgeSensorState.Unknown
+    var sensorConfig: SensorConfig? = null
+    var sensorBattery: Double? = null
+    var sensorVersion: String? = null
+    var radioText: String? = null
+    var bridgeBattery: BridgeBattery? = null
+    var wifiInfo: String? = null
+    var warning: String? = null
+    var banner: String? = null
+    var linkReady: Boolean = false
+    var authFailed: Boolean = false
+    var observer: Boolean = false
+    var scanning: Boolean = false
+    var syncedSeq: Int = 0
+    var bridgeId: String? = null
+    var password: String = ""
+    var rejectedPassword: String? = null
+
+    private var nextId = 1L
+    private var lastStartTap = 0L
+    private var startSendingUntil = 0L
+    private var lastAppliedMode: Int? = null
+    private var lastSensorCommand: String? = null
+    private var lastSensorCommandAt = 0L
+    private var seenStarts = ArrayDeque<Pair<String, Long>>()
+    private var lastStartLineAt: Long? = null
+    private var lateBurstUntil: Long? = null
+    private var prevSensorAt: Long? = null
+    private var gateArmedForNobody = false
+    private var stray: Pair<Long, Set<Int>>? = null
+    private var disownedArm: Int? = null
+    private val skipSensorDnfUntil = ArrayDeque<Long>()
+    private val recentlyFinished = ArrayDeque<Pair<Starter, Long>>()
+    private val delay = LineDelay()
+    private var pendingLog = false
+    private var authRetried = false
+    var undoText: String? = null
+        private set
+    private var undo: Undo? = null
+
+    private data class Undo(
+        val text: String,
+        val until: Long,
+        val kind: Kind,
+        val bib: Int,
+        val course: List<Starter>,
+        val ghosts: List<Ghost>,
+        val resultId: Long?,
+        val gate: Boolean,
+        val disowned: Int?,
+    ) {
+        enum class Kind { START, RESULT }
+    }
+
+    fun exportRace(): PersistedRace = PersistedRace(results.toList(), course.toList(), ghosts.toList(), syncedSeq, bridgeId)
+
+    fun importRace(saved: PersistedRace) {
+        results.clear()
+        results.addAll(saved.results)
+        course.clear()
+        course.addAll(saved.course)
+        ghosts.clear()
+        ghosts.addAll(saved.ghosts)
+        syncedSeq = saved.syncedSeq
+        bridgeId = saved.bridgeId
+        nextId = (results.maxOfOrNull { it.id } ?: 0L) + 1
+    }
+
+    fun canSendToSensor(): Boolean {
+        if (demo) return true
+        if (!linkReady || authFailed || observer) return false
+        return bridgeState is BridgeSensorState.Connected || bridgeState is BridgeSensorState.Unknown
+    }
+
+    fun onLinkReady() {
+        linkReady = true
+        authRetried = false
+        authFailed = false
+        bridgeState = BridgeSensorState.Unknown
+        sensorConfig = null
+        delay.connected()
+        if (password.isNotEmpty() && password == rejectedPassword) {
+            authFailed = true
+            banner = "Мост не принял сохранённый пароль. Введите новый: Настройки → Пароль моста."
+            addLog("мост не принял сохранённый пароль — введите новый")
+        }
+    }
+
+    fun onLinkLost() {
+        linkReady = false
+        bridgeState = BridgeSensorState.Unknown
+    }
+
+    /** Команды сразу после «Готово». «@time» вызывающий заменяет на «@time <мс>» в момент отправки. */
+    fun readyCommands(): List<Pair<Long, String>> {
+        val out = ArrayList<Pair<Long, String>>()
+        if (password.isNotEmpty() && password != rejectedPassword) {
+            authRetried = true
+            out += 600L to "@auth $password"
+        }
+        out += 1000L to "@status"
+        if (password.isEmpty()) out += logSyncPlan(1400L)
+        out += 2600L to "@bat"
+        return out
+    }
+
+    private fun logSyncPlan(startAt: Long): List<Pair<Long, String>> = listOf(
+        startAt to "@time",
+        startAt + 250 to "@loginfo",
+        startAt + 500 to "@diag",
+    )
+
+    fun noteSent(command: String) {
+        val text = command.trim()
+        if (!text.startsWith("@")) {
+            lastSensorCommand = text
+            lastSensorCommandAt = clock()
+        }
+        addLog("→ " + maskSecrets(text, password))
+    }
+
+    fun ingest(line: String, burst: Boolean = false): List<String> {
+        val text = line.trim()
+        if (text.isEmpty()) return emptyList()
+        BridgeMessage.parse(text)?.let { return handleBridge(it, text) }
+        addLog("← $text")
+        val seenAt = clock()
+        val arrived = delay.lineArrived(seenAt)
+        val unsure = !delay.lastStamped && (burst || prevSensorAt?.let { seenAt - it < 50 } == true)
+        prevSensorAt = seenAt
+        return handleSensor(text, arrived, seenAt, unsure, bridgeSeq = null, fromJournal = false)
+    }
+
+    fun planStart(bib: Int, force: Boolean): StartOutcome {
+        if (bib <= 0) return StartOutcome.Rejected("Введите номер")
+        if (bib == Cmd.TRIAL_BIB) return StartOutcome.Rejected("№ 999 — номер пробного заезда, спортсмену его давать нельзя")
+        if (bib > 998) return StartOutcome.Rejected("Номер от 1 до 998")
+        val now = clock()
+        if (!force && now - lastStartTap < 1200) return StartOutcome.Rejected("Подождите секунду — прошлый старт ещё взводится")
+        if (!force && now < startSendingUntil) return StartOutcome.Rejected("Команды прошлого старта ещё уходят")
+        val classic = variant.timerMode == TimerMode.CLASSIC.raw
+        if (!force && classic && !demo) {
+            val running = course.firstOrNull { it.crossedAt != null && it.bib != bib }
+            if (running != null) return StartOutcome.NeedOverride(running.bib)
+        }
+        rememberUndo("Старт № ${Cmd.pad(bib, 3)}", Undo.Kind.START, bib, resultId = null)
+        if (force && classic) course.removeAll { it.crossedAt != null && it.bib != bib }
+        val want = variant.timerMode
+        val reported = sensorConfig?.mode
+        val needMode = if (reported != null) reported != want else lastAppliedMode != want
+        val needShortId = variant == RaceVariant.SHORT_TRACK && sensorConfig?.total != 1
+        val setup = if (needMode || needShortId) modeCommands(variant, settings) else emptyList()
+        val commands = setup + listOf(Cmd.athlete(bib), Cmd.sync)
+        if (setup.isNotEmpty()) lastAppliedMode = want
+        startSendingUntil = now + 400L * (commands.size - 1) + 400
+        lastStartTap = now
+        course.removeAll { it.bib == bib }
+        course.add(Starter(bib, now, null))
+        gateArmedForNobody = false
+        if (disownedArm == bib) disownedArm = null
+        undoText = undo?.text
+        return StartOutcome.Send(commands)
+    }
+
+    fun manualFinish(bib: Int): List<String> {
+        val s = course.firstOrNull { it.bib == bib } ?: return emptyList()
+        val now = clock()
+        val seconds = (now - (s.crossedAt ?: s.armedAt)) / 1000.0
+        rememberUndo("Финиш № ${Cmd.pad(bib, 3)}", Undo.Kind.RESULT, bib, resultId = null)
+        val id = addResult(
+            at = now,
+            bib = bib,
+            seconds = seconds,
+            display = TimeFormat.format(seconds),
+            raw = "ручное $bib $now",
+            manual = true,
+            note = "ручное",
+            bridgeSeq = null,
+        )
+        undo = undo?.copy(resultId = id)
+        val send = releaseSensor(s, recordOnSensorDnf = false)
+        removeFromCourse(bib, now)
+        return send + ghostsToDrop()
+    }
+
+    /**
+     * «Записать DNF». В последовательном старте у первого, чей старт датчик видел,
+     * уходит «#u», а строка «DNF» датчика пишет протокол. Остальным запись локальная:
+     * «#u» сейчас снял бы первого.
+     */
+    fun recordDnf(bib: Int): List<String> {
+        val s = course.firstOrNull { it.bib == bib } ?: return emptyList()
+        val turn = variant == RaceVariant.TURN && !demo
+        if (turn && s.crossedAt != null && sensorHead() == bib && canSendToSensor()) {
+            addLog("DNF № ${Cmd.pad(bib, 3)} — жду ответ датчика")
+            return listOf(Cmd.dnf)
+        }
+        rememberUndo("DNF № ${Cmd.pad(bib, 3)}", Undo.Kind.RESULT, bib, resultId = null)
+        val now = clock()
+        val id = addResult(now, bib, null, "DNF", "DNF $bib $now", manual = true, note = "", bridgeSeq = null)
+        undo = undo?.copy(resultId = id)
+        val send = releaseSensor(s, recordOnSensorDnf = false)
+        removeFromCourse(bib, clock())
+        return send + ghostsToDrop()
+    }
+
+    /** «Не стартовал — убрать без результата». */
+    fun didNotStart(bib: Int): List<String> {
+        val s = course.firstOrNull { it.bib == bib } ?: return emptyList()
+        rememberUndo("Убран № ${Cmd.pad(bib, 3)}", Undo.Kind.RESULT, bib, resultId = null)
+        val send = releaseSensor(s, recordOnSensorDnf = false, started = false)
+        removeFromCourse(bib, clock())
+        return send + ghostsToDrop()
+    }
+
+    fun undo(): List<String> {
+        val u = undo ?: return emptyList()
+        val now = clock()
+        if (now > u.until) {
+            undo = null
+            undoText = null
+            return emptyList()
+        }
+        if (u.kind == Undo.Kind.START) {
+            val current = course.firstOrNull { it.bib == u.bib }
+            if (current?.crossedAt != null) {
+                banner = "№ ${Cmd.pad(u.bib, 3)} уже ушёл со старта — отменить нельзя"
+                undo = null
+                undoText = null
+                return emptyList()
+            }
+        }
+        course.clear()
+        course.addAll(u.course)
+        ghosts.clear()
+        ghosts.addAll(u.ghosts)
+        u.resultId?.let { id -> results.removeAll { it.id == id } }
+        gateArmedForNobody = u.gate
+        disownedArm = u.disowned
+        undo = null
+        undoText = null
+        if (u.kind == Undo.Kind.START && course.none { it.bib == u.bib }) {
+            if (course.isEmpty() && variant != RaceVariant.TURN && canSendToSensor() && !demo) return listOf(Cmd.reset)
+            if (course.isNotEmpty() && variant != RaceVariant.TURN && !demo) gateArmedForNobody = true
+        }
+        return emptyList()
+    }
+
+    fun clearCourse(): List<String> {
+        course.clear()
+        ghosts.clear()
+        gateArmedForNobody = false
+        stray = null
+        disownedArm = null
+        skipSensorDnfUntil.clear()
+        return listOf(Cmd.reset)
+    }
+
+    fun deleteResult(id: Long) {
+        results.removeAll { it.id == id }
+    }
+
+    fun refreshUndo() {
+        val u = undo ?: return
+        if (clock() > u.until) {
+            undo = null
+            undoText = null
+        }
+    }
+
+    fun modeCommands(variant: RaceVariant = this.variant, settings: SensorSettings = this.settings): List<String> {
+        val list = ArrayList<String>()
+        if (variant == RaceVariant.SHORT_TRACK) list += Cmd.sensorId(1, 1)
+        list += Cmd.mode(variant.timerMode)
+        if (variant == RaceVariant.SKI) {
+            list += Cmd.auto(false)
+            return list
+        }
+        if (variant == RaceVariant.SHUTTLE) list += Cmd.segments(settings.segments.coerceIn(1, 99))
+        list += Cmd.auto(settings.auto)
+        if (settings.auto || variant == RaceVariant.SHORT_TRACK) list += Cmd.displayTime(settings.displayTime.coerceIn(1, 99))
+        if (variant == RaceVariant.TIME_TRIAL) list += Cmd.splits(settings.splits)
+        return list
+    }
+
+    fun applyMode(): List<String> {
+        if (course.isNotEmpty()) {
+            banner = "На трассе есть спортсмены — режим датчику не меняю"
+            return emptyList()
+        }
+        lastAppliedMode = variant.timerMode
+        return modeCommands()
+    }
+
+    fun nextFinisher(): Int? =
+        (course.firstOrNull { it.crossedAt != null } ?: course.firstOrNull { !it.passedOver })?.bib
+
+    fun sensorHead(now: Long = clock()): Int? {
+        val riders = course.mapNotNull { s -> s.crossedAt?.let { s.bib to it } }
+        return (riders + ghosts.map { it.bib to it.crossedAt }).minByOrNull { it.second }?.first
+    }
+
+    fun notStarted(bib: Int): Boolean {
+        val last = course.indexOfLast { it.crossedAt != null }
+        if (last < 0) return false
+        val i = course.indexOfFirst { it.bib == bib }
+        return i in 0 until last && course[i].crossedAt == null
+    }
+
+    private fun handleBridge(message: BridgeMessage, raw: String): List<String> {
+        when (message) {
+            is BridgeMessage.State -> {
+                val was = bridgeState.isConnected
+                if (!message.state.isConnected && was) sensorConfig = null
+                val changed = message.state != bridgeState
+                bridgeState = message.state
+                if (changed) addLog("мост: " + message.state.title)
+                if (message.state.isConnected && !was) return listOf(Cmd.query)
+            }
+            BridgeMessage.ScanStarted -> scanning = true
+            is BridgeMessage.ScanFinished -> {
+                scanning = false
+                addLog("мост: поиск завершён, найдено устройств: ${message.count}")
+            }
+            is BridgeMessage.Device -> {
+                devices.removeAll { it.mac == message.device.mac }
+                devices += message.device
+                devices.sortByDescending { it.rssi }
+            }
+            is BridgeMessage.Error -> {
+                val shown = maskSecrets(message.text, password)
+                addLog("мост: $shown")
+                banner = "Мост: $shown"
+                if (message.text.contains("парол") || message.text.contains("оператор") || message.text.contains("@admin")) {
+                    // отказ сменить пароль — пароль в приложении не подменяем
+                }
+            }
+            is BridgeMessage.Ok -> {
+                val text = message.text
+                val words = text.split(' ')
+                when {
+                    text == "operator" -> {
+                        observer = false
+                        addLog("мост: этот телефон — оператор")
+                    }
+                    text == "observer" || text == "operator phone" -> {
+                        observer = true
+                        banner = "Команды датчику шлёт другой телефон. Этот только смотрит протокол."
+                        addLog("мост: наблюдатель")
+                    }
+                    words.size == 4 && words[0] == "phones" -> addLog("мост: телефонов с паролем ${words[3]}")
+                    text.startsWith("diag") -> addLog("мост: $text")
+                    text == "time" -> Unit
+                    else -> addLog("мост: OK $text")
+                }
+            }
+            BridgeMessage.AuthOk -> {
+                authFailed = false
+                rejectedPassword = null
+                addLog("мост: пароль принят")
+                banner = null
+                return logSyncPlan(400).map { it.second }
+            }
+            BridgeMessage.AuthFailed -> {
+                authFailed = true
+                rejectedPassword = password
+                banner = "Неверный пароль моста. Настройки → Пароль моста."
+                addLog("мост: неверный пароль")
+            }
+            BridgeMessage.AuthRequired -> {
+                if (password.isNotEmpty() && !authRetried && password != rejectedPassword) {
+                    authRetried = true
+                    return listOf("@auth $password")
+                }
+                if (password.isEmpty()) {
+                    authFailed = true
+                    banner = "Мост защищён паролем. Введите его: Настройки → Пароль моста."
+                    addLog("мост защищён паролем")
+                }
+            }
+            is BridgeMessage.Record -> return importRecord(message.record)
+            is BridgeMessage.Logged -> {
+                syncedSeq = maxOf(syncedSeq, message.seq)
+                val text = message.text
+                if (text.isNullOrBlank()) {
+                    val open = results.firstOrNull { it.bridgeSeq == null }
+                    if (open != null) replace(open.copy(bridgeSeq = message.seq))
+                    return emptyList()
+                }
+                val arrived = delay.lineArrived(clock())
+                return handleSensor(text, arrived, clock(), unsure = false, bridgeSeq = message.seq, fromJournal = true)
+            }
+            is BridgeMessage.LogDone -> addLog("мост: журнал, записей ${message.count}")
+            is BridgeMessage.LogInfo -> {
+                bridgeId = message.id ?: bridgeId
+                if (syncedSeq > 0 && message.last < syncedSeq) {
+                    syncedSeq = 0
+                    banner = "Журнал моста начался заново. В протокол попадут только свежие записи (10 минут)."
+                    addLog("мост: журнал начат заново")
+                }
+                pendingLog = false
+                return listOf("@log $syncedSeq")
+            }
+            BridgeMessage.Pong -> Unit
+            is BridgeMessage.Wifi -> {
+                wifiInfo = message.info
+                addLog("мост: Wi-Fi ${message.info}")
+            }
+            is BridgeMessage.Pult -> addLog("пульт: ${message.payload}")
+            is BridgeMessage.Battery -> {
+                bridgeBattery = message.battery
+                if (message.battery?.isLow == true) banner = "Мост: заряд ${message.battery.percent}% — пора заряжать"
+            }
+            is BridgeMessage.OperatorRequest -> {
+                if (message.who != null) banner = "Телефон ${message.who} просит роль оператора. Передача роли с Android пока не сделана."
+            }
+            is BridgeMessage.Stamp -> delay.stamp(message.ms, clock())
+            is BridgeMessage.Warning -> {
+                val shown = maskSecrets(message.text, password)
+                warning = shown
+                banner = "Мост предупреждает: $shown"
+                addLog("мост: $shown")
+            }
+            is BridgeMessage.Other -> addLog("мост: " + maskSecrets(raw, password))
+        }
+        return emptyList()
+    }
+
+    private fun importRecord(rec: BridgeRecord): List<String> {
+        syncedSeq = maxOf(syncedSeq, rec.seq)
+        if (rec.athlete == Cmd.TRIAL_BIB) return emptyList()
+        val whenMs = rec.epochMs
+        if (whenMs == null || clock() - whenMs > 10 * 60_000) return emptyList()
+        if (SensorReply.parse(rec.text) is SensorReply.Start) {
+            return handleSensor(rec.text, whenMs, whenMs, unsure = false, bridgeSeq = rec.seq, fromJournal = true)
+        }
+        if (!ResultDetector.looksLikeTime(rec.text)) return emptyList()
+        return handleSensor(rec.text, whenMs, whenMs, unsure = false, bridgeSeq = rec.seq, fromJournal = true)
+    }
+
+    private fun handleSensor(
+        line: String,
+        arrived: Long,
+        seenAt: Long,
+        unsure: Boolean,
+        bridgeSeq: Int?,
+        fromJournal: Boolean,
+    ): List<String> {
+        if (SensorReply.numBib(line) != null) {
+            checkNum(line, arrived)
+            return emptyList()
+        }
+        when (val reply = SensorReply.parse(line)) {
+            is SensorReply.Finish -> return onFinish(line, reply.seconds, arrived, unsure, bridgeSeq, explicit = true)
+            is SensorReply.Start -> return onStart(line, reply.number, arrived, seenAt)
+            is SensorReply.Split -> return emptyList()
+            is SensorReply.Config -> sensorConfig = reply.config
+            is SensorReply.Id -> sensorConfig = (sensorConfig ?: SensorConfig()).copy(number = reply.number, total = reply.total)
+            is SensorReply.Battery -> sensorBattery = reply.volts
+            is SensorReply.Version -> sensorVersion = reply.text
+            is SensorReply.Radio -> radioText = "RSSI ${reply.rssi} · SNR ${reply.snr}"
+            SensorReply.Ok, SensorReply.InvalidAction, SensorReply.Err1, SensorReply.Err2 -> Unit
+            SensorReply.Other -> {
+                if (variant == RaceVariant.TURN && line.equals("DNF", ignoreCase = true)) return onSensorDnf()
+                if (ResultDetector.looksLikeTime(line)) {
+                    val seconds = TimeFormat.seconds(line) ?: return emptyList()
+                    return onFinish(line, seconds, arrived, unsure, bridgeSeq, explicit = false)
+                }
+            }
+        }
+        return emptyList()
+    }
+
+    private fun onStart(line: String, number: Int?, arrived: Long, seenAt: Long): List<String> {
+        if (!takeStartLine(line)) return emptyList()
+        if (variant == RaceVariant.TURN && number != null && takeDisowned(number, arrived)) return ghostsToDrop()
+        if (gateArmedForNobody) {
+            gateArmedForNobody = false
+            stray = arrived to course.filter { it.crossedAt != null }.map { it.bib }.toSet()
+            lastStartLineAt = seenAt
+            return emptyList()
+        }
+        if (variant == RaceVariant.TURN && number != null) {
+            val idx = course.indexOfLast { it.bib == number && it.crossedAt == null && !it.passedOver }
+            if (idx >= 0) markCrossed(idx, arrived) else {
+                course.removeAll { it.bib == number }
+                course.add(Starter(number, arrived, arrived))
+            }
+        } else {
+            sensorStarted(arrived)
+        }
+        lastStartLineAt = seenAt
+        if (seenAt - arrived > 1500) lateBurstUntil = seenAt + 1500
+        return emptyList()
+    }
+
+    private fun sensorStarted(arrived: Long) {
+        val waiting: (Starter) -> Boolean = { it.crossedAt == null && !it.passedOver }
+        var i = course.indexOfLast { waiting(it) && it.armedAt <= arrived + 1000 }
+        if (i < 0) i = course.indexOfLast(waiting)
+        if (i < 0) return
+        markCrossed(i, arrived)
+    }
+
+    private fun markCrossed(i: Int, at: Long) {
+        course[i] = course[i].copy(crossedAt = at)
+        if (variant == RaceVariant.TURN) return
+        for (k in 0 until i) {
+            if (course[k].crossedAt == null) course[k] = course[k].copy(passedOver = true)
+        }
+    }
+
+    private fun onFinish(
+        line: String,
+        seconds: Double,
+        arrived: Long,
+        unsure: Boolean,
+        bridgeSeq: Int?,
+        explicit: Boolean,
+    ): List<String> {
+        if (!seconds.isFinite() || seconds >= TimeFormat.MAX_SECONDS) return emptyList()
+        if (bridgeSeq != null && results.any { it.bridgeSeq == bridgeSeq && it.raw == line }) return emptyList()
+        val existing = results.firstOrNull { it.raw == line && abs(it.at - arrived) < 120_000 }
+        if (existing != null) {
+            if (bridgeSeq != null && existing.bridgeSeq == null) replace(existing.copy(bridgeSeq = bridgeSeq))
+            return emptyList()
+        }
+        if (!explicit) {
+            val cmd = lastSensorCommand
+            if (cmd != null && ResultDetector.isServiceCommand(cmd) && clock() - lastSensorCommandAt < 3000) return emptyList()
+        }
+        if (variant == RaceVariant.TURN) takeGhostFinish(seconds, arrived)
+        if (variant == RaceVariant.PARALLEL) {
+            addResult(
+                arrived, null, seconds, TimeFormat.format(seconds), line, manual = false,
+                note = "дорожка не определена — параллельный старт на Android не разбирает номера датчиков по дорожкам",
+                bridgeSeq = bridgeSeq,
+            )
+            return emptyList()
+        }
+        var match = finisherMatch(seconds, arrived, unsure)
+        var at = arrived
+        if (!match.byTime && variant != RaceVariant.SHORT_TRACK) {
+            lateFinisher(seconds, arrived)?.let { late ->
+                match = match.copy(bib = late.bib, byTime = true, guessed = false, ambiguous = late.ambiguous, note = if (late.ambiguous) AMBIGUOUS else null)
+                at = late.finishedAt
+            }
+        }
+        val bib = if (variant == RaceVariant.SKI) match.bib else match.bib
+        var note = ""
+        if (bib != null && (match.ambiguous || match.guessed)) note = match.note.orEmpty()
+        if (bib == null && variant != RaceVariant.SKI && variant != RaceVariant.PARALLEL) note = CURRENT_NOTE
+        if (takeStray(bib)) note = listOf(note, STRAY).filter { it.isNotEmpty() }.joinToString("; ")
+        addResult(at, bib, seconds, TimeFormat.format(seconds), line, manual = false, note = note, bridgeSeq = bridgeSeq)
+        if (bib == null) return emptyList()
+        if (variant == RaceVariant.SHORT_TRACK) {
+            lap(bib, at)
+            return emptyList()
+        }
+        finishRemove(bib, at)
+        return ghostsToDrop()
+    }
+
+    private data class Match(val bib: Int?, val byTime: Boolean, val guessed: Boolean, val ambiguous: Boolean, val note: String?)
+
+    private fun finisherMatch(runTime: Double?, now: Long, unsure: Boolean): Match {
+        var had = false
+        if (runTime != null && runTime > 0) {
+            val expected = now - (runTime * 1000).toLong()
+            val candidates = course.mapNotNull { s ->
+                s.allMarks().minOfOrNull { abs(it - expected) }?.let { s.bib to it }
+            }.sortedBy { it.second }
+            had = candidates.isNotEmpty()
+            val best = candidates.firstOrNull()
+            if (best != null && best.second <= MATCH_MS) {
+                val rival = candidates.getOrNull(1)
+                val close = rival != null && rival.second <= MATCH_MS && rival.second - best.second < AMBIGUITY_MS
+                val late = lateRival(best.first, runTime, now, unsure)
+                val finished = finishedRival(expected, best.second, best.first)
+                val ambiguous = close || late != null || finished != null
+                val note = when {
+                    late != null -> "строка финиша могла опоздать — возможно, это № ${Cmd.pad(late, 3)}"
+                    finished != null -> "по времени лучше подходит № ${Cmd.pad(finished, 3)}, у него уже есть финиш — проверьте оба"
+                    close -> AMBIGUOUS
+                    else -> null
+                }
+                return Match(best.first, true, false, ambiguous, note)
+            }
+        }
+        val next = nextFinisher()
+        val guessed = had && next != null
+        return Match(next, false, guessed, false, if (guessed) GUESS else null)
+    }
+
+    private data class Late(val bib: Int, val finishedAt: Long, val ambiguous: Boolean)
+
+    private fun lateFinisher(runTime: Double, now: Long): Late? {
+        val crossed = course.mapNotNull { s -> s.crossedAt?.let { s.bib to it } }.sortedBy { it.second }
+        if (lateBurstUntil != null && now <= lateBurstUntil!!) {
+            val runMs = (runTime * 1000).toLong()
+            val fits = crossed.map { it.first to it.second + runMs }
+                .filter { it.second <= now + MATCH_MS && it.second >= now - 30_000 }
+            val first = fits.firstOrNull() ?: return null
+            return Late(first.first, first.second, fits.size > 1)
+        }
+        val lastLine = lastStartLineAt ?: return null
+        if (now - lastLine !in 0..500) return null
+        val last = crossed.lastOrNull() ?: return null
+        val first = crossed.firstOrNull() ?: return null
+        val runMs = (runTime * 1000).toLong()
+        if (last.second + runMs > now + MATCH_MS) return Late(first.first, now, crossed.size > 1)
+        return null
+    }
+
+    private fun lateRival(bib: Int, runTime: Double, now: Long, unsure: Boolean): Int? {
+        if (variant == RaceVariant.SHORT_TRACK) return null
+        val mine = course.firstOrNull { it.bib == bib }?.crossedAt ?: return null
+        val expected = now - (runTime * 1000).toLong()
+        if (!unsure && abs(expected - mine) <= CLEAN_MS) return null
+        val window = if (unsure) 60_000L else 8_000L
+        return course.mapNotNull { s ->
+            val at = s.crossedAt ?: return@mapNotNull null
+            if (s.bib == bib || at >= mine) return@mapNotNull null
+            if (expected - at <= window) s.bib to at else null
+        }.maxByOrNull { it.second }?.first
+    }
+
+    private fun finishedRival(expected: Long, myDiff: Long, except: Int): Int? {
+        if (variant == RaceVariant.SHORT_TRACK) return null
+        return recentlyFinished.mapNotNull { (s, _) ->
+            if (s.bib == except) return@mapNotNull null
+            val marks = s.allMarks()
+            if (marks.none { expected - it > 0 }) return@mapNotNull null
+            val d = marks.minOf { abs(it - expected) }
+            if (d < myDiff && d <= MATCH_MS) s.bib to d else null
+        }.minByOrNull { it.second }?.first
+    }
+
+    private fun onSensorDnf(): List<String> {
+        if (consumeSkipDnf()) return ghostsToDrop()
+        if (consumeHeadGhost()) return ghostsToDrop()
+        val bib = sensorHead() ?: nextFinisher() ?: return emptyList()
+        addResult(clock(), bib, null, "DNF", "DNF", manual = false, note = "", bridgeSeq = null)
+        removeFromCourse(bib, clock())
+        ghosts.removeAll { it.bib == bib }
+        return ghostsToDrop()
+    }
+
+    private fun releaseSensor(s: Starter, recordOnSensorDnf: Boolean, started: Boolean = true): List<String> {
+        if (demo || variant != RaceVariant.TURN) {
+            // Сброс «#c», когда на трассе больше никого, шлёт экран через 5,5 с — чтобы «Отменить» успела вернуть спортсмена.
+            if (!started && s.crossedAt != null) {
+                stray = s.crossedAt to course.filter { it.crossedAt != null && it.bib != s.bib }.map { it.bib }.toSet()
+            } else if (!started && s.crossedAt == null && course.lastOrNull { it.crossedAt == null && !it.passedOver }?.bib == s.bib) {
+                gateArmedForNobody = true
+            }
+            return emptyList()
+        }
+        if (s.crossedAt != null) {
+            if (observer) {
+                ghosts.removeAll { it.bib == s.bib }
+                ghosts += Ghost(s.bib, s.crossedAt)
+                return emptyList()
+            }
+            if (sensorHead() == s.bib) {
+                if (canSendToSensor()) {
+                    skipSensorDnfUntil.addLast(clock() + 6_000)
+                    return listOf(Cmd.dnf)
+                }
+                ghosts.removeAll { it.bib == s.bib }
+                ghosts += Ghost(s.bib, s.crossedAt)
+                return emptyList()
+            }
+            ghosts.removeAll { it.bib == s.bib }
+            ghosts += Ghost(s.bib, s.crossedAt)
+            return emptyList()
+        }
+        if (course.lastOrNull { it.crossedAt == null && !it.passedOver }?.bib == s.bib) disownedArm = s.bib
+        return emptyList()
+    }
+
+    private fun ghostsToDrop(): List<String> {
+        if (variant != RaceVariant.TURN || demo || !canSendToSensor()) return emptyList()
+        val cmds = ArrayList<String>()
+        while (true) {
+            val head = sensorHead() ?: break
+            val g = ghosts.indexOfFirst { it.bib == head }
+            if (g < 0) break
+            ghosts.removeAt(g)
+            skipSensorDnfUntil.addLast(clock() + 6_000)
+            cmds += Cmd.dnf
+        }
+        return cmds
+    }
+
+    private fun takeGhostFinish(runTime: Double, now: Long) {
+        if (runTime <= 0) return
+        val expected = now - (runTime * 1000).toLong()
+        val g = ghosts.indexOfFirst { abs(it.crossedAt - expected) <= MATCH_MS }
+        if (g < 0) return
+        val ghostAt = ghosts[g].crossedAt
+        val closerOnCourse = course.any { s ->
+            s.allMarks().any { abs(it - expected) < abs(ghostAt - expected) }
+        }
+        if (!closerOnCourse) ghosts.removeAt(g)
+    }
+
+    private fun takeDisowned(number: Int, at: Long): Boolean {
+        if (disownedArm != number || course.any { it.bib == number }) return false
+        disownedArm = null
+        ghosts.removeAll { it.bib == number }
+        ghosts += Ghost(number, at)
+        return true
+    }
+
+    private fun consumeSkipDnf(): Boolean {
+        val now = clock()
+        while (skipSensorDnfUntil.isNotEmpty() && skipSensorDnfUntil.first() < now) skipSensorDnfUntil.removeFirst()
+        if (skipSensorDnfUntil.isEmpty()) return false
+        skipSensorDnfUntil.removeFirst()
+        return true
+    }
+
+    private fun consumeHeadGhost(): Boolean {
+        val head = sensorHead() ?: return false
+        val g = ghosts.indexOfFirst { it.bib == head }
+        if (g < 0) return false
+        ghosts.removeAt(g)
+        return true
+    }
+
+    private fun finishRemove(bib: Int, at: Long) {
+        val s = course.firstOrNull { it.bib == bib }
+        if (s != null) {
+            recentlyFinished.addLast(s to at)
+            while (recentlyFinished.size > 40) recentlyFinished.removeFirst()
+        }
+        course.removeAll { it.bib == bib }
+        stray?.let { (whenAt, riders) ->
+            val left = riders - bib
+            stray = if (left.isEmpty()) null else whenAt to left
+        }
+    }
+
+    private fun removeFromCourse(bib: Int, at: Long) = finishRemove(bib, at)
+
+    private fun lap(bib: Int, at: Long) {
+        val i = course.indexOfFirst { it.bib == bib }
+        if (i < 0) return
+        val s = course[i]
+        val marks = (s.marks + listOfNotNull(s.crossedAt)).takeLast(12)
+        course.removeAt(i)
+        course.add(s.copy(crossedAt = at, marks = marks))
+    }
+
+    private fun checkNum(line: String, now: Long) {
+        val n = SensorReply.numBib(line) ?: return
+        val finish = SensorReply.parse(line) as? SensorReply.Finish ?: return
+        val i = results.indexOfFirst { abs(it.at - now) < 900_000 && it.seconds != null && abs(it.seconds - finish.seconds) < 0.02 }
+        if (i < 0) return
+        val item = results[i]
+        if (item.bib != n && !item.note.contains("по строке датчика")) {
+            replace(item.copy(note = listOf(item.note, "Проверить номер: по строке датчика — № ${Cmd.pad(n, 3)}").filter { it.isNotEmpty() }.joinToString("; ")))
+        }
+    }
+
+    private fun takeStray(bib: Int?): Boolean {
+        val b = bib ?: return false
+        val s = stray ?: return false
+        if (b !in s.second) return false
+        val left = s.second - b
+        stray = if (left.isEmpty()) null else s.first to left
+        return true
+    }
+
+    private fun takeStartLine(line: String): Boolean {
+        val key = line.trim()
+        val now = clock()
+        while (seenStarts.isNotEmpty() && now - seenStarts.first().second > 900_000) seenStarts.removeFirst()
+        if (seenStarts.any { it.first == key }) return false
+        seenStarts.addLast(key to now)
+        return true
+    }
+
+    private fun addResult(
+        at: Long,
+        bib: Int?,
+        seconds: Double?,
+        display: String,
+        raw: String,
+        manual: Boolean,
+        note: String,
+        bridgeSeq: Int?,
+    ): Long {
+        val id = nextId++
+        val entry = ProtocolEntry(id, at, bib, seconds, display, raw, manual, note, variant.title, bridgeSeq, demo)
+        val index = results.indexOfFirst { it.at < at }.let { if (it < 0) results.size else it }
+        results.add(index, entry)
+        return id
+    }
+
+    private fun replace(entry: ProtocolEntry) {
+        val i = results.indexOfFirst { it.id == entry.id }
+        if (i >= 0) results[i] = entry
+    }
+
+    private fun rememberUndo(text: String, kind: Undo.Kind, bib: Int, resultId: Long?) {
+        undo = Undo(text, clock() + 5_000, kind, bib, course.toList(), ghosts.toList(), resultId, gateArmedForNobody, disownedArm)
+        undoText = text
+    }
+
+    private fun addLog(text: String) {
+        log.addLast(text)
+        while (log.size > 200) log.removeFirst()
+    }
+
+    companion object {
+        const val MATCH_MS = 2_500L
+        const val AMBIGUITY_MS = 1_500L
+        const val CLEAN_MS = 900L
+        const val GUESS = "Проверить номер: старт по времени не найден — взят первый на трассе"
+        const val AMBIGUOUS = "Проверить номер: по времени подходят два старта — выбран ближний"
+        const val CURRENT_NOTE = "Проверить номер: на трассе никого — номер не поставлен"
+        const val STRAY = "Проверить номер: калитка сработала без спортсмена (отменённый старт) — проверьте время"
+    }
+}
