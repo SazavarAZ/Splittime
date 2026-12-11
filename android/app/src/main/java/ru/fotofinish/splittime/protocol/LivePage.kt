@@ -45,6 +45,7 @@ object LivePage {
         benchmarks: Map<Int, Int> = emptyMap(),
         competition: Competition? = null,
         bracket: Bracket? = null,
+        bounds: TrainingBounds = TrainingBounds.none,
     ): String {
         val board = withoutDemoIfReal(items)
         val tables = ArrayList<String>()
@@ -78,7 +79,7 @@ object LivePage {
             title = if (bracket != null) "Сетка на вылет" else "Тренировка"
             subtitle = "Результатов: ${board.size} · ${notes(false)}"
         }
-        val athletes = athletes(shown, board, onCourse, name, year, benchmarks)
+        val athletes = athletes(shown, board, onCourse, name, year, benchmarks, bounds)
         return """{"title":${q(title)},"subtitle":${q(subtitle)},"updated":${q(clock(now))},"tables":[${tables.joinToString(",")}],"athletes":[${athletes.joinToString(",")}]}"""
     }
 
@@ -155,6 +156,7 @@ object LivePage {
         name: (Int) -> String,
         year: (Int) -> Int?,
         benchmarks: Map<Int, Int>,
+        bounds: TrainingBounds,
     ): List<String> {
         val shownMode = HashMap<Int, String>()
         current.sortedBy { it.at }.forEach { row ->
@@ -179,7 +181,7 @@ object LivePage {
             val bib = row.bib ?: continue
             year(bib)?.let { years[bib] = it }
             val seconds = row.seconds ?: continue
-            val key = dayKey(row.at) + "|" + row.mode
+            val key = bounds.seasonKey(row.at) + "|" + row.mode
             val prev = perDay[bib]?.get(key) ?: Double.POSITIVE_INFINITY
             perDay.getOrPut(bib) { HashMap() }[key] = minOf(prev, seconds)
         }

@@ -240,10 +240,10 @@ object VideoStamp {
 object RunComparison {
     data class Note(val text: String, val good: Boolean)
 
-    fun notes(now: ProtocolEntry, all: List<ProtocolEntry>, goal: Double?): List<Note> {
+    fun notes(now: ProtocolEntry, all: List<ProtocolEntry>, goal: Double?, bounds: TrainingBounds = TrainingBounds.none): List<Note> {
         val time = now.seconds ?: return emptyList()
         val out = ArrayList<Note>()
-        val best = bestBefore(now, all)
+        val best = bestBefore(now, all, bounds)
         if (best != null) {
             if (time < best - 0.0005) {
                 out += Note("Лучшая попытка тренировки: −${TimeFormat.format(best - time)}", true)
@@ -264,13 +264,13 @@ object RunComparison {
         return out
     }
 
-    /** Лучшее время того же номера до этого заезда: тот же режим, то же соревнование, тот же день, тот же признак демо. */
-    fun bestBefore(now: ProtocolEntry, all: List<ProtocolEntry>): Double? {
+    /** Лучшее время того же номера до этого заезда: тот же режим, то же соревнование, та же тренировка, тот же признак демо. */
+    fun bestBefore(now: ProtocolEntry, all: List<ProtocolEntry>, bounds: TrainingBounds = TrainingBounds.none): Double? {
         val bib = now.bib ?: return null
         return all.filter { other ->
             other.bib == bib && other.id != now.id && other.demo == now.demo && other.mode == now.mode &&
                 other.competitionId == now.competitionId && other.at < now.at && other.seconds != null &&
-                AthleteGoals.sameDay(other.at, now.at)
+                bounds.same(other.at, now.at)
         }.minOfOrNull { it.seconds!! }
     }
 }

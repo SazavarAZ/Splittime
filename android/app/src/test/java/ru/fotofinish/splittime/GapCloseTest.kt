@@ -15,6 +15,12 @@ import ru.fotofinish.splittime.protocol.Gender
 import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LiveEdit
 import ru.fotofinish.splittime.protocol.LivePage
+import ru.fotofinish.splittime.protocol.PngRgb
+import ru.fotofinish.splittime.protocol.TeamLogo
+import ru.fotofinish.splittime.protocol.TrainingBounds
+import ru.fotofinish.splittime.protocol.TrainingLog
+import java.io.File
+import java.util.Calendar
 import ru.fotofinish.splittime.protocol.BibRecognition
 import ru.fotofinish.splittime.protocol.BleLink
 import ru.fotofinish.splittime.protocol.Bracket
@@ -382,6 +388,77 @@ class GapCloseTest {
         val page = LiveEdit.respond("GET /?k=secret HTTP/1.1\r\n\r\n", "secret", gate, now, pageHtml = html, dataJson = data) { false }
         assertTrue(page.contains("Мой спортсмен"))
         assertFalse(page.contains("<table><tr><th>Номер</th>"))
+    }
+
+    @Test
+    fun seasonChartSplitsTwoTrainingsOnTheSameDay() {
+        val base = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 11, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        fun at(hours: Double) = base + (hours * 3_600_000.0).toLong()
+        val morning = TrainingBounds.Span(at(9.0), at(11.0))
+        val bounds = TrainingBounds(listOf(morning), at(18.0), null)
+        assertEquals(at(9.0), bounds.key(at(10.0)).trainingStart)
+        assertEquals(at(18.0), bounds.key(at(19.0)).trainingStart)
+        assertNull(bounds.key(at(8.0)).trainingStart)
+        assertEquals(at(11.0), bounds.key(at(12.0)).after)
+        assertFalse(bounds.same(at(10.0), at(19.0)))
+        assertTrue(TrainingBounds.none.same(at(10.0), at(19.0)))
+        assertEquals(TrainingBounds.ymd(at(10.0)) + " 09:00:00", bounds.seasonKey(at(10.0)))
+        assertEquals(TrainingBounds.ymd(at(19.0)) + " 18:00:00", bounds.seasonKey(at(19.0)))
+        assertTrue(bounds.seasonKey(at(12.0)).endsWith("11:00:00~"))
+        assertEquals(TrainingBounds.ymd(at(30.0)) + " 00:00:00", bounds.seasonKey(at(30.0)))
+        val items = listOf(
+            entry(1, at(10.0), 7, 25.0),
+            entry(2, at(18.5), 7, 40.0),
+            entry(3, at(19.0), 7, 39.0),
+            entry(4, at(10.0), 8, 24.0),
+            entry(5, at(19.0), 8, 38.0),
+        )
+        assertEquals(40.0, RunComparison.bestBefore(items[2], items, bounds)!!, 0.001)
+        assertEquals(25.0, RunComparison.bestBefore(items[2], items)!!, 0.001)
+        val json = LivePage.snapshot(
+            items, emptyList(), { "" }, { null }, at(20.0),
+            benchmarks = mapOf(7 to 8), bounds = bounds,
+        )
+        assertTrue(json.contains("09:00:00|лыжи"))
+        assertTrue(json.contains("18:00:00|лыжи"))
+        assertTrue(json.contains("4.2"))
+        assertTrue(json.contains("2.6"))
+        val book = HashMap<String, String?>()
+        val log = TrainingLog({ book["past"] }, { book["past"] = it })
+        assertNull(log.finish(at(10.0), null, false))
+        log.begin(at(9.0), null, null)
+        assertEquals(at(11.0), log.finish(at(11.0), at(9.0), false))
+        assertNull(log.finish(at(12.0), at(9.0), true))
+        assertEquals(listOf(TrainingBounds.Span(at(9.0), at(11.0))), log.past())
+        assertEquals(at(13.0), log.finish(at(12.5), at(13.0), false))
+    }
+
+    @Test
+    fun clubLogoIsDrawnInThePdfHeader() {
+        assertEquals(600 to 300, TeamLogo.fitted(1200, 600))
+        assertEquals(100 to 50, TeamLogo.fitted(100, 50))
+        assertEquals(1 to 1, TeamLogo.fitted(0, 40))
+        val file = File("src/main/res/raw/club_logo.png")
+        assertTrue(file.exists())
+        val image = PngRgb.decode(file.readBytes())
+        assertTrue(image != null)
+        assertEquals(484, image!!.width)
+        assertEquals(560, image.height)
+        val pixel = (280 * image.width + 242) * 3
+        assertEquals(0, image.rgb[pixel].toInt() and 0xFF)
+        assertEquals(0x76, image.rgb[pixel + 1].toInt() and 0xFF)
+        assertEquals(0xBE, image.rgb[pixel + 2].toInt() and 0xFF)
+        val rows = listOf(ProtocolPdf.Row(listOf("1", "007", "Иванов", "25.00", "—"), green = true))
+        val pdf = String(ProtocolPdf.colored("Кубок", rows, "11.12.2026", file.readBytes()), Charsets.ISO_8859_1)
+        assertTrue(pdf.contains("/Subtype /Image"))
+        assertTrue(pdf.contains("/Width 484"))
+        assertTrue(pdf.contains("/Height 560"))
+        assertTrue(pdf.contains("/Im1 Do"))
+        assertTrue(pdf.contains("1 0.48 0 rg"))
+        assertEquals(64.0 * 484 / 560, ProtocolPdf.logoWidth(image), 0.001)
     }
 
     private fun entry(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(

@@ -2,6 +2,9 @@ package ru.fotofinish.splittime.ui
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
@@ -10,13 +13,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ru.fotofinish.splittime.link.BleUart
 import ru.fotofinish.splittime.link.BridgeFinder
 import ru.fotofinish.splittime.link.BridgeLink
 import ru.fotofinish.splittime.link.EditServer
 import ru.fotofinish.splittime.link.PrefsDelayStore
+import ru.fotofinish.splittime.R
 import ru.fotofinish.splittime.protocol.AthleteBenchmark
 import ru.fotofinish.splittime.protocol.AthleteGoals
+import ru.fotofinish.splittime.protocol.PngRgb
+import ru.fotofinish.splittime.protocol.TeamLogo
+import ru.fotofinish.splittime.protocol.TrainingBounds
+import ru.fotofinish.splittime.protocol.TrainingLog
 import ru.fotofinish.splittime.protocol.Announcer
 import ru.fotofinish.splittime.protocol.BleLink
 import ru.fotofinish.splittime.protocol.Bracket
@@ -158,6 +167,9 @@ data class UiState(
     val benchmarkChoices: List<BenchmarkChoice> = emptyList(),
     val trainingOpen: Boolean = false,
     val heat: HeatDraft? = null,
+    val logoCustom: Boolean = false,
+    val logoFailed: Boolean = false,
+    val logoStamp: Int = 0,
 )
 
 /** Нерешённый заезд сетки, в который судья вписывает итог. */
@@ -168,6 +180,14 @@ data class BenchmarkChoice(val bib: Int, val label: String)
 
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
+    private val trainings = TrainingLog(
+        read = { prefs.getString("training.past", null) },
+        write = { value ->
+            prefs.edit().apply { if (value == null) remove("training.past") else putString("training.past", value) }.apply()
+        },
+    )
+    private var logoFailed = false
+    private var logoStamp = 0
     private val benchmarks = AthleteBenchmark(
         read = { prefs.getString("athlete.benchmark", null) },
         write = { value ->
@@ -1000,6 +1020,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             benchmarkChoices = benchmarkChoices(),
             trainingOpen = trainingOpen(),
             heat = openHeat(),
+            logoCustom = logoFile().exists(),
+            logoFailed = logoFailed,
+            logoStamp = logoStamp,
         )
         speakLatest()
     }
@@ -1873,17 +1896,67 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun beginTraining() {
         val now = System.currentTimeMillis()
+        val start = trainings.begin(now, trainingStart(), endedAt())
         goals.adopt(now)
-        prefs.edit().putLong("training.start", now).remove("training.end").apply()
+        prefs.edit().putLong("training.start", start).remove("training.end").apply()
         publish()
     }
 
     fun endTraining() {
-        prefs.edit().putLong("training.end", System.currentTimeMillis()).apply()
+        val end = trainings.finish(System.currentTimeMillis(), trainingStart(), prefs.contains("training.end")) ?: return
+        prefs.edit().putLong("training.end", end).apply()
         publish()
     }
 
+    fun setLogo(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                val app = getApplication<Application>()
+                val src = app.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it) } ?: return@runCatching false
+                val (width, height) = TeamLogo.fitted(src.width, src.height)
+                val scaled = if (width == src.width && height == src.height) src else Bitmap.createScaledBitmap(src, width, height, true)
+                logoFile().outputStream().use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                if (scaled !== src) scaled.recycle()
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                logoFailed = !ok
+                logoStamp += 1
+                if (!ok) console.banner = "Не удалось прочитать картинку — выберите другую."
+                publish()
+            }
+        }
+    }
+
+    fun resetLogo() {
+        logoFile().delete()
+        logoFailed = false
+        logoStamp += 1
+        publish()
+    }
+
+    fun logoPreview(): Bitmap? {
+        val custom = logoFile()
+        if (custom.exists()) return BitmapFactory.decodeFile(custom.absolutePath)
+        return getApplication<Application>().resources.openRawResource(R.raw.club_logo).use { BitmapFactory.decodeStream(it) }
+    }
+
+    private fun logoFile() = java.io.File(getApplication<Application>().filesDir, TeamLogo.FILE_NAME)
+
+    private fun logoBytes(): ByteArray {
+        val custom = logoFile()
+        if (custom.exists()) {
+            val bytes = custom.readBytes()
+            if (PngRgb.decode(bytes) != null) return bytes
+        }
+        return getApplication<Application>().resources.openRawResource(R.raw.club_logo).use { it.readBytes() }
+    }
+
     private fun trainingStart(): Long? = prefs.getLong("training.start", 0L).takeIf { it > 0L }
+
+    private fun endedAt(): Long? = prefs.getLong("training.end", 0L).takeIf { it > 0L }
+
+    private fun bounds(): TrainingBounds = trainings.bounds(trainingStart(), endedAt())
 
     private fun trainingOpen(): Boolean {
         val start = trainingStart() ?: return false
@@ -1900,13 +1973,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         benchmarks = benchmarks.all(),
         competition = console.competition,
         bracket = bracket,
+        bounds = bounds(),
     )
 
     private fun dayBests(bib: Int): Map<String, Double> {
         val out = HashMap<String, Double>()
         console.results.forEach { row ->
             if (row.bib != bib || row.demo || row.seconds == null) return@forEach
-            val key = LivePage.dayKey(row.at) + "|" + row.mode
+            val key = bounds().seasonKey(row.at) + "|" + row.mode
             out[key] = minOf(out[key] ?: Double.POSITIVE_INFINITY, row.seconds)
         }
         return out
@@ -1951,7 +2025,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (bib == 0) return ""
         val goal = goals.goal(bib, trainingStart(), trainingOpen())
         val last = console.results.filter { it.bib == bib }.maxByOrNull { it.at }
-        val notes = if (last != null) RunComparison.notes(last, console.results, goal) else emptyList()
+        val notes = if (last != null) RunComparison.notes(last, console.results, goal, bounds()) else emptyList()
         if (notes.isNotEmpty()) return notes.joinToString(" · ") { it.text }
         return goal?.let { "цель ${TimeFormat.format(it)}" }.orEmpty()
     }
@@ -1988,7 +2062,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             TrainingWorkbook.xlsx(console.results, who, stamp, title),
         )
         val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
-        File(dir, "Протокол_$stamp.pdf").writeBytes(ProtocolPdf.colored(title, rows, stamp))
+        File(dir, "Протокол_$stamp.pdf").writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))
         console.banner = "Файлы в ${dir.absolutePath}: протокол Windows-1251, xlsx и pdf"
         publish()
     }

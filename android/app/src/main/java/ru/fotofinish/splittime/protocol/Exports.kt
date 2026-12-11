@@ -1,8 +1,10 @@
 package ru.fotofinish.splittime.protocol
 
+import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.zip.CRC32
+import java.util.zip.Deflater
 
 /** Текст протокола в Windows-1251, как файл iOS `FederationProtocol.export`. Некодируемый символ — весь файл в UTF-8. */
 object Windows1251 {
@@ -379,15 +381,22 @@ object ProtocolPdf {
 
     /**
      * Цветная страница, как `PDFReport`: оранжевая шапка, тёмная строка колонок,
-     * зебра через строку, лучшее время зелёным, серый подвал. Логотип клуба рисуется,
-     * только если он задан; в этой сборке файла логотипа нет.
+     * зебра через строку, лучшее время зелёным, серый подвал.
+     * PNG логотипа — слева в шапке первой страницы, высота 64, как `TeamLogo.image`.
      */
-    fun colored(title: String, rows: List<Row>, created: String): ByteArray {
+    fun colored(title: String, rows: List<Row>, created: String, logo: ByteArray? = null): ByteArray {
+        val image = logo?.let { PngRgb.decode(it) }
         val chunks = if (rows.isEmpty()) listOf(emptyList()) else rows.chunked(40)
-        return document(chunks.mapIndexed { index, chunk -> paint(title, chunk, created, index + 1, chunks.size) })
+        val streams = chunks.mapIndexed { index, chunk ->
+            paint(title, chunk, created, index + 1, chunks.size, if (index == 0) image else null)
+        }
+        return document(streams, image)
     }
 
-    private fun paint(title: String, rows: List<Row>, created: String, page: Int, pages: Int): String {
+    /** Ширина логотипа в пунктах при высоте 64, как в шапке iOS. */
+    fun logoWidth(image: PngRgb.Image): Double = 64.0 * image.width / image.height.coerceAtLeast(1)
+
+    private fun paint(title: String, rows: List<Row>, created: String, page: Int, pages: Int, logo: PngRgb.Image?): String {
         val ops = StringBuilder()
         fun fill(color: String, x: Int, y: Int, w: Int, h: Int) {
             ops.append("$color rg $x $y $w $h re f\n")
@@ -397,8 +406,14 @@ object ProtocolPdf {
             ops.append("$color rg BT /F1 $size Tf 1 0 0 1 $x $y Tm <FEFF$hex> Tj ET\n")
         }
         val width = PAGE_W - 2 * MARGIN
-        fill("1 0.48 0", MARGIN, PAGE_H - MARGIN - 28, width, 28)
-        text(title, MARGIN + 8, PAGE_H - MARGIN - 20, 16, "1 1 1")
+        val headerX = if (logo != null) MARGIN + 80 else MARGIN
+        val headerW = if (logo != null) width - 80 else width
+        if (logo != null) {
+            val y = PAGE_H - MARGIN - 64
+            ops.append("q ${logoWidth(logo)} 0 0 64 $MARGIN $y cm /Im1 Do Q\n")
+        }
+        fill("1 0.48 0", headerX, PAGE_H - MARGIN - 28, headerW, 28)
+        text(title, headerX + 8, PAGE_H - MARGIN - 20, 16, "1 1 1")
         var y = PAGE_H - MARGIN - 48
         fill("0.15 0.15 0.15", MARGIN, y, width, 16)
         text("Место   №   Спортсмен   Лучшее   Отстав.", MARGIN + 4, y + 4, 8, "1 1 1")
@@ -413,20 +428,23 @@ object ProtocolPdf {
         return ops.toString()
     }
 
-    private fun document(streams: List<String>): ByteArray {
+    private fun document(streams: List<String>, image: PngRgb.Image? = null): ByteArray {
         val objects = ArrayList<ByteArray>()
         fun add(body: String) = objects.add(body.toByteArray(Charsets.ISO_8859_1))
         val kids = streams.indices.joinToString(" ") { "${it + 3} 0 R" }
+        val fontId = 3 + streams.size * 2
         add("<< /Type /Catalog /Pages 2 0 R >>")
         add("<< /Type /Pages /Count ${streams.size} /Kids [$kids] >>")
         streams.forEachIndexed { index, _ ->
             val contentId = 3 + streams.size + index
-            add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $PAGE_W $PAGE_H] /Contents $contentId 0 R /Resources << /Font << /F1 ${3 + streams.size * 2} 0 R >> >> >>")
+            val xobj = if (image != null && index == 0) " /XObject << /Im1 ${fontId + 1} 0 R >>" else ""
+            add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $PAGE_W $PAGE_H] /Contents $contentId 0 R /Resources << /Font << /F1 $fontId 0 R >>$xobj >> >>")
         }
         streams.forEach { stream ->
             add("<< /Length ${stream.length} >>\nstream\n$stream\nendstream")
         }
         add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        if (image != null) objects.add(imageObject(image))
         val body = StringBuilder("%PDF-1.4\n")
         val offsets = IntArray(objects.size)
         objects.forEachIndexed { index, bytes ->
@@ -441,6 +459,29 @@ object ProtocolPdf {
         offsets.forEach { body.append("%010d 00000 n \n".format(it)) }
         body.append("trailer << /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF")
         return body.toString().toByteArray(Charsets.ISO_8859_1)
+    }
+
+    private fun imageObject(image: PngRgb.Image): ByteArray {
+        val compressed = deflate(image.rgb)
+        val header = ("<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} " +
+            "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${compressed.size} >>\nstream\n")
+            .toByteArray(Charsets.ISO_8859_1)
+        val footer = "\nendstream".toByteArray(Charsets.ISO_8859_1)
+        return header + compressed + footer
+    }
+
+    private fun deflate(raw: ByteArray): ByteArray {
+        val deflater = Deflater()
+        deflater.setInput(raw)
+        deflater.finish()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            if (n > 0) out.write(buf, 0, n)
+        }
+        deflater.end()
+        return out.toByteArray()
     }
 }
 
