@@ -38,7 +38,7 @@ data class Starter(
     fun allMarks(): List<Long> = listOfNotNull(crossedAt) + marks
 }
 
-data class Ghost(val bib: Int, val crossedAt: Long)
+data class Ghost(val bib: Int, val crossedAt: Long, val byPult: Boolean = false)
 
 data class ProtocolEntry(
     val id: Long,
@@ -68,10 +68,20 @@ sealed class StartOutcome {
     data class Rejected(val reason: String) : StartOutcome()
 }
 
+enum class PhoneRole(val storage: String, val title: String, val hint: String) {
+    START("start", "Я на старте", "Номеронабиратель, СТАРТ, очередь, кто на трассе."),
+    FINISH("finish", "Я на финише", "Кто на трассе с кнопкой «ФИНИШ». Старт даёт другой телефон."),
+    WATCH("watch", "Я смотрю", "Только просмотр: кто на трассе и табло. Закончить тренировку и менять записи нельзя.");
+
+    companion object {
+        fun fromStored(raw: String?): PhoneRole = entries.firstOrNull { it.storage == raw } ?: START
+    }
+}
+
 /**
  * Судейский цикл одного телефона: взвод старта, «на трассе», финиш, DNF, протокол.
  * Назначение финиша повторяет ядро iOS `RaceSession.finisherMatch` (допуск 2,5 с).
- * Не повторяет пульт, правку номера с возвратом на трассу и полную модель опоздания часов датчика.
+ * Старты пульта принимаются. Полной модели опоздания часов датчика и дорожек параллели нет.
  */
 class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
     var variant: RaceVariant = RaceVariant.SKI
@@ -101,6 +111,16 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
     var bridgeId: String? = null
     var password: String = ""
     var rejectedPassword: String? = null
+    var role: PhoneRole = PhoneRole.START
+    val pult = PultState()
+    var startMac: String? = null
+    var finishMac: String? = null
+    var sharedSession: String? = null
+    /** Адрес своей тренировки. Когда мост называет этот телефон оператором, его надо отдать командой @share. */
+    var announceShare: String? = null
+    var remoteCommands: List<String> = emptyList()
+    /** Один «Стартовать всё равно» поверх пульта: номер и #T уходят, сброс — нет. */
+    var acceptPultStart: Boolean = false
 
     private var nextId = 1L
     private var lastStartTap = 0L
@@ -117,6 +137,7 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
     private var disownedArm: Int? = null
     private val skipSensorDnfUntil = ArrayDeque<Long>()
     private val recentlyFinished = ArrayDeque<Pair<Starter, Long>>()
+    private val seenPultFinishes = ArrayDeque<Pair<String, Long>>()
     private val delay = LineDelay()
     private var pendingLog = false
     private var authRetried = false
@@ -217,7 +238,15 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
         return handleSensor(text, arrived, seenAt, unsure, bridgeSeq = null, fromJournal = false)
     }
 
+    fun pultOwnsStarts(): Boolean = pult.ownsStarts(clock(), demo)
+
+    /** «Сброс» не уходит, пока пульт ведёт старты или этот телефон только смотрит. */
+    fun resetAllowed(): Boolean = canSendToSensor() && role != PhoneRole.WATCH && !pultOwnsStarts()
+
     fun planStart(bib: Int, force: Boolean): StartOutcome {
+        if (role == PhoneRole.WATCH) return StartOutcome.Rejected("Роль «Я смотрю»: дать старт с этого телефона нельзя")
+        if (role == PhoneRole.FINISH) return StartOutcome.Rejected("Старт даёт телефон на старте")
+        if (!force && pultOwnsStarts() && !acceptPultStart) return StartOutcome.Rejected("Стартом управляет пульт")
         if (bib <= 0) return StartOutcome.Rejected("Введите номер")
         if (bib == Cmd.TRIAL_BIB) return StartOutcome.Rejected("№ 999 — номер пробного заезда, спортсмену его давать нельзя")
         if (bib > 998) return StartOutcome.Rejected("Номер от 1 до 998")
@@ -326,24 +355,185 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
         undo = null
         undoText = null
         if (u.kind == Undo.Kind.START && course.none { it.bib == u.bib }) {
-            if (course.isEmpty() && variant != RaceVariant.TURN && canSendToSensor() && !demo) return listOf(Cmd.reset)
+            if (course.isEmpty() && variant != RaceVariant.TURN && resetAllowed() && !demo) return listOf(Cmd.reset)
             if (course.isNotEmpty() && variant != RaceVariant.TURN && !demo) gateArmedForNobody = true
         }
         return emptyList()
     }
 
     fun clearCourse(): List<String> {
+        val send = resetAllowed()
         course.clear()
         ghosts.clear()
         gateArmedForNobody = false
         stray = null
         disownedArm = null
         skipSensorDnfUntil.clear()
-        return listOf(Cmd.reset)
+        return if (send) listOf(Cmd.reset) else emptyList()
     }
 
     fun deleteResult(id: Long) {
+        if (role == PhoneRole.WATCH) return
         results.removeAll { it.id == id }
+    }
+
+    /**
+     * Правка с телефона на финише. Вызывается только после разрешения судьи.
+     * Номер результата на Android — число, то же, что ушло в ответе. UUID iPhone с ним не совпадёт.
+     */
+    fun applyRemoteEdit(edit: FinishEdit): Boolean {
+        if (role == PhoneRole.WATCH) return false
+        return when (edit.action) {
+            "bib" -> {
+                val id = edit.id?.toLongOrNull() ?: return false
+                val bib = edit.bib ?: return false
+                if (bib !in 1..998) return false
+                val item = results.firstOrNull { it.id == id } ?: return false
+                replace(item.copy(bib = bib, note = edit.by.let { by ->
+                    listOf(item.note, "номер с финиша${if (by.isBlank()) "" else " · $by"}").filter { it.isNotEmpty() }.joinToString("; ")
+                }))
+                true
+            }
+            "ok" -> {
+                val id = edit.id?.toLongOrNull() ?: return false
+                val item = results.firstOrNull { it.id == id } ?: return false
+                replace(item.copy(note = ""))
+                true
+            }
+            "dnf" -> {
+                if (edit.id != null) {
+                    val item = results.firstOrNull { it.id == edit.id.toLongOrNull() } ?: return false
+                    replace(item.copy(display = "DNF", seconds = null, note = "DNF с финиша"))
+                    true
+                } else {
+                    val bib = edit.bib ?: return false
+                    if (course.none { it.bib == bib }) return false
+                    remoteCommands = recordDnf(bib)
+                    true
+                }
+            }
+            "dsq" -> {
+                val id = edit.id?.toLongOrNull() ?: return false
+                val item = results.firstOrNull { it.id == id } ?: return false
+                val why = edit.reason?.trim().orEmpty().ifEmpty { "без причины" }
+                replace(item.copy(note = "DSQ: $why"))
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun takePult(payload: String): List<String> {
+        val event = PultEvent.parse(payload)
+        val note = pult.apply(event, clock())
+        if (note != null) addLog("пульт: $note")
+        if (observer && event is PultEvent.Started || observer && event is PultEvent.Finished ||
+            observer && event is PultEvent.Dnf || observer && event is PultEvent.CourseReset ||
+            observer && event is PultEvent.Course
+        ) {
+            return emptyList()
+        }
+        if (observer) return emptyList()
+        when (event) {
+            is PultEvent.Started -> acceptPultStart(event.bib, event.ageSeconds)
+            is PultEvent.Course -> mergePultCourse(event.items)
+            is PultEvent.Dnf -> acceptPultDnf(event.bib)
+            is PultEvent.Finished -> acceptPultFinish(event.bib, event.result)
+            PultEvent.CourseReset -> {
+                course.clear()
+                ghosts.clear()
+                gateArmedForNobody = false
+                stray = null
+            }
+            else -> Unit
+        }
+        return emptyList()
+    }
+
+    private fun acceptPultStart(bib: Int, ageSeconds: Double?) {
+        if (ageSeconds != null && ageSeconds > COURSE_MAX_AGE_S) return
+        if (course.any { it.bib == bib && it.crossedAt != null }) return
+        val at = clock() - ((ageSeconds ?: 0.0) * 1000).toLong()
+        course.removeAll { it.bib == bib }
+        course.add(Starter(bib, at, at))
+    }
+
+    private fun mergePultCourse(items: List<Pair<Int, Int>>) {
+        if (variant == RaceVariant.SHORT_TRACK || variant == RaceVariant.PARALLEL) return
+        val now = clock()
+        for ((bib, seconds) in items) {
+            if (course.any { it.bib == bib }) continue
+            val at = now - seconds * 1000L
+            if (now - at >= COURSE_MAX_AGE_S * 1000) continue
+            if (results.any { it.bib == bib && it.at >= at - 2_000 }) continue
+            if (recentlyFinished.any { it.first.bib == bib && it.second > at }) continue
+            val starter = Starter(bib, at, at)
+            val index = course.indexOfFirst { (it.crossedAt ?: it.armedAt) > at }.let { if (it < 0) course.size else it }
+            course.add(index, starter)
+        }
+    }
+
+    private fun acceptPultDnf(bib: Int) {
+        val starter = course.firstOrNull { it.bib == bib } ?: return
+        val deferred = pult.firmware == null || pultVersionAtLeast(pult.firmware, 2, 3)
+        if (variant == RaceVariant.TURN && !demo && starter.crossedAt != null) {
+            if (!deferred || sensorHead() == bib) {
+                skipSensorDnfUntil.addLast(clock() + 6_000)
+            } else {
+                ghosts.removeAll { it.bib == bib }
+                ghosts += Ghost(bib, starter.crossedAt, byPult = true)
+            }
+        }
+        val now = clock()
+        addResult(now, bib, null, "DNF", "DNF pult $bib $now", manual = true, note = "пульт", bridgeSeq = null)
+        removeFromCourse(bib, now)
+    }
+
+    private fun acceptPultFinish(bib: Int, result: String) {
+        val key = "$bib $result"
+        val now = clock()
+        while (seenPultFinishes.isNotEmpty() && now - seenPultFinishes.first().second > 900_000) seenPultFinishes.removeFirst()
+        if (seenPultFinishes.any { it.first == key }) return
+        seenPultFinishes.addLast(key to now)
+        val seconds = TimeFormat.seconds(result)
+        if (seconds != null && results.take(20).any { it.seconds != null && abs(it.seconds - seconds) < 0.02 }) {
+            val match = finisherMatch(seconds, now, false)
+            val who = if (match.byTime) match.bib else bib.takeIf { it > 0 }
+            if (who != null && variant != RaceVariant.SHORT_TRACK && course.any { it.bib == who }) finishRemove(who, now)
+            return
+        }
+        val match = finisherMatch(seconds, now, false)
+        val pultBib = bib.takeIf { it > 0 }
+        var note: String? = null
+        val athlete = if (match.byTime && match.bib != null) {
+            if (pultBib != null && pultBib != match.bib) note = "пульт дал № ${Cmd.pad(pultBib, 3)}"
+            else if (match.ambiguous) note = match.note ?: AMBIGUOUS
+            match.bib
+        } else if (pultBib != null) {
+            pultBib
+        } else {
+            if (match.guessed) note = GUESS
+            match.bib
+        }
+        val display = if (seconds != null) TimeFormat.format(seconds) else result.ifBlank { "—" }
+        addResult(now, athlete, seconds, display, "pult $result", manual = false, note = note.orEmpty(), bridgeSeq = null)
+        if (athlete != null) {
+            if (variant == RaceVariant.SHORT_TRACK) lap(athlete, now) else finishRemove(athlete, now)
+        }
+    }
+
+    private fun rememberSensors() {
+        val target = bridgeState.targetOrNull
+        val config = sensorConfig ?: return
+        val (start, finish) = SensorAddresses.learn(target, config)
+        if (start != null) {
+            startMac = start
+            if (finishMac?.uppercase() == start) finishMac = null
+        }
+        if (finish != null) {
+            finishMac = finish
+            if (startMac?.uppercase() == finish) startMac = null
+        }
     }
 
     fun refreshUndo() {
@@ -427,7 +617,15 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
                 when {
                     text == "operator" -> {
                         observer = false
+                        if (role == PhoneRole.WATCH) role = PhoneRole.START
                         addLog("мост: этот телефон — оператор")
+                        val url = announceShare
+                        if (!url.isNullOrBlank()) return listOf("@share $url")
+                    }
+                    words.firstOrNull() == "share" -> {
+                        val url = words.getOrNull(1) ?: "-"
+                        sharedSession = if (url == "-") null else url
+                        addLog("мост: тренировка ${if (url == "-") "не объявлена" else url}")
                     }
                     text == "observer" || text == "operator phone" -> {
                         observer = true
@@ -492,7 +690,7 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
                 wifiInfo = message.info
                 addLog("мост: Wi-Fi ${message.info}")
             }
-            is BridgeMessage.Pult -> addLog("пульт: ${message.payload}")
+            is BridgeMessage.Pult -> return takePult(message.payload)
             is BridgeMessage.Battery -> {
                 bridgeBattery = message.battery
                 if (message.battery?.isLow == true) banner = "Мост: заряд ${message.battery.percent}% — пора заряжать"
@@ -540,7 +738,10 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
             is SensorReply.Finish -> return onFinish(line, reply.seconds, arrived, unsure, bridgeSeq, explicit = true)
             is SensorReply.Start -> return onStart(line, reply.number, arrived, seenAt)
             is SensorReply.Split -> return emptyList()
-            is SensorReply.Config -> sensorConfig = reply.config
+            is SensorReply.Config -> {
+                sensorConfig = reply.config
+                rememberSensors()
+            }
             is SensorReply.Id -> sensorConfig = (sensorConfig ?: SensorConfig()).copy(number = reply.number, total = reply.total)
             is SensorReply.Battery -> sensorBattery = reply.volts
             is SensorReply.Version -> sensorVersion = reply.text
@@ -772,9 +973,9 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
             val head = sensorHead() ?: break
             val g = ghosts.indexOfFirst { it.bib == head }
             if (g < 0) break
-            ghosts.removeAt(g)
+            val ghost = ghosts.removeAt(g)
             skipSensorDnfUntil.addLast(clock() + 6_000)
-            cmds += Cmd.dnf
+            if (!ghost.byPult) cmds += Cmd.dnf
         }
         return cmds
     }
@@ -901,6 +1102,7 @@ class JudgeConsole(var clock: () -> Long = { System.currentTimeMillis() }) {
     }
 
     companion object {
+        const val COURSE_MAX_AGE_S = 3.0 * 3600
         const val MATCH_MS = 2_500L
         const val AMBIGUITY_MS = 1_500L
         const val CLEAN_MS = 900L

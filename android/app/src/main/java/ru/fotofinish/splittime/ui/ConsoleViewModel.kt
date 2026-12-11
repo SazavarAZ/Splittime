@@ -12,21 +12,43 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.fotofinish.splittime.link.BridgeFinder
 import ru.fotofinish.splittime.link.BridgeLink
+import ru.fotofinish.splittime.link.EditServer
+import ru.fotofinish.splittime.protocol.Athlete
 import ru.fotofinish.splittime.protocol.BRIDGE_NAME
+import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.DEFAULT_HOST
+import ru.fotofinish.splittime.protocol.EditorAccess
 import ru.fotofinish.splittime.protocol.ExternalSensor
+import ru.fotofinish.splittime.protocol.FinishEdit
+import ru.fotofinish.splittime.protocol.Gender
 import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LineEnding
 import ru.fotofinish.splittime.protocol.LineSplitter
+import ru.fotofinish.splittime.protocol.LiveEdit
 import ru.fotofinish.splittime.protocol.PersistedRace
+import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.RaceVariant
+import ru.fotofinish.splittime.protocol.RadioCheck
+import ru.fotofinish.splittime.protocol.Readiness
+import ru.fotofinish.splittime.protocol.ReadinessCheck
+import ru.fotofinish.splittime.protocol.ReadinessInput
+import ru.fotofinish.splittime.protocol.SensorReply
 import ru.fotofinish.splittime.protocol.SensorSettings
 import ru.fotofinish.splittime.protocol.Starter
 import ru.fotofinish.splittime.protocol.StartOutcome
+import ru.fotofinish.splittime.protocol.StoredRoster
 import ru.fotofinish.splittime.protocol.TimeFormat
+import ru.fotofinish.splittime.protocol.TodayRoster
 import ru.fotofinish.splittime.protocol.parseBridgeAddress
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -64,6 +86,27 @@ data class UiState(
     val overrideBib: Int? = null,
     val dnfBib: Int? = null,
     val nextFinisher: Int? = null,
+    val role: PhoneRole = PhoneRole.START,
+    val queue: List<Athlete> = emptyList(),
+    val queueNext: Int? = null,
+    val shownBib: Int = 0,
+    val shownName: String? = null,
+    val readiness: List<ReadinessCheck> = emptyList(),
+    val blockers: List<ReadinessCheck> = emptyList(),
+    val readinessOpen: Boolean = false,
+    val pultBlocked: Boolean = false,
+    val pultLine: String? = null,
+    val radioBusy: Boolean = false,
+    val serviceLocked: Boolean = false,
+    val editAsk: String? = null,
+    val editRight: String? = null,
+    val athletes: List<Athlete> = emptyList(),
+    val todayBibs: Set<Int> = emptySet(),
+    val draftBib: String = "",
+    val draftLast: String = "",
+    val draftFirst: String = "",
+    val draftYear: String = "",
+    val draftGender: String = "М",
 )
 
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
@@ -74,6 +117,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
     private val gson = Gson()
     private val raceFile = File(app.filesDir, "race.json")
+    private val rosterFile = File(app.filesDir, "roster.json")
+    val roster = TodayRoster()
+    private val editors = EditorAccess()
+    private lateinit var accessKey: String
+    private lateinit var editorKey: String
+    private val editServer = EditServer { raw -> onEditRequest(raw) }
 
     var state = androidx.compose.runtime.mutableStateOf(UiState())
         private set
@@ -92,6 +141,23 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val demoRuns = ArrayList<DemoRun>()
     private var demoSerial = 0
     private val bridges = LinkedHashMap<String, BridgeFinder.Found>()
+    private var radio: RadioCheck = RadioCheck.Idle
+    private var radioBusy = false
+    private var radioSamples = ArrayList<Int>()
+    private var radioLines = 0
+    private var radioJob: Job? = null
+    private var radioAutoAt = 0L
+    private var startOverride = HashSet<String>()
+    private var pultOverride = false
+    private var allowPultStart = false
+    private var helloJob: Job? = null
+    private var editRight: String? = null
+    private var readinessOpen = false
+    private var draftBib = ""
+    private var draftLast = ""
+    private var draftFirst = ""
+    private var draftYear = ""
+    private var draftGender = "М"
 
     private data class DemoRun(val id: Long, val job: Job)
 
@@ -105,6 +171,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 delay(500)
                 if (!userDisconnected && !console.demo) connect()
             }
+        }
+        if (console.role == PhoneRole.START) {
+            runCatching { editServer.start() }
         }
         publish()
     }
@@ -167,9 +236,20 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    fun pickBib(bib: Int) {
+        entry = bib.toString()
+        publish()
+    }
+
     fun start(force: Boolean = false) {
-        val bib = entry.toIntOrNull() ?: 0
-        when (val outcome = console.planStart(bib, force)) {
+        if (console.role != PhoneRole.START) return
+        if (!force && readinessBlocked()) return
+        if (!force && console.pultOwnsStarts() && !pultOverride) return
+        val bib = armedBib()
+        console.acceptPultStart = pultOverride
+        val outcome = console.planStart(bib, force)
+        console.acceptPultStart = false
+        when (outcome) {
             is StartOutcome.Rejected -> console.banner = outcome.reason
             is StartOutcome.NeedOverride -> {
                 publish()
@@ -178,7 +258,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             }
             is StartOutcome.Send -> {
                 entry = ""
-                sendSequence(outcome.commands)
+                val bypass = pultOverride
+                pultOverride = false
+                viewModelScope.launch {
+                    if (bypass) allowPultStart = true
+                    outcome.commands.forEachIndexed { i, cmd ->
+                        if (i > 0) delay(400)
+                        send(cmd)
+                        publish()
+                    }
+                    allowPultStart = false
+                }
             }
         }
         publish()
@@ -207,6 +297,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmDnf() {
         val bib = state.value.dnfBib ?: return
         state.value = state.value.copy(dnfBib = null)
+        if (console.role == PhoneRole.WATCH) return
+        if (finishEditsRemotely()) {
+            postEdit(FinishEdit(action = "dnf", bib = bib, by = editorName()))
+            return
+        }
         if (console.demo) cancelDemoAt(bib)
         val cmds = console.recordDnf(bib)
         if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
@@ -218,6 +313,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun didNotStart() {
         val bib = state.value.dnfBib ?: return
         state.value = state.value.copy(dnfBib = null)
+        if (console.role == PhoneRole.WATCH) return
+        if (finishEditsRemotely()) {
+            console.banner = "«Не стартовал» с финиша в протокол старта не уходит: такой правки в обмене телефонов нет."
+            publish()
+            return
+        }
         if (console.demo) cancelDemoAt(bib)
         val cmds = console.didNotStart(bib)
         sendSequence(cmds)
@@ -227,6 +328,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun manualFinish(bib: Int) {
+        if (console.role == PhoneRole.WATCH) return
+        if (finishEditsRemotely()) {
+            console.banner = "Время финиша пишет стартовый телефон по лучу. С этого телефона после разрешения можно поставить DNF."
+            publish()
+            return
+        }
         if (console.demo) cancelDemoAt(bib)
         val cmds = console.manualFinish(bib)
         if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
@@ -244,6 +351,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resetSensor() {
+        if (!console.resetAllowed()) {
+            console.banner = if (console.pultOwnsStarts()) {
+                "Пульт ведёт старты: «Сброс», «Старт готов» и «Лазер» закрыты. Сбросить можно на пульте — «C», держать 2 с."
+            } else {
+                "С этого телефона сброс не уходит"
+            }
+            publish()
+            return
+        }
         resetJob?.cancel()
         val cmds = console.clearCourse()
         sendSequence(cmds)
@@ -253,6 +369,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendCommand(command: String) {
+        if (console.pultOwnsStarts() && disturbsPult(command)) {
+            console.banner = "Пульт ведёт старты: «Сброс», «Старт готов» и «Лазер» закрыты. Сбросить можно на пульте — «C», держать 2 с."
+            publish()
+            return
+        }
         send(command)
         publish()
     }
@@ -328,8 +449,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendClock() {
-        if (console.course.isNotEmpty()) {
-            console.banner = "Время на датчик не ставлю: идёт забег"
+        if (console.course.isNotEmpty() || console.pultOwnsStarts()) {
+            console.banner = if (console.pultOwnsStarts()) {
+                "Время на датчик не ставлю: пульт ведёт старты, сброс снял бы его взвод"
+            } else {
+                "Время на датчик не ставлю: идёт забег"
+            }
             publish()
             return
         }
@@ -453,7 +578,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (pendingSetPass != null && line.startsWith("@err")) pendingSetPass = null
         if (pendingSetPass != null && line.startsWith("@ok")) {
             val body = line.removePrefix("@ok").trim()
-            if (body != "time" && !body.startsWith("diag") && body != "operator" && body != "observer") {
+            if (body != "time" && !body.startsWith("diag") && body != "operator" && body != "observer" && !body.startsWith("share")) {
                 console.password = pendingSetPass!!
                 console.rejectedPassword = null
                 passwordDraft = console.password
@@ -461,7 +586,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 savePrefs()
             }
         }
+        if (radioBusy && Readiness.isRadioTestLine(line)) {
+            radioLines += 1
+            val reply = SensorReply.parse(line)
+            if (reply is SensorReply.Radio) radioSamples += reply.rssi
+        }
         val follow = console.ingest(line, burst)
+        if (!console.pultOwnsStarts()) pultOverride = false
+        maybeAutoRadio()
+        maybeAskHello()
         follow.forEach { cmd ->
             if (cmd == "@time") send("@time ${System.currentTimeMillis()}")
             else send(cmd)
@@ -528,6 +661,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (!toBridge && !console.canSendToSensor()) {
             console.banner = if (console.observer) "Команды датчику шлёт другой телефон"
             else "Мост не подключён к датчику — команда не отправлена"
+            return
+        }
+        if (!toBridge && console.pultOwnsStarts() && !allowPultStart && disturbsPult(text)) {
+            console.banner = "Пульт ведёт старты — команду не отправляю, она сняла бы его взвод"
+            return
+        }
+        if (!toBridge && text.equals(Cmd.reset, ignoreCase = true) && console.pultOwnsStarts()) {
+            console.banner = "Пульт ведёт старты — сброс не отправляю"
             return
         }
         val ending = lineEnding().let { if (toBridge && it == LineEnding.NONE) "\r\n" else it.suffix }
@@ -599,7 +740,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private fun scheduleIdleReset() {
         resetJob?.cancel()
         if (console.course.isNotEmpty() || console.variant == RaceVariant.TURN || console.demo) return
-        if (!console.canSendToSensor() && !console.demo) return
+        if (!console.resetAllowed()) return
         resetJob = viewModelScope.launch {
             delay(5_500)
             if (console.course.isEmpty() && console.variant != RaceVariant.TURN && !console.demo) send(Cmd.reset)
@@ -657,7 +798,70 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             overrideBib = state.value.overrideBib,
             dnfBib = state.value.dnfBib,
             nextFinisher = console.nextFinisher(),
+            role = console.role,
+            queue = roster.queue(),
+            queueNext = roster.nextBib(console.course.map { it.bib }.toSet()),
+            shownBib = armedBib(),
+            shownName = roster.athlete(armedBib())?.name?.ifBlank { null },
+            readiness = readinessNow(),
+            blockers = if (readinessBlocked()) currentBlockers() else emptyList(),
+            readinessOpen = readinessOpen,
+            pultBlocked = console.role == PhoneRole.START && console.pultOwnsStarts() && !pultOverride,
+            pultLine = console.pult.courseLabel(),
+            radioBusy = radioBusy,
+            serviceLocked = console.pultOwnsStarts() || console.role == PhoneRole.WATCH,
+            editAsk = editors.pendingName,
+            editRight = editRight,
+            athletes = roster.master.toList(),
+            todayBibs = roster.today.map { it.bib }.toSet(),
+            draftBib = draftBib,
+            draftLast = draftLast,
+            draftFirst = draftFirst,
+            draftYear = draftYear,
+            draftGender = draftGender,
         )
+    }
+
+    private fun armedBib(): Int {
+        if (entry.isNotEmpty()) return entry.toIntOrNull() ?: 0
+        return roster.nextBib(console.course.map { it.bib }.toSet()) ?: 0
+    }
+
+    private fun readinessNow(): List<ReadinessCheck> = Readiness.checks(
+        ReadinessInput(
+            phase = when {
+                console.demo -> "demo"
+                phase == "ready" && (link.ready || console.demo) -> "ready"
+                phase == "connecting" -> "connecting"
+                else -> "off"
+            },
+            linkName = BRIDGE_NAME,
+            authFailed = console.authFailed,
+            bridgeKnown = console.bridgeState !is ru.fotofinish.splittime.protocol.BridgeSensorState.Unknown,
+            bridgeConnected = console.bridgeState.isConnected,
+            bridgeTarget = console.bridgeState.targetOrNull,
+            sensor = console.sensorConfig,
+            variant = console.variant,
+            courseEmpty = console.course.isEmpty(),
+            canSend = console.canSendToSensor(),
+            watching = console.role == PhoneRole.WATCH,
+            pultOwns = console.pultOwnsStarts(),
+            boardSetting = console.settings.board,
+            radio = radio,
+            startMac = console.startMac,
+            finishMac = console.finishMac,
+            sensorVolts = console.sensorBattery,
+        ),
+    )
+
+    private fun currentBlockers(): List<ReadinessCheck> {
+        if (console.demo || console.role != PhoneRole.START || !console.canSendToSensor()) return emptyList()
+        return Readiness.startBlockers(readinessNow())
+    }
+
+    private fun readinessBlocked(): Boolean {
+        val ids = currentBlockers().map { it.id }.toSet()
+        return ids.isNotEmpty() && !startOverride.containsAll(ids)
     }
 
     private fun TimerModeTitle(raw: Int?): String? = when (raw) {
@@ -687,6 +891,25 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             splits = prefs.getBoolean("splits", false),
         )
         userDisconnected = prefs.getBoolean("userOff", false)
+        console.role = PhoneRole.fromStored(prefs.getString("s.role", null))
+        console.startMac = prefs.getString("bridge.startMac", null)
+        console.finishMac = prefs.getString("bridge.finishMac", null)
+        accessKey = prefs.getString("live.key", null) ?: EditorAccess.makeAccess().also {
+            prefs.edit().putString("live.key", it).apply()
+        }
+        editorKey = prefs.getString("editor.key", null)?.takeIf { EditorAccess.isValid(it) }
+            ?: EditorAccess.makeKey().also { prefs.edit().putString("editor.key", it).apply() }
+        prefs.getString("live.editors", null)?.let { raw ->
+            runCatching { gson.fromJson(raw, EditorSave::class.java) }.getOrNull()?.allowed?.let { editors.allowed.putAll(it) }
+        }
+        if (rosterFile.exists()) {
+            runCatching { gson.fromJson(rosterFile.readText(), StoredRoster::class.java) }.getOrNull()?.let { stored ->
+                roster.master += stored.master
+                roster.today += stored.today
+                roster.order = stored.order
+            }
+        }
+        console.announceShare = EditServer.shareUrl(accessKey)
         if (raceFile.exists()) {
             runCatching { gson.fromJson(raceFile.readText(), PersistedRace::class.java) }
                 .getOrNull()
@@ -710,19 +933,284 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             .putInt("segments", console.settings.segments)
             .putInt("display", console.settings.displayTime)
             .putBoolean("splits", console.settings.splits)
+            .putString("s.role", console.role.storage)
+            .putString("bridge.startMac", console.startMac)
+            .putString("bridge.finishMac", console.finishMac)
+            .putString("live.editors", gson.toJson(EditorSave(editors.allowed.toMap())))
             .apply()
+    }
+
+    private fun saveRoster() {
+        runCatching {
+            rosterFile.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order)))
+        }
     }
 
     private fun saveRace() {
         runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }
     }
 
+    fun setRole(role: PhoneRole) {
+        console.role = role
+        if (role == PhoneRole.START) runCatching { editServer.start() }
+        if (role == PhoneRole.FINISH) maybeAskHello()
+        savePrefs()
+        publish()
+    }
+
+    fun setToday(bib: Int, on: Boolean) {
+        roster.setToday(bib, on)
+        saveRoster()
+        publish()
+    }
+
+    fun setDraft(bib: String? = null, last: String? = null, first: String? = null, year: String? = null, gender: String? = null) {
+        if (bib != null) draftBib = bib.filter { it.isDigit() }.take(3)
+        if (last != null) draftLast = last
+        if (first != null) draftFirst = first
+        if (year != null) draftYear = year.filter { it.isDigit() }.take(4)
+        if (gender != null) draftGender = gender
+        publish()
+    }
+
+    fun addAthlete() {
+        val gender = Gender.parse(draftGender) ?: Gender.MALE
+        val ok = roster.upsert(
+            Athlete(
+                bib = draftBib.toIntOrNull() ?: 0,
+                lastName = draftLast,
+                firstName = draftFirst,
+                birthYear = draftYear.toIntOrNull() ?: 0,
+                gender = gender,
+            ),
+        )
+        if (!ok) {
+            console.banner = "Нужны номер 1–998 (не 999), фамилия, имя и год рождения."
+        } else {
+            draftBib = ""
+            draftLast = ""
+            draftFirst = ""
+            draftYear = ""
+        }
+        saveRoster()
+        publish()
+    }
+
+    fun importAthletes(text: String) {
+        val (list, skipped) = TodayRoster.parse(text)
+        list.forEach { roster.upsert(it) }
+        console.banner = "В список на сегодня: ${list.size}" + if (skipped > 0) ", строк без обязательных полей: $skipped" else ""
+        saveRoster()
+        publish()
+    }
+
+    fun openReadiness(open: Boolean) {
+        readinessOpen = open
+        if (open) refreshReadiness() else publish()
+    }
+
+    fun refreshReadiness() {
+        if (!console.demo && (link.ready || console.demo)) {
+            sendSequence(listOf("@status", "@bat", "@loginfo", "@pult", "@pult R", Cmd.query, Cmd.battery), 350)
+        }
+        publish()
+    }
+
+    fun readinessAction(check: ReadinessCheck) {
+        when (check.id) {
+            "link" -> if (console.demo) setDemo(false) else connect()
+            "sensor-link" -> sendCommand("@connect ${console.bridgeState.targetOrNull ?: "HC-06"}")
+            "sensor-roles" -> if (console.course.isEmpty() && console.resetAllowed()) {
+                val total = maxOf(2, console.sensorConfig?.total ?: 2)
+                sendSequence(listOf(Cmd.sensorId(1, total), Cmd.query), 1000)
+            }
+            "sensor" -> if (check.action?.startsWith("Включить") == true) applyMode() else sendSequence(listOf(Cmd.query, Cmd.battery))
+            "scoreboard" -> if (console.course.isEmpty() && console.resetAllowed()) sendCommand(Cmd.board(console.settings.board))
+            "radio" -> runRadioCheck()
+        }
+        publish()
+    }
+
+    fun runRadioCheck() {
+        if (radio is RadioCheck.Running || console.course.isNotEmpty() || console.pultOwnsStarts() || !console.canSendToSensor()) return
+        radioSamples.clear()
+        radioLines = 0
+        radio = RadioCheck.Running
+        radioBusy = true
+        publish()
+        if (console.demo) {
+            radioJob?.cancel()
+            radioJob = viewModelScope.launch {
+                delay(1_000)
+                radio = RadioCheck.Done("Связь хорошая (-88 дБм)", ru.fotofinish.splittime.protocol.RadioLevel.GOOD)
+                radioBusy = false
+                publish()
+            }
+            return
+        }
+        send(Cmd.radio)
+        radioJob?.cancel()
+        radioJob = viewModelScope.launch {
+            delay(13_000)
+            if (radio !is RadioCheck.Running) return@launch
+            val verdict = Readiness.radioVerdict(radioSamples, radioLines)
+            radio = RadioCheck.Done(verdict.first, verdict.second)
+            if (console.course.isEmpty() && console.resetAllowed()) send(Cmd.reset)
+            delay(2_000)
+            radioBusy = false
+            publish()
+        }
+    }
+
+    fun overrideBlockers() {
+        startOverride = currentBlockers().map { it.id }.toHashSet()
+        publish()
+    }
+
+    fun overridePult() {
+        pultOverride = true
+        publish()
+    }
+
+    fun answerEdit(allow: Boolean) {
+        editors.answer(allow, System.currentTimeMillis())
+        savePrefs()
+        publish()
+    }
+
+    private fun maybeAutoRadio() {
+        val cfg = console.sensorConfig ?: return
+        if (radio !is RadioCheck.Idle && System.currentTimeMillis() - radioAutoAt < 1_800_000) return
+        if (cfg.number != 1 || (cfg.total ?: 0) < 2) return
+        if (console.course.isNotEmpty() || console.pultOwnsStarts() || !console.canSendToSensor() || console.demo) return
+        radioAutoAt = System.currentTimeMillis()
+        runRadioCheck()
+    }
+
+    private fun maybeAskHello() {
+        if (console.role != PhoneRole.FINISH) return
+        val session = console.sharedSession ?: return
+        if (helloJob?.isActive == true) return
+        helloJob = viewModelScope.launch {
+            repeat(40) {
+                val reply = deliver(FinishEdit(action = "hello", by = editorName(), editor = editorKey), session)
+                editRight = when (reply) {
+                    "ok" -> "applied"
+                    "wait" -> "waiting"
+                    "denied" -> "denied"
+                    else -> null
+                }
+                publish()
+                if (reply != "wait") return@launch
+                delay(3_000)
+            }
+        }
+    }
+
+    private fun finishEditsRemotely(): Boolean =
+        console.role == PhoneRole.FINISH && console.observer && console.sharedSession != null
+
+    private fun postEdit(edit: FinishEdit) {
+        val session = console.sharedSession
+        if (session == null) {
+            console.banner = "Правки уходят только по сети моста, рядом со стартом"
+            publish()
+            return
+        }
+        if (editRight != "applied") {
+            console.banner = "Правка не принята: на стартовом телефоне ещё не нажали «Разрешить». После разрешения повторите правку."
+            maybeAskHello()
+            publish()
+            return
+        }
+        viewModelScope.launch {
+            val reply = deliver(edit.copy(editor = editorKey, by = editorName()), session)
+            console.banner = when (reply) {
+                "ok" -> null
+                "wait" -> "Правка не принята: на стартовом телефоне ещё не нажали «Разрешить». После разрешения повторите правку."
+                "denied" -> "Правка не принята: стартовый телефон не разрешил правки с этого телефона."
+                else -> "Правка не дошла до стартового телефона — повторите"
+            }
+            if (reply == "denied") editRight = "denied"
+            publish()
+        }
+    }
+
+    private fun deliver(edit: FinishEdit, session: String): String {
+        val url = LiveEdit.editUrl(session) ?: return "fail"
+        return runCatching {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 4_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            val body = gson.toJson(edit.copy(editor = edit.editor ?: editorKey))
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+            val code = conn.responseCode
+            val text = (if (code >= 400) conn.errorStream else conn.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            when {
+                code == 200 -> "ok"
+                text == "wait" -> "wait"
+                text == "denied" -> "denied"
+                else -> "fail"
+            }
+        }.getOrDefault("fail")
+    }
+
+    private fun onEditRequest(raw: String): String = onMain {
+        val reply = LiveEdit.respond(raw, accessKey, editors, System.currentTimeMillis()) { edit ->
+            console.remoteCommands = emptyList()
+            val ok = console.applyRemoteEdit(edit)
+            if (ok) {
+                sendSequence(console.remoteCommands)
+                saveRace()
+                publish()
+            }
+            ok
+        }
+        if (editors.pendingName != null) {
+            savePrefs()
+            publish()
+        }
+        reply
+    }
+
+    private fun onMain(block: () -> String): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val latch = CountDownLatch(1)
+        var reply = LiveEdit.http(400, "bad edit")
+        Handler(Looper.getMainLooper()).post {
+            reply = block()
+            latch.countDown()
+        }
+        latch.await(4, TimeUnit.SECONDS)
+        return reply
+    }
+
+    private fun editorName(): String {
+        val place = when (console.role) {
+            PhoneRole.START -> "Старт"
+            PhoneRole.FINISH -> "Финиш"
+            PhoneRole.WATCH -> "Наблюдатель"
+        }
+        return "$place · Android"
+    }
+
+    private fun disturbsPult(command: String): Boolean {
+        val c = command.trim().lowercase()
+        return c == "#c" || c == "#t" || c == "#l" || c.startsWith("#n")
+    }
+
     override fun onCleared() {
         finder.stop()
         link.disconnect()
+        editServer.stop()
         super.onCleared()
     }
 }
+
+private data class EditorSave(val allowed: Map<String, String> = emptyMap())
 
 /** Пауза до границы секунды, не короче 4 с после даты — как iOS `Cmd` / `clockTimeDelay`. */
 fun Cmd.clockTimeDelay(nowMs: Long): Long {

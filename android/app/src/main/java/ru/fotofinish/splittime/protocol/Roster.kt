@@ -1,0 +1,152 @@
+package ru.fotofinish.splittime.protocol
+
+import java.time.LocalDate
+
+/** Пол спортсмена — те же буквы, что разбирает iOS `Gender.parse`. */
+enum class Gender(val mark: String, val title: String) {
+    MALE("М", "Мужской"),
+    FEMALE("Ж", "Женский");
+
+    companion object {
+        fun parse(raw: String): Gender? {
+            val c = raw.trim().lowercase().firstOrNull() ?: return null
+            return when (c) {
+                'м', 'm' -> MALE
+                'ж', 'f', 'w' -> FEMALE
+                else -> null
+            }
+        }
+    }
+}
+
+data class Athlete(
+    val bib: Int,
+    val lastName: String,
+    val firstName: String,
+    val birthYear: Int,
+    val gender: Gender,
+    val rank: String = "",
+    val club: String = "",
+) {
+    val name: String get() = listOf(lastName, firstName).filter { it.isNotEmpty() }.joinToString(" ")
+    val details: String
+        get() = listOf(gender.mark, birthYear.toString(), rank, club).filter { it.isNotEmpty() }.joinToString(" · ")
+
+    fun trimmed(): Athlete = copy(
+        bib = bib.coerceIn(0, 999),
+        lastName = lastName.trim(),
+        firstName = firstName.trim(),
+        rank = rank.trim(),
+        club = club.trim(),
+    )
+
+    val complete: Boolean
+        get() = lastName.isNotBlank() && firstName.isNotBlank() && birthYear in validYears()
+
+    companion object {
+        fun validYears(year: Int = LocalDate.now().year): IntRange = 1930..maxOf(1930, year)
+    }
+}
+
+/**
+ * Список на сегодня и очередь старта. Как на iPhone: отмеченные на сегодня идут по сохранённому
+ * порядку, новые — в конце по номерам. В блок встаёт первый, кого ещё нет на трассе.
+ */
+class TodayRoster {
+    val master = ArrayList<Athlete>()
+    val today = ArrayList<Athlete>()
+    var order: List<Int> = emptyList()
+
+    fun queue(): List<Athlete> {
+        if (today.isEmpty()) return emptyList()
+        val byBib = LinkedHashMap<Int, Athlete>()
+        today.forEach { byBib.putIfAbsent(it.bib, it) }
+        val out = ArrayList<Athlete>()
+        for (bib in order) byBib.remove(bib)?.let { out += it }
+        out += byBib.values.sortedBy { it.bib }
+        return out
+    }
+
+    /** Первый в очереди, кто сейчас не на трассе. Пустой список — номера из очереди нет. */
+    fun nextBib(onCourse: Set<Int>): Int? =
+        queue().firstOrNull { it.bib !in onCourse }?.bib
+
+    fun athlete(bib: Int): Athlete? = today.firstOrNull { it.bib == bib } ?: master.firstOrNull { it.bib == bib }
+
+    fun setToday(bib: Int, on: Boolean) {
+        val known = master.firstOrNull { it.bib == bib } ?: return
+        today.removeAll { it.bib == bib }
+        if (on) {
+            today += known
+            today.sortBy { it.bib }
+        }
+    }
+
+    /** Новый или исправленный спортсмен попадает и в общий список, и на сегодня. */
+    fun upsert(athlete: Athlete): Boolean {
+        val clean = athlete.trimmed()
+        if (!clean.complete || clean.bib == Cmd.TRIAL_BIB || clean.bib !in 1..998) return false
+        master.removeAll { it.bib == clean.bib }
+        master += clean
+        master.sortBy { it.bib }
+        today.removeAll { it.bib == clean.bib }
+        today += clean
+        today.sortBy { it.bib }
+        return true
+    }
+
+    fun rememberOrder(bibs: List<Int>) {
+        order = bibs
+    }
+
+    companion object {
+        /**
+         * Строка как в iOS `Roster.parse`: «номер; Фамилия; Имя; год; пол; разряд; клуб»
+         * или через пробелы. Возвращает принятых и число отброшенных строк с номером.
+         */
+        fun parse(text: String, year: Int = LocalDate.now().year): Pair<List<Athlete>, Int> {
+            val years = Athlete.validYears(year)
+            val out = ArrayList<Athlete>()
+            var skipped = 0
+            for (raw in text.lineSequence()) {
+                val line = raw.trim()
+                if (line.isEmpty()) continue
+                val parts = when {
+                    line.contains('\t') -> line.split('\t')
+                    line.contains(';') -> line.split(';')
+                    else -> line.split(' ').filter { it.isNotEmpty() }
+                }.map { it.trim() }
+                val bib = parts.getOrNull(0)?.filter { it.isDigit() }?.toIntOrNull()
+                val born = parts.getOrNull(3)?.filter { it.isDigit() }?.toIntOrNull()
+                val gender = parts.getOrNull(4)?.let { Gender.parse(it) }
+                if (parts.size < 5 || bib == null || bib !in 0..999 || born == null || born !in years || gender == null) {
+                    if (bib != null) skipped += 1
+                    continue
+                }
+                val rest = parts.drop(5)
+                val athlete = Athlete(
+                    bib = bib,
+                    lastName = parts[1],
+                    firstName = parts[2],
+                    birthYear = born,
+                    gender = gender,
+                    rank = rest.firstOrNull().orEmpty(),
+                    club = rest.drop(1).joinToString(" "),
+                ).trimmed()
+                if (!athlete.complete) {
+                    skipped += 1
+                    continue
+                }
+                out.removeAll { it.bib == athlete.bib }
+                out += athlete
+            }
+            return out.sortedBy { it.bib } to skipped
+        }
+    }
+}
+
+data class StoredRoster(
+    val master: List<Athlete> = emptyList(),
+    val today: List<Athlete> = emptyList(),
+    val order: List<Int> = emptyList(),
+)
