@@ -42,6 +42,23 @@ data class ReadinessInput(
     val startMac: String?,
     val finishMac: String?,
     val sensorVolts: Double?,
+    val bridgeBattery: BridgeBattery? = null,
+    val bridgeForecast: String? = null,
+    val phonePercent: Int? = null,
+    val phoneCharging: Boolean = false,
+    val phoneForecast: String? = null,
+    val pultKnown: Boolean = false,
+    val pultOnline: Boolean = false,
+    val pultInUse: Boolean = false,
+    val pultBatteryText: String? = null,
+    val pultForecast: String? = null,
+    val journalKnown: Boolean = false,
+    val journalSyncing: Boolean = false,
+    val journalPending: Int = 0,
+    val journalLast: Int = 0,
+    val clockPhase: String = "notSet",
+    val clockSetAt: Long? = null,
+    val clockSync: String = "idle",
 )
 
 object Readiness {
@@ -105,7 +122,7 @@ object Readiness {
             val otherKnown = input.otherSensorKnown()
             list += ReadinessCheck(
                 "sensor-roles", "Роли датчиков", problem, CheckState.BAD,
-                action = if (!input.courseEmpty) null else if (otherKnown) null else "Сделать стартовым",
+                action = if (!input.courseEmpty) null else if (otherKnown) "Поменять местами" else "Сделать стартовым",
             )
         }
         val startDetail = when {
@@ -161,6 +178,101 @@ object Readiness {
         list += ReadinessCheck(
             "radio", "Радио старт — финиш", radioDetail, radioState,
             action = if (canCheck) "Проверить" else null,
+        )
+        list += extra(input)
+        return list
+    }
+
+    private fun extra(input: ReadinessInput): List<ReadinessCheck> {
+        val list = ArrayList<ReadinessCheck>()
+        val bridge = input.bridgeBattery
+        if (bridge != null) {
+            val left = input.bridgeForecast
+            val state = when {
+                bridge.isLow -> CheckState.BAD
+                bridge.percent < 30 && !bridge.charging -> CheckState.WARN
+                else -> CheckState.OK
+            }
+            val detail = bridge.text + if (left.isNullOrBlank()) "" else " · $left"
+            list += ReadinessCheck("bridge-bat", "Заряд моста", detail, state)
+        } else {
+            list += ReadinessCheck("bridge-bat", "Заряд моста", "Нет данных (питание от USB?)", CheckState.UNKNOWN)
+        }
+        val phone = input.phonePercent
+        if (phone != null) {
+            val state = when {
+                input.phoneCharging -> CheckState.OK
+                phone < 10 -> CheckState.BAD
+                phone < 25 -> CheckState.WARN
+                else -> CheckState.OK
+            }
+            val charging = if (input.phoneCharging) " · заряжается" else ""
+            val more = input.phoneForecast?.let { " · $it" }.orEmpty()
+            list += ReadinessCheck("phone-bat", "Заряд телефона", "$phone%$charging$more", state)
+        }
+        if (input.pultKnown) {
+            val detail = if (input.pultOnline) {
+                "На связи" +
+                    (input.pultBatteryText?.let { " · $it" } ?: "") +
+                    (input.pultForecast?.let { " · $it" } ?: "")
+            } else {
+                "Пропал со связи"
+            }
+            list += ReadinessCheck(
+                "pult", "Выносной пульт", detail,
+                if (input.pultOnline) CheckState.OK else CheckState.BAD,
+                "Обновить",
+            )
+        } else if (input.pultInUse) {
+            list += ReadinessCheck(
+                "pult", "Выносной пульт",
+                "Не найден. Если пульт не нужен — не важно",
+                CheckState.UNKNOWN, "Обновить",
+            )
+        }
+        val journal = when {
+            input.journalSyncing -> "Загружается…" to CheckState.WARN
+            !input.journalKnown -> "Нет данных (старая прошивка моста?)" to CheckState.UNKNOWN
+            input.journalPending > 0 -> "Не загружено записей: ${input.journalPending}" to CheckState.WARN
+            else -> "Все записи моста (${input.journalLast}) — в протоколе" to CheckState.OK
+        }
+        val journalAction = if (input.journalPending > 0 || !input.journalKnown) "Догрузить" else null
+        list += ReadinessCheck("journal", "Журнал моста", journal.first, journal.second, journalAction)
+        val clockDetail: String
+        val clockLevel: CheckState
+        when (input.clockPhase) {
+            "set" -> {
+                val at = input.clockSetAt
+                val stamp = if (at == null) "" else java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(at))
+                val finish = when (input.clockSync) {
+                    "running" -> "Сверяю с финишем (#T) — несколько секунд, «СТАРТ» пока недоступен"
+                    "sent" -> "Сверка с финишем сделана: если он включён и на связи, время на нём то же"
+                    else -> "Финиш возьмёт время при первом «СТАРТ»"
+                }
+                clockDetail = "Поставлены на старте в $stamp. $finish"
+                clockLevel = CheckState.OK
+            }
+            "sending" -> {
+                clockDetail = "Ставлю время телефона… около 10 с, затем сверка с финишем"
+                clockLevel = CheckState.UNKNOWN
+            }
+            "refused" -> {
+                clockDetail = "Датчик не принял время с двух попыток. Нажмите «Сброс» на датчике и повторите; время принимает только стартовый датчик"
+                clockLevel = CheckState.WARN
+            }
+            else -> {
+                clockDetail = if (input.courseEmpty) {
+                    "Поставьте время телефона перед стартом (делает сброс #c)"
+                } else {
+                    "Можно, когда на трассе никого нет"
+                }
+                clockLevel = CheckState.UNKNOWN
+            }
+        }
+        val canSet = input.courseEmpty && input.clockPhase != "sending" && !input.pultOwns
+        list += ReadinessCheck(
+            "clock", "Часы датчика", clockDetail, clockLevel,
+            action = if (!canSet) null else if (input.clockPhase == "notSet") "Поставить" else "Ещё раз",
         )
         return list
     }
@@ -222,7 +334,7 @@ object Readiness {
                 action = if (input.courseEmpty && input.canSend && !input.pultOwns) "Настроить" else null,
             )
         }
-        if (want != ScoreboardPlace.NONE && board != null) {
+        if (want != ScoreboardPlace.NONE) {
             return ReadinessCheck(
                 "scoreboard", "Табло",
                 "${want.title}. Включайте табло раньше датчиков",

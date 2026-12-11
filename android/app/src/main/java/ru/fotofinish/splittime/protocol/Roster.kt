@@ -99,6 +99,22 @@ class TodayRoster {
         order = bibs
     }
 
+    /** «В начало», «в конец», «левее», «правее» — порядок очереди на сегодня. */
+    fun move(bib: Int, place: String) {
+        val orderNow = queue().map { it.bib }.toMutableList()
+        val index = orderNow.indexOf(bib)
+        if (index < 0) return
+        orderNow.removeAt(index)
+        when (place) {
+            "first" -> orderNow.add(0, bib)
+            "last" -> orderNow.add(bib)
+            "left" -> orderNow.add(maxOf(0, index - 1), bib)
+            "right" -> orderNow.add(minOf(orderNow.size, index + 1), bib)
+            else -> return
+        }
+        order = orderNow
+    }
+
     companion object {
         /**
          * Строка как в iOS `Roster.parse`: «номер; Фамилия; Имя; год; пол; разряд; клуб»

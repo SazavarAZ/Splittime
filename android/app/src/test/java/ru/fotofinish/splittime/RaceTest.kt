@@ -205,7 +205,7 @@ class RaceTest {
     }
 
     @Test
-    fun freshJournalFinishIsImportedAndOldIsNot() {
+    fun freshJournalFinishIsImportedAndOldIsHistory() {
         var now = 50_000_000_000L
         val c = JudgeConsole { now }
         c.planStart(3, false)
@@ -222,7 +222,9 @@ class RaceTest {
         val before = c.results.size
         c.ingest("@rec 8 ${now - 11 * 60_000} 3 Fin: 00-00-15-00")
         c.ingest("@rec 9 $now 999 Fin: 00-00-10-00")
-        assertEquals(before, c.results.size)
+        assertEquals(before + 1, c.results.size)
+        assertEquals("Журнал моста", c.results.first { it.bridgeSeq == 8 }.mode)
+        assertEquals(3, c.results.first { it.bridgeSeq == 8 }.bib)
     }
 
     @Test

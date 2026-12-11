@@ -497,24 +497,56 @@ object ResultDetector {
 }
 
 /**
- * Упрощённая опора «@ts» моста 2.8: задержка строки = её сдвиг минус наименьший сдвиг за сессию.
- * iOS хранит опору между запусками и ждёт двух подтверждающих строк с разнесением 3 с — здесь этого нет.
+ * Опора «@ts» моста 2.8, как iOS `BridgeLineDelay`.
+ * Задержка — сдвиг строки минус наименьший сдвиг. Опора подтверждена, когда две строки
+ * с тем же наименьшим сдвигом пришли не одной пачкой (разнос не меньше 3 с).
+ * Пока мост не назвал себя, прежняя опора не используется.
  */
 class LineDelay {
-    private val samples = ArrayDeque<Pair<Long, Double>>()
+    data class Sample(val at: Long, val offset: Double)
+
+    private val samples = ArrayDeque<Sample>()
+    private val held = HashMap<String, List<Sample>>()
+    private var lastMs: Long? = null
     private var pendingMs: Long? = null
     private var pendingAt: Long? = null
+    private var boot: String? = null
     var lastStamped: Boolean = false
+        private set
+    var lastTrusted: Boolean = false
         private set
 
     fun connected() {
+        val name = boot
+        if (samples.isNotEmpty() && name != null) held[name] = samples.toList()
         samples.clear()
+        boot = null
+        lastMs = null
         pendingMs = null
         pendingAt = null
         lastStamped = false
+        lastTrusted = false
+    }
+
+    /** Адрес платы и номер включения: «id#boot». Тот же мост в том же включении возвращает свою опору. */
+    fun identified(id: String, now: Long) {
+        if (boot != null && boot != id) samples.clear()
+        if (boot != id) {
+            held.remove(id)?.let { old ->
+                old.filter { now - it.at <= WINDOW_MS }.forEach { samples.addLast(it) }
+            }
+        }
+        boot = id
     }
 
     fun stamp(ms: Long, at: Long) {
+        val previous = lastMs
+        if (previous != null && ms + 500 < previous) {
+            boot?.let { held.remove(it) }
+            samples.clear()
+            boot = null
+        }
+        lastMs = ms
         pendingMs = ms
         pendingAt = at
     }
@@ -522,17 +554,32 @@ class LineDelay {
     /** Момент, который надо считать приходом строки на мост. Без отметки — `at`. */
     fun lineArrived(at: Long): Long {
         lastStamped = false
+        lastTrusted = false
         val ms = pendingMs ?: return at
         val stampedAt = pendingAt ?: return at
         pendingMs = null
         pendingAt = null
-        if (at - stampedAt >= 60_000) return at
+        if (at - stampedAt >= PENDING_MS) return at
         lastStamped = true
         val offset = at / 1000.0 - ms / 1000.0
-        samples.addLast(at to offset)
+        while (samples.isNotEmpty() && at - samples.first().at > WINDOW_MS) samples.removeFirst()
+        val least = samples.minOfOrNull { it.offset }
+        if (least != null && kotlin.math.abs(offset - least) > 3600) samples.clear()
+        samples.addLast(Sample(at, offset))
         while (samples.size > 300) samples.removeFirst()
-        val base = samples.minOf { it.second }
-        val delaySec = (offset - base).coerceIn(0.0, 120.0)
+        val base = samples.minOf { it.offset }
+        val near = samples.filter { it.offset - base < AGREE_S }
+        if (near.size >= 2 && near.maxOf { it.at } - near.minOf { it.at } >= CONFIRM_MS) lastTrusted = true
+        val delay = offset - base
+        val delaySec = if (delay > MAX_DELAY_S) 0.0 else delay.coerceAtLeast(0.0)
         return at - (delaySec * 1000).toLong()
+    }
+
+    companion object {
+        const val WINDOW_MS = 1_800_000L
+        const val PENDING_MS = 60_000L
+        const val CONFIRM_MS = 3_000L
+        const val AGREE_S = 0.5
+        const val MAX_DELAY_S = 120.0
     }
 }

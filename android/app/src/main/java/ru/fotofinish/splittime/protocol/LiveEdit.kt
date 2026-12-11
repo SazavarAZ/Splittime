@@ -107,12 +107,27 @@ object LiveEdit {
         return "$root/edit$query"
     }
 
-    fun respond(request: String, accessKey: String, gate: EditorAccess, now: Long, apply: (FinishEdit) -> Boolean): String {
+    fun respond(
+        request: String,
+        accessKey: String,
+        gate: EditorAccess,
+        now: Long,
+        sessionJson: String? = null,
+        pageHtml: String? = null,
+        apply: (FinishEdit) -> Boolean,
+    ): String {
         if (keyOf(request) != accessKey) {
             return http(403, "Нет доступа: откройте ссылку или QR-код из приложения судьи.")
         }
         val head = request.lineSequence().firstOrNull().orEmpty()
         if (!head.startsWith("POST ") || pathOf(request) != "/edit") {
+            val path = pathOf(request)
+            if (head.startsWith("GET ") && path == "/session.json" && !sessionJson.isNullOrEmpty()) {
+                return http(200, sessionJson, "application/json; charset=utf-8")
+            }
+            if (head.startsWith("GET ") && (path == "/" || path == "/index.html") && !pageHtml.isNullOrEmpty()) {
+                return http(200, pageHtml, "text/html; charset=utf-8")
+            }
             return http(404, "Не найдено")
         }
         val edit = decode(bodyOf(request)) ?: return http(400, "bad edit")
@@ -171,7 +186,7 @@ object LiveEdit {
         )
     }
 
-    fun http(code: Int, body: String): String {
+    fun http(code: Int, body: String, type: String = "text/plain; charset=utf-8"): String {
         val status = when (code) {
             200 -> "OK"
             403 -> "Forbidden"
@@ -179,7 +194,7 @@ object LiveEdit {
             else -> "Not Found"
         }
         val bytes = body.toByteArray(Charsets.UTF_8)
-        return "HTTP/1.1 $code $status\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
+        return "HTTP/1.1 $code $status\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n" +
             "Cache-Control: no-store\r\nConnection: close\r\n\r\n$body"
     }
 }
