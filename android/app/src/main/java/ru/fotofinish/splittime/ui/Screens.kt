@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -73,38 +75,51 @@ import ru.fotofinish.splittime.protocol.SensorSettings
 import ru.fotofinish.splittime.protocol.Starter
 import ru.fotofinish.splittime.protocol.TimeFormat
 
-private enum class Tab(val title: String) { TRAIN("Тренировка"), PROTOCOL("Протокол"), SETTINGS("Настройки") }
-
 @Composable
 fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
     val ui = vm.state.value
     var tab by remember { mutableIntStateOf(0) }
-    val tabs = Tab.entries
+    val tabs = JudgeTab.entries
     Scaffold(
         containerColor = RaceColors.background,
         bottomBar = {
-            NavigationBar(containerColor = RaceColors.card) {
-                tabs.forEachIndexed { i, item ->
-                    NavigationBarItem(
-                        selected = tab == i,
-                        onClick = { tab = i },
-                        label = { Text(item.title) },
-                        icon = {},
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedTextColor = RaceColors.accent,
-                            unselectedTextColor = RaceColors.secondary,
-                            indicatorColor = RaceColors.cardHi,
-                        ),
-                    )
+            Column {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(RaceColors.text.copy(alpha = 0.08f)))
+                NavigationBar(containerColor = RaceColors.card) {
+                    tabs.forEachIndexed { i, item ->
+                        val selected = tab == i
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { tab = i },
+                            label = {
+                                Text(item.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            },
+                            icon = {
+                                Icon(
+                                    item.icon(),
+                                    contentDescription = item.title,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = RaceColors.accent,
+                                selectedTextColor = RaceColors.accent,
+                                unselectedIconColor = RaceColors.secondary,
+                                unselectedTextColor = RaceColors.secondary,
+                                indicatorColor = Color.Transparent,
+                            ),
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             when (tabs[tab]) {
-                Tab.TRAIN -> TrainingScreen(ui, vm)
-                Tab.PROTOCOL -> ProtocolScreen(ui, vm)
-                Tab.SETTINGS -> SettingsScreen(ui, vm)
+                JudgeTab.TRAIN -> TrainingScreen(ui, vm)
+                JudgeTab.PROTOCOL -> ProtocolScreen(ui, vm)
+                JudgeTab.ATHLETES -> AthletesScreen(ui, vm)
+                JudgeTab.MORE -> SettingsScreen(ui, vm)
             }
         }
     }
@@ -362,6 +377,42 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
 }
 
 @Composable
+private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Text("Спортсмены", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        Text("${ui.todayBibs.size} из ${ui.athletes.size} на сегодня", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Отмеченный первым, кого нет на трассе, встаёт в блок «СТАРТ». Удержите номер в очереди на тренировке, чтобы переставить.",
+            color = RaceColors.secondary,
+            fontSize = 12.sp,
+        )
+        if (ui.athletes.isEmpty()) {
+            Text("В списке на сегодня пока никого.", color = RaceColors.secondary)
+        }
+        ui.athletes.forEach { athlete ->
+            val on = athlete.bib in ui.todayBibs
+            TextButton(onClick = { vm.setToday(athlete.bib, !on) }, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    (if (on) "✓ " else "○ ") + "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}",
+                    color = if (on) RaceColors.best else RaceColors.text,
+                )
+            }
+        }
+        Field("Номер", ui.draftBib) { vm.setDraft(bib = it) }
+        Field("Фамилия", ui.draftLast) { vm.setDraft(last = it) }
+        Field("Имя", ui.draftFirst) { vm.setDraft(first = it) }
+        Field("Год рождения", ui.draftYear) { vm.setDraft(year = it) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction("М", if (ui.draftGender == "М") RaceColors.accent else RaceColors.cardHi) { vm.setDraft(gender = "М") }
+            SmallAction("Ж", if (ui.draftGender == "Ж") RaceColors.accent else RaceColors.cardHi) { vm.setDraft(gender = "Ж") }
+            SmallAction("В список на сегодня", RaceColors.accent) { vm.addAthlete() }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
 private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
     DisposableEffect(Unit) {
         vm.browseBridges()
@@ -369,6 +420,8 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Spacer(Modifier.height(8.dp))
+        Text("Ещё", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        Text("Всё, что не нужно на склоне каждую минуту. Состав на сегодня — на вкладке «Спортсмены».", color = RaceColors.secondary, fontSize = 13.sp)
         Section("Логотип клуба") {
             val preview = remember(ui.logoStamp, ui.logoCustom) { vm.logoPreview() }
             if (preview != null) {
@@ -394,28 +447,6 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel) {
                 PhoneRole.entries.forEach { role ->
                     SmallAction(role.title, if (ui.role == role) RaceColors.accent else RaceColors.cardHi) { vm.setRole(role) }
                 }
-            }
-        }
-        Section("Спортсмены на сегодня") {
-            Text("${ui.todayBibs.size} из ${ui.athletes.size}", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-            Text("Отмеченный первым, кого нет на трассе, встаёт в блок «СТАРТ». Удержите номер в очереди на тренировке, чтобы переставить.", color = RaceColors.secondary, fontSize = 12.sp)
-            ui.athletes.forEach { athlete ->
-                val on = athlete.bib in ui.todayBibs
-                TextButton(onClick = { vm.setToday(athlete.bib, !on) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        (if (on) "✓ " else "○ ") + "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}",
-                        color = if (on) RaceColors.best else RaceColors.text,
-                    )
-                }
-            }
-            Field("Номер", ui.draftBib) { vm.setDraft(bib = it) }
-            Field("Фамилия", ui.draftLast) { vm.setDraft(last = it) }
-            Field("Имя", ui.draftFirst) { vm.setDraft(first = it) }
-            Field("Год рождения", ui.draftYear) { vm.setDraft(year = it) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("М", if (ui.draftGender == "М") RaceColors.accent else RaceColors.cardHi) { vm.setDraft(gender = "М") }
-                SmallAction("Ж", if (ui.draftGender == "Ж") RaceColors.accent else RaceColors.cardHi) { vm.setDraft(gender = "Ж") }
-                SmallAction("В список на сегодня", RaceColors.accent) { vm.addAthlete() }
             }
         }
         Section("Связь") {

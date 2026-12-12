@@ -17,6 +17,7 @@ import ru.fotofinish.splittime.protocol.LiveEdit
 import ru.fotofinish.splittime.protocol.LivePage
 import ru.fotofinish.splittime.protocol.PngRgb
 import ru.fotofinish.splittime.protocol.TeamLogo
+import ru.fotofinish.splittime.ui.JudgeTab
 import ru.fotofinish.splittime.ui.UiState
 import ru.fotofinish.splittime.ui.screenText
 import ru.fotofinish.splittime.protocol.StampFace
@@ -504,6 +505,19 @@ class GapCloseTest {
         assertEquals("fonts/texgyreheros-bold.otf", StampFace.ASSET)
         assertEquals("HelveticaNeue-Bold", StampFace.IPHONE_FONT)
         assertEquals("TeX Gyre Heros", StampFace.FAMILY)
+    }
+
+    @Test
+    fun bottomTabsMatchTheIphoneBar() {
+        assertEquals(
+            listOf(
+                "Тренировка" to "figure.skiing.downhill",
+                "Протокол" to "list.number",
+                "Спортсмены" to "person.2.fill",
+                "Ещё" to "square.grid.2x2.fill",
+            ),
+            JudgeTab.entries.map { it.title to it.symbol },
+        )
     }
 
     @Test
