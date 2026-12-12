@@ -17,6 +17,8 @@ import ru.fotofinish.splittime.protocol.LiveEdit
 import ru.fotofinish.splittime.protocol.LivePage
 import ru.fotofinish.splittime.protocol.PngRgb
 import ru.fotofinish.splittime.protocol.TeamLogo
+import ru.fotofinish.splittime.ui.UiState
+import ru.fotofinish.splittime.ui.screenText
 import ru.fotofinish.splittime.protocol.StampFace
 import ru.fotofinish.splittime.protocol.TrainingBounds
 import ru.fotofinish.splittime.protocol.TrainingLog
@@ -502,6 +504,43 @@ class GapCloseTest {
         assertEquals("fonts/texgyreheros-bold.otf", StampFace.ASSET)
         assertEquals("HelveticaNeue-Bold", StampFace.IPHONE_FONT)
         assertEquals("TeX Gyre Heros", StampFace.FAMILY)
+    }
+
+    @Test
+    fun initialUiStateDoesNotPassNullIntoNonNullText() {
+        val names = listOf(
+            "linkTitle", "bridgeTitle", "sensorLine", "entry", "hostText", "password",
+            "draftBib", "draftLast", "draftFirst", "draftYear", "draftGender", "trialText",
+            "competitionLine", "standings", "pultQueue", "bracketText", "goalLine", "benchmarkLine",
+        )
+        val state = UiState(
+            linkTitle = screenText(null),
+            bridgeTitle = screenText(null),
+            sensorLine = screenText(null),
+            entry = screenText(null),
+            hostText = screenText(null),
+            password = screenText(null),
+            draftBib = screenText(null),
+            draftLast = screenText(null),
+            draftFirst = screenText(null),
+            draftYear = screenText(null),
+            draftGender = screenText(null),
+            trialText = screenText(null),
+            competitionLine = screenText(null),
+            standings = screenText(null),
+            pultQueue = screenText(null),
+            bracketText = screenText(null),
+            goalLine = screenText(null),
+            benchmarkLine = screenText(null),
+        )
+        for (name in names) {
+            val field = UiState::class.java.getDeclaredField(name)
+            field.isAccessible = true
+            val value = field.get(state)
+            assertTrue("$name is null", value != null)
+            assertTrue(value is String)
+            assertEquals("", value)
+        }
     }
 
     private fun entry(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(

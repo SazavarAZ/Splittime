@@ -173,6 +173,9 @@ data class UiState(
     val summary: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null,
 )
 
+/** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
+internal fun screenText(value: String?): String = value ?: ""
+
 /** Нерешённый заезд сетки, в который судья вписывает итог. */
 data class HeatDraft(val id: String, val title: String, val bibs: List<Int>, val parallel: Boolean)
 
@@ -259,6 +262,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var tts: TextToSpeech? = null
     private var federation: String? = null
     private var compName = "Слалом"
+    /** До init: publish() в конструкторе читает эти поля. Объявление ниже init оставляет String равным null. */
+    private var bracketText = ""
+    private var bracket: Bracket? = null
 
     private data class DemoRun(val id: Long, val job: Job)
 
@@ -948,19 +954,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         val host = prefs.getString("host", DEFAULT_HOST).orEmpty().ifEmpty { DEFAULT_HOST }
         state.value = UiState(
-            linkTitle = when {
-                console.demo -> "Демо-режим"
-                phase == "ready" && transportReady() -> "Подключено: $BRIDGE_NAME"
-                phase == "connecting" -> "Подключение к $BRIDGE_NAME…"
-                else -> "Не подключено"
-            },
-            bridgeTitle = if (console.demo) "Демо: ответы датчика имитируются" else console.bridgeState.title,
-            sensorLine = sensorLine,
+            linkTitle = screenText(
+                when {
+                    console.demo -> "Демо-режим"
+                    phase == "ready" && transportReady() -> "Подключено: $BRIDGE_NAME"
+                    phase == "connecting" -> "Подключение к $BRIDGE_NAME…"
+                    else -> "Не подключено"
+                },
+            ),
+            bridgeTitle = screenText(if (console.demo) "Демо: ответы датчика имитируются" else console.bridgeState.title),
+            sensorLine = screenText(sensorLine),
             battery = console.bridgeBattery?.text,
             batteryLow = console.bridgeBattery?.isLow == true,
             course = console.course.toList(),
             results = console.results.toList(),
-            entry = entry,
+            entry = screenText(entry),
             variant = console.variant,
             demo = console.demo,
             canSend = console.canSendToSensor(),
@@ -972,8 +980,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             devices = console.devices.map { "${it.name}  ${it.mac}  ${it.rssi}" },
             foundBridges = bridges.keys.toList(),
             scanningSensors = console.scanning,
-            hostText = host,
-            password = passwordDraft,
+            hostText = screenText(host),
+            password = screenText(passwordDraft),
             settings = console.settings,
             lineEnding = lineEnding(),
             wifiInfo = console.wifiInfo,
@@ -999,26 +1007,26 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             editRight = editRight,
             athletes = roster.master.toList(),
             todayBibs = roster.today.map { it.bib }.toSet(),
-            draftBib = draftBib,
-            draftLast = draftLast,
-            draftFirst = draftFirst,
-            draftYear = draftYear,
-            draftGender = draftGender,
-            trialText = trialLabel(),
+            draftBib = screenText(draftBib),
+            draftLast = screenText(draftLast),
+            draftFirst = screenText(draftFirst),
+            draftYear = screenText(draftYear),
+            draftGender = screenText(draftGender),
+            trialText = screenText(trialLabel()),
             lanes = console.heat.lanes.map { lane ->
                 val mark = lane.text ?: "ждёт"
                 "${console.heat.name(lane.id)} № ${Cmd.pad(lane.bib, 3)} · $mark"
             },
-            competitionLine = console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }.orEmpty(),
-            standings = standingsText(),
+            competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
+            standings = screenText(standingsText()),
             operatorAsk = console.operatorRequest,
             federation = federation,
             voiceOn = voiceOn,
             pultOnline = console.pult.online,
-            pultQueue = console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" },
-            bracketText = bracketText,
-            goalLine = goalCaption(),
-            benchmarkLine = benchmarkCaption(),
+            pultQueue = screenText(console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" }),
+            bracketText = screenText(bracketText),
+            goalLine = screenText(goalCaption()),
+            benchmarkLine = screenText(benchmarkCaption()),
             benchmarkChoices = benchmarkChoices(),
             trainingOpen = trainingOpen(),
             heat = openHeat(),
@@ -1798,9 +1806,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun jsonString(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
-
-    private var bracketText = ""
-    private var bracket: Bracket? = null
 
     fun applyScoreboard() {
         val here = console.bridgeState.targetOrNull
