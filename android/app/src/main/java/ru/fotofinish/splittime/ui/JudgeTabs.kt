@@ -28,6 +28,13 @@ internal fun tabIcon(symbol: String): ImageVector = when (symbol) {
     else -> pathIcon(GRID)
 }
 
+/** Значки над номеронабирателем: `camera.viewfinder` и `circle.grid.3x3.fill`. */
+internal fun startToolIcon(symbol: String): ImageVector = when (symbol) {
+    "camera.viewfinder" -> pathIcon(CAMERA)
+    "circle.grid.3x3.fill" -> pathIcon(KEYPAD_GRID)
+    else -> pathIcon(GRID)
+}
+
 private fun pathIcon(path: String): ImageVector =
     ImageVector.Builder(
         defaultWidth = 24.dp,
@@ -62,3 +69,14 @@ private const val PEOPLE =
 
 /** Четыре квадрата, как `square.grid.2x2.fill`. */
 private const val GRID = "M3 3h8v8H3z M13 3h8v8h-8z M3 13h8v8H3z M13 13h8v8h-8z"
+
+/** Камера, как `camera.viewfinder`. */
+private const val CAMERA =
+    "M9,3 L7.17,5 H4 C2.9,5 2,5.9 2,7 v12 c0,1.1 0.9,2 2,2 h16 c1.1,0 2,-0.9 2,-2 V7 c0,-1.1 -0.9,-2 -2,-2 h-3.17 L15,3 H9 z " +
+        "M12,17 c-2.21,0 -4,-1.79 -4,-4 s1.79,-4 4,-4 s4,1.79 4,4 s-1.79,4 -4,4 z"
+
+/** Девять клеток, как `circle.grid.3x3.fill`. */
+private const val KEYPAD_GRID =
+    "M2,2 h6 v6 h-6 z M9,2 h6 v6 h-6 z M16,2 h6 v6 h-6 z " +
+        "M2,9 h6 v6 h-6 z M9,9 h6 v6 h-6 z M16,9 h6 v6 h-6 z " +
+        "M2,16 h6 v6 h-6 z M9,16 h6 v6 h-6 z M16,16 h6 v6 h-6 z"

@@ -87,7 +87,7 @@ fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
         Text(caption, color = RaceColors.text, fontSize = 18.sp)
         val stable = caption.removePrefix("№ ").toIntOrNull()
         if (stable != null) SmallAction("Поставить № %03d".format(stable), RaceColors.accent) { onPick(stable) }
-        SmallAction("Закрыть", RaceColors.cardHi, onClose)
+        SmallAction("Закрыть", RaceColors.cardHi) { onClose() }
     }
 }
 

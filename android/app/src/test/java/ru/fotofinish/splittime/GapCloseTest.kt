@@ -7,7 +7,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.fotofinish.splittime.protocol.Athlete
+import ru.fotofinish.splittime.protocol.AthleteForm
 import ru.fotofinish.splittime.protocol.AthleteBenchmark
+import ru.fotofinish.splittime.protocol.BuiltinRoster
+import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.GoalSave
+import ru.fotofinish.splittime.protocol.StartBib
+import ru.fotofinish.splittime.protocol.StartTools
+import ru.fotofinish.splittime.protocol.TodayRoster
 import ru.fotofinish.splittime.protocol.AthleteGoals
 import ru.fotofinish.splittime.protocol.BridgeSensorState
 import ru.fotofinish.splittime.protocol.FinishEdit
@@ -518,6 +525,72 @@ class GapCloseTest {
             ),
             JudgeTab.entries.map { it.title to it.symbol },
         )
+    }
+
+    @Test
+    fun builtinRosterMatchesTheIphoneList() {
+        val bundled = File("src/main/assets/BuiltinRoster.csv").readText().trim().replace("\r\n", "\n")
+        val iphone = File("../../FotoFinish/BuiltinRoster.csv").readText().trim().replace("\r\n", "\n")
+        assertEquals(iphone, bundled)
+        val list = BuiltinRoster.parse(bundled)
+        assertEquals(46, list.size)
+        assertEquals(Athlete(1, "Прозорова", "Мирослава", 2020, Gender.FEMALE, "", "Лыжная свобода"), list.first())
+        assertEquals(Athlete(10, "Новосельский", "Роман", 2016, Gender.MALE, "3 юн", "Лыжная свобода"), list.first { it.bib == 10 })
+        assertEquals(Athlete(46, "Веселитская", "Елена", 2001, Gender.FEMALE, "", "ГАУ ЛО ЦСП"), list.last())
+        assertFalse(list.any { it.club.contains("г.р.") })
+        val installed = BuiltinRoster.install(emptyList(), emptyList(), null, list)
+        assertTrue(installed.applied)
+        assertEquals(list, installed.master)
+        assertTrue(installed.today.isEmpty())
+        val kept = BuiltinRoster.install(installed.master, listOf(list.first()), BuiltinRoster.VERSION, list)
+        assertFalse(kept.applied)
+        assertEquals(listOf(list.first()), kept.today)
+        val replaced = BuiltinRoster.install(
+            listOf(Athlete(7, "Иванов", "Иван", 2010, Gender.MALE)),
+            listOf(Athlete(7, "Иванов", "Иван", 2010, Gender.MALE)),
+            null,
+            list,
+        )
+        assertTrue(replaced.replaced)
+        assertTrue(replaced.today.isEmpty())
+        assertEquals("Прозорова", replaced.master.first().lastName)
+        val (parsed, skipped) = TodayRoster.parse("10;Новосельский;Роман;2016;М;3 юн;Лыжная свобода;М, 2016 г.р.")
+        assertEquals(0, skipped)
+        assertEquals("Лыжная свобода", parsed.single().club)
+        assertEquals("3 юн", parsed.single().rank)
+    }
+
+    @Test
+    fun deadControlsFollowTheIphoneHandlers() {
+        assertEquals(listOf(StartTools.CAMERA to StartTools.CAMERA_LABEL), StartTools.aboveKeypad(true))
+        assertEquals(
+            listOf(StartTools.CAMERA to StartTools.CAMERA_LABEL, StartTools.KEYPAD to StartTools.KEYPAD_LABEL),
+            StartTools.aboveKeypad(false),
+        )
+        assertEquals("camera.viewfinder", StartTools.CAMERA)
+        assertEquals("circle.grid.3x3.fill", StartTools.KEYPAD)
+        assertTrue(StartTools.keypadShown(false, true))
+        assertFalse(StartTools.keypadShown(false, false))
+        assertTrue(StartTools.keypadShown(true, false))
+        assertEquals("#T", Cmd.sync)
+        assertEquals("#l", Cmd.laser)
+        assertEquals(1, StartBib.shown("", null, 1))
+        assertEquals(4, StartBib.shown("", 4, 1))
+        assertEquals(12, StartBib.shown("12", 4, 1))
+        assertEquals("Сначала наберите номер", GoalSave.message(0, "1:01.50"))
+        assertEquals("Не разобрал время. Например 1:01.50", GoalSave.message(7, "1:60"))
+        assertEquals("Цель № 007: 1:01.50", GoalSave.message(7, "1:01.50"))
+        assertEquals("Цель № 007 снята", GoalSave.message(7, " "))
+        assertTrue(GoalSave.keeps("1:01.50"))
+        assertFalse(GoalSave.keeps("1:60"))
+        assertEquals("Номер — от 1 до 998.", AthleteForm.problem("", "А", "Б", "2014"))
+        assertEquals("Заполните фамилию", AthleteForm.problem("1", " ", "Б", "2014"))
+        assertEquals("Заполните имя", AthleteForm.problem("1", "А", "", "2014"))
+        assertEquals("Год рождения — четыре цифры, например 2014", AthleteForm.problem("1", "А", "Б", ""))
+        assertEquals("Номер 999 — пробный заезд, в список не ставится.", AthleteForm.problem("999", "А", "Б", "2014"))
+        assertNull(AthleteForm.problem("1", "А", "Б", "2014"))
+        assertEquals(Gender.MALE, Gender.parse("М"))
+        assertEquals(Gender.FEMALE, Gender.parse("Ж"))
     }
 
     @Test

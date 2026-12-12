@@ -31,7 +31,9 @@ import ru.fotofinish.splittime.protocol.BleLink
 import ru.fotofinish.splittime.protocol.Bracket
 import ru.fotofinish.splittime.protocol.KnockoutFormat
 import ru.fotofinish.splittime.protocol.Athlete
+import ru.fotofinish.splittime.protocol.AthleteForm
 import ru.fotofinish.splittime.protocol.BatteryForecast
+import ru.fotofinish.splittime.protocol.BuiltinRoster
 import ru.fotofinish.splittime.protocol.BRIDGE_NAME
 import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
@@ -44,6 +46,7 @@ import ru.fotofinish.splittime.protocol.FederationProtocol
 import ru.fotofinish.splittime.protocol.FinishEdit
 import ru.fotofinish.splittime.protocol.FisTime
 import ru.fotofinish.splittime.protocol.Gender
+import ru.fotofinish.splittime.protocol.GoalSave
 import ru.fotofinish.splittime.protocol.HeatEntry
 import ru.fotofinish.splittime.protocol.HeatOutcome
 import ru.fotofinish.splittime.protocol.JudgeConsole
@@ -72,6 +75,7 @@ import ru.fotofinish.splittime.protocol.SensorSettings
 import ru.fotofinish.splittime.protocol.SensorSwapJob
 import ru.fotofinish.splittime.protocol.SessionPage
 import ru.fotofinish.splittime.protocol.Starter
+import ru.fotofinish.splittime.protocol.StartBib
 import ru.fotofinish.splittime.protocol.StartOutcome
 import ru.fotofinish.splittime.protocol.StoredRoster
 import ru.fotofinish.splittime.protocol.TelegramText
@@ -396,6 +400,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             is StartOutcome.Send -> {
+                if (entry.isEmpty() && roster.nextBib(console.course.map { it.bib }.toSet()) == null) {
+                    prefs.edit().putInt("race.nextBib", (bib + 1).coerceIn(1, 998)).apply()
+                }
                 entry = ""
                 val bypass = pultOverride
                 pultOverride = false
@@ -507,14 +514,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         saveRace()
     }
 
-    fun sendCommand(command: String) {
+    /** Шлёт команду и возвращает строку, которую нужно показать рядом с кнопкой. */
+    fun sendCommand(command: String): String {
         if (console.pultOwnsStarts() && disturbsPult(command)) {
             console.banner = "Пульт ведёт старты: «Сброс», «Старт готов» и «Лазер» закрыты. Сбросить можно на пульте — «C», держать 2 с."
             publish()
-            return
+            return console.banner.orEmpty()
         }
-        send(command)
+        val note = send(command)
+        if (note.isNotEmpty()) console.banner = note
         publish()
+        return note.ifEmpty { "Команда не отправлена" }
     }
 
     fun sendSequencePublic(commands: List<String>) {
@@ -827,44 +837,45 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun send(command: String) {
+    private fun send(command: String): String {
         var text = command.trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty()) return ""
         if (text.startsWith("@")) {
             val gated = OperatorGate.bridgeCommand(text, console.bridgePhones, console.observer)
             if (gated == null) {
                 console.banner = "На мосту несколько телефонов, оператор — другой. Сначала «Стать оператором»."
                 publish()
-                return
+                return console.banner.orEmpty()
             }
             text = gated
         }
         if (console.demo) {
             console.noteSent(text)
             demoRespond(text)
-            return
+            return "Отправлено: $text"
         }
         val toBridge = text.startsWith("@")
         if (!transportReady()) {
-            console.banner = "Нет подключения — команда не отправлена"
-            return
+            console.banner = "Нет подключения — команда $text не отправлена"
+            return console.banner.orEmpty()
         }
         if (!toBridge && !console.canSendToSensor()) {
             console.banner = if (console.observer) "Команды датчику шлёт другой телефон"
-            else "Мост не подключён к датчику — команда не отправлена"
-            return
+            else "Мост не подключён к датчику — команда $text не отправлена"
+            return console.banner.orEmpty()
         }
         if (!toBridge && console.pultOwnsStarts() && !allowPultStart && disturbsPult(text)) {
             console.banner = "Пульт ведёт старты — команду не отправляю, она сняла бы его взвод"
-            return
+            return console.banner.orEmpty()
         }
         if (!toBridge && text.equals(Cmd.reset, ignoreCase = true) && console.pultOwnsStarts()) {
             console.banner = "Пульт ведёт старты — сброс не отправляю"
-            return
+            return console.banner.orEmpty()
         }
         val ending = lineEnding().let { if (toBridge && it == LineEnding.NONE) "\r\n" else it.suffix }
         transportSend((text + ending).toByteArray())
         console.noteSent(text)
+        return "Отправлено: $text"
     }
 
     private fun sendSequence(commands: List<String>, interval: Long = 400) {
@@ -1045,8 +1056,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             val next = CompetitionRules.waiting(comp, console.results, console.course.map { it.bib })
             if (next.isNotEmpty()) return next.first()
         }
-        return roster.nextBib(console.course.map { it.bib }.toSet()) ?: 0
+        return StartBib.shown("", roster.nextBib(console.course.map { it.bib }.toSet()), storedNextBib())
     }
+
+    /** Следующий номер, если очереди нет. На iPhone `RaceSession.nextBib` начинается с 1. */
+    private fun storedNextBib(): Int = prefs.getInt("race.nextBib", 1).coerceIn(1, 998)
 
     private fun readinessNow(): List<ReadinessCheck> = Readiness.checks(
         ReadinessInput(
@@ -1158,6 +1172,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 roster.order = stored.order
             }
         }
+        installBuiltinRoster()
         console.announceShare = EditServer.shareUrl(accessKey)
         if (raceFile.exists()) {
             runCatching { gson.fromJson(raceFile.readText(), PersistedRace::class.java) }
@@ -1195,6 +1210,34 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Один раз ставит `BuiltinRoster.csv` той же версии, что iPhone. Прежний состав остаётся копией рядом. */
+    private fun installBuiltinRoster() {
+        val csv = runCatching {
+            getApplication<Application>().assets.open("BuiltinRoster.csv").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull() ?: return
+        val incoming = BuiltinRoster.parse(csv)
+        val next = BuiltinRoster.install(
+            roster.master.toList(),
+            roster.today.toList(),
+            prefs.getString("roster.builtin", null),
+            incoming,
+        )
+        if (!next.applied) return
+        if (next.replaced && (roster.master.isNotEmpty() || roster.today.isNotEmpty())) {
+            val backup = File(getApplication<Application>().filesDir, "rosters-before-builtin.json")
+            val wrote = runCatching {
+                backup.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order)))
+            }.isSuccess
+            if (!wrote) return
+        }
+        roster.master.clear()
+        roster.master += next.master
+        roster.today.clear()
+        roster.today += next.today
+        prefs.edit().putString("roster.builtin", BuiltinRoster.VERSION).apply()
+        saveRoster()
+    }
+
     private fun saveRace() {
         runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }
     }
@@ -1222,27 +1265,41 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun addAthlete() {
-        val gender = Gender.parse(draftGender) ?: Gender.MALE
+    /** Сохраняет карточку. Возвращает текст ошибки, как `AthleteForm`; пусто — спортсмен уже в списке на сегодня. */
+    fun addAthlete(bib: String, last: String, first: String, year: String, gender: String): String? {
+        draftBib = bib.filter { it.isDigit() }.take(3)
+        draftLast = last
+        draftFirst = first
+        draftYear = year.filter { it.isDigit() }.take(4)
+        draftGender = if (gender == "Ж") "Ж" else "М"
+        val problem = AthleteForm.problem(draftBib, draftLast, draftFirst, draftYear)
+        if (problem != null) {
+            console.banner = problem
+            publish()
+            return problem
+        }
         val ok = roster.upsert(
             Athlete(
-                bib = draftBib.toIntOrNull() ?: 0,
+                bib = draftBib.toInt(),
                 lastName = draftLast,
                 firstName = draftFirst,
-                birthYear = draftYear.toIntOrNull() ?: 0,
-                gender = gender,
+                birthYear = draftYear.toInt(),
+                gender = Gender.parse(draftGender) ?: Gender.MALE,
             ),
         )
         if (!ok) {
-            console.banner = "Нужны номер 1–998 (не 999), фамилия, имя и год рождения."
-        } else {
-            draftBib = ""
-            draftLast = ""
-            draftFirst = ""
-            draftYear = ""
+            console.banner = "Номер 999 — пробный заезд, в список не ставится."
+            publish()
+            return console.banner
         }
+        draftBib = ""
+        draftLast = ""
+        draftFirst = ""
+        draftYear = ""
+        console.banner = null
         saveRoster()
         publish()
+        return null
     }
 
     fun importAthletes(text: String) {
@@ -1895,11 +1952,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun setGoal(text: String) {
+    fun setGoal(text: String): String {
         val bib = armedBib()
-        if (bib == 0) return
-        goals.set(bib, text, trainingStart(), trainingOpen())
+        val message = GoalSave.message(bib, text)
+        if (bib != 0 && (GoalSave.keeps(text) || text.isBlank())) {
+            goals.set(bib, text, trainingStart(), trainingOpen())
+        }
+        console.banner = message
         publish()
+        return message
     }
 
     fun beginTraining() {

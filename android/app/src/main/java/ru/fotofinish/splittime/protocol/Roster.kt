@@ -139,15 +139,14 @@ class TodayRoster {
                     if (bib != null) skipped += 1
                     continue
                 }
-                val rest = parts.drop(5)
                 val athlete = Athlete(
                     bib = bib,
                     lastName = parts[1],
                     firstName = parts[2],
                     birthYear = born,
                     gender = gender,
-                    rank = rest.firstOrNull().orEmpty(),
-                    club = rest.drop(1).joinToString(" "),
+                    rank = parts.getOrNull(5).orEmpty(),
+                    club = parts.getOrNull(6).orEmpty(),
                 ).trimmed()
                 if (!athlete.complete) {
                     skipped += 1
