@@ -227,6 +227,7 @@ data class UiState(
     val laneIds: List<Int> = emptyList(),
     val bibIntervals: List<String> = emptyList(),
     val clockPhase: String = "notSet",
+    val clockBusy: Boolean = false,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -299,6 +300,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val bridges = LinkedHashMap<String, BridgeFinder.Found>()
     private var radio: RadioCheck = RadioCheck.Idle
     private var radioBusy = false
+    private var clockBusy = false
     private var radioSamples = ArrayList<Int>()
     private var radioLines = 0
     private var radioJob: Job? = null
@@ -724,14 +726,22 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return
         }
+        clockBusy = true
         console.beginClock()
-        viewModelScope.launch { runClock() }
+        viewModelScope.launch { runClock(0) }
         publish()
     }
 
-    private suspend fun runClock() {
+    /** Тот же порядок, что `BLEManager.runClock`: #c, пауза 2 с, #d, пауза до границы секунды, #t, 5 с, затем 3 с и сверка #T, #c. */
+    private suspend fun runClock(waited: Int) {
+        if (radioBusy && waited < 19) {
+            delay(1_000)
+            runClock(waited + 1)
+            return
+        }
         if (console.demo || console.course.isNotEmpty() || console.pultOwnsStarts()) {
             console.clockPhase = "notSet"
+            clockBusy = false
             publish()
             return
         }
@@ -739,6 +749,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         delay(2_000)
         if (console.course.isNotEmpty() || console.pultOwnsStarts()) {
             console.clockPhase = "notSet"
+            clockBusy = false
             console.banner = "Время на датчик не ставлю: начались старты — поставьте, когда трасса и очередь пульта пусты"
             publish()
             return
@@ -750,24 +761,29 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (console.clockNeedsRetry) {
             console.clockNeedsRetry = false
             delay(3_000)
-            runClock()
+            runClock(0)
             return
         }
         if (console.clockPhase == "refused") {
+            clockBusy = false
             noteQuiet(CrashReports.Problem.CLOCK_REFUSED)
             publish()
             return
         }
         console.clockAccepted()
+        publish()
+        delay(3_000)
         val total = console.sensorConfig?.total ?: 2
-        if (total >= 2 && console.course.isEmpty() && !console.pultOwnsStarts() && !console.demo) {
+        if (total >= 2 && console.course.isEmpty() && !console.pultOwnsStarts() && !console.demo && !radioBusy) {
             console.clockSync = "running"
             publish()
             send(Cmd.sync)
             delay(5_000)
             if (console.course.isEmpty() && !console.pultOwnsStarts()) send(Cmd.reset)
             console.clockSync = "sent"
+            delay(2_000)
         }
+        clockBusy = false
         publish()
     }
 
@@ -1269,6 +1285,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             laneIds = console.heat.lanes.map { it.id },
             bibIntervals = console.pultIntervals.toSortedMap().map { (bib, seconds) -> "$bib:$seconds" },
             clockPhase = screenText(console.clockPhase),
+            clockBusy = clockBusy,
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
             standings = screenText(standingsText()),
             operatorAsk = console.operatorRequest,
@@ -2345,6 +2362,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** Параллельный старт на iPhone — только «#T», без номера. Новый заезд, затем взвод. */
+    fun armParallel() {
+        if (console.pultOwnsStarts() || console.role != PhoneRole.START) return
+        console.heat.newHeat()
+        console.heat.markStart(System.currentTimeMillis())
+        send(Cmd.sync)
+        publish()
+    }
+
     fun setCompName(name: String) {
         compName = name
     }
@@ -2589,12 +2615,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val start = trainings.begin(now, trainingStart(), endedAt())
         goals.adopt(now)
-        prefs.edit().putLong("training.start", start).remove("training.end").apply()
+        console.course.clear()
+        prefs.edit().putLong("training.start", start).remove("training.end").putInt("race.nextBib", 1).apply()
+        roster.rememberOrder(emptyList())
+        saveRoster()
+        if (console.resetAllowed()) send(Cmd.reset)
         publish()
     }
 
     fun endTraining() {
         if (console.role == PhoneRole.WATCH) return
+        val hadRiders = console.course.isNotEmpty()
         val start = trainingStart()
         val built = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
             items = console.results,
@@ -2612,6 +2643,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             written.copy(filePath = file.absolutePath)
         }
         if (page != null && cloudReady()) publishSummary(page)
+        console.course.clear()
+        if (hadRiders && console.resetAllowed()) send(Cmd.reset)
         publish()
     }
 

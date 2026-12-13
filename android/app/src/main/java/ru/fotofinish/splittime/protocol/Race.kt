@@ -324,7 +324,9 @@ class JudgeConsole(
         val reported = sensorConfig?.mode
         val needMode = if (reported != null) reported != want else lastAppliedMode != want
         val needShortId = variant == RaceVariant.SHORT_TRACK && sensorConfig?.total != 1
-        val setup = if (needMode || needShortId) modeCommands(variant, settings) else emptyList()
+        // После шорт-трека датчик мог остаться «№ 1 из 1», хотя режим уже совпадает: номер шлём до #f.
+        val needRestore = course.isEmpty() && needsSensorRestore(variant, settings)
+        val setup = if (needMode || needShortId || needRestore) modeCommands(variant, settings) else emptyList()
         val commands = setup + listOf(Cmd.athlete(bib), Cmd.sync)
         if (setup.isNotEmpty()) lastAppliedMode = want
         startSendingUntil = now + 400L * (commands.size - 1) + 400

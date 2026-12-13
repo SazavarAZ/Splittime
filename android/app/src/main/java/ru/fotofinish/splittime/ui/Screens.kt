@@ -69,6 +69,7 @@ import ru.fotofinish.splittime.protocol.ResultIds
 import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.AttemptSeries
 import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.ResultsBoard
 import ru.fotofinish.splittime.protocol.WeatherNow
 import ru.fotofinish.splittime.protocol.DataBackup
 import androidx.activity.compose.BackHandler
@@ -428,37 +429,22 @@ private fun TrainingScreen(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Spacer(Modifier.height(8.dp))
         StatusRow(ui) { vm.openReadiness(true) }
-        RolePicker(ui, vm)
         ui.editRight?.let { EditRight(it) }
         ui.pultLine?.let { Text(it, color = RaceColors.text, fontSize = 14.sp) }
         ui.banner?.let { Banner(it, vm) }
-        if (ui.role != PhoneRole.WATCH) {
-            TextButton(onClick = { trainStack = listOf("modes") }, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Режим: ${ui.variant.title}", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                    Text("Сменить", color = RaceColors.accent, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            SmallAction("Табло на весь экран", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-                trainStack = trainStack + "board"
-            }
-            SmallAction("Результаты", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-                trainStack = trainStack + "results"
-            }
-            SmallAction("QR для родителей", RaceColors.cardHi, Modifier.fillMaxWidth(), onOpenParents)
+        if (!ui.canSend && !ui.demo) {
+            Text(
+                if (ui.observer) "Команды датчику шлёт другой телефон" else "Нет связи с датчиком — «СТАРТ» останется только на этом телефоне, пока мост не примет команду",
+                color = RaceColors.wait,
+                fontSize = 13.sp,
+            )
             SmallAction("Подключить по шагам", RaceColors.cardHi, Modifier.fillMaxWidth()) {
                 trainStack = trainStack + "wizard"
             }
-        } else {
-            Text(ui.variant.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
         }
-        Text(finishRule(ui.variant), color = RaceColors.secondary, fontSize = 13.sp)
-        if (ui.role != PhoneRole.WATCH && ui.variant != RaceVariant.SKI) {
-            SmallAction("Настроить датчик на этот режим", RaceColors.accent, Modifier.fillMaxWidth()) { vm.applyMode() }
-            Text(vm.modePreview(ui.variant), color = RaceColors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        if (ui.role != PhoneRole.START || ui.variant == RaceVariant.PARALLEL) {
+            ui.results.firstOrNull()?.let { LastResult(it) }
         }
-        if (ui.goalLine.isNotEmpty()) Text(ui.goalLine, color = RaceColors.text, fontSize = 16.sp)
-        if (!ui.gloves || gloveMore) GoalRow(ui, vm)
         if (ui.observer) {
             SmallAction("Стать оператором", RaceColors.wait) { vm.becomeOperator() }
         }
@@ -479,24 +465,10 @@ private fun TrainingScreen(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Старт готов", RaceColors.best) { vm.armParallel() }
                 SmallAction("Следующий заезд", RaceColors.accent) { vm.nextHeat() }
             }
-        }
-        if (ui.competitionLine.isNotEmpty()) {
-            Text(ui.competitionLine, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-            if (ui.intervalLine.isNotEmpty()) {
-                val tone = when (ui.intervalTone) {
-                    "urgent" -> RaceColors.worst
-                    "go" -> RaceColors.best
-                    else -> RaceColors.accent
-                }
-                Text(ui.intervalLine, color = tone, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-            }
-            if (ui.standings.isNotEmpty()) Text(ui.standings, color = RaceColors.secondary, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Следующая попытка", RaceColors.accent) { vm.nextAttempt() }
-                SmallAction("Закончить", RaceColors.cardHi) { vm.endCompetition() }
-            }
+            Text("Параллель: уходит только #T. Номер дорожки на датчик не отправляется.", color = RaceColors.secondary, fontSize = 12.sp)
         }
         if (ui.role == PhoneRole.WATCH) {
             Text(
@@ -505,18 +477,9 @@ private fun TrainingScreen(
                 fontSize = 14.sp,
             )
         }
-        if (ui.role == PhoneRole.START) {
+        if (ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL) {
             BibLine(ui.shownBib, ui.entry.isEmpty() && ui.queueNext != null, ui.shownName)
-            if ((!ui.gloves || gloveMore) && ui.queue.isNotEmpty()) QueueRow(ui, vm)
-            if (ui.blockers.isNotEmpty()) BlockerCard(ui, vm)
-            if (ui.pultBlocked) PultBlockCard(vm)
-            Button(
-                onClick = { vm.start(false) },
-                enabled = ui.blockers.isEmpty() && !ui.pultBlocked && !ui.radioBusy && ui.shownBib != 0,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.Black),
-            ) { Text("СТАРТ  № ${Cmd.pad(ui.shownBib, 3)}", fontSize = 28.sp, fontWeight = FontWeight.Black) }
+            if (!ui.gloves || gloveMore) GoalRow(ui, vm)
             val queueEmpty = ui.queue.isEmpty()
             if (!ui.gloves || gloveMore) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 StartTools.aboveKeypad(queueEmpty).forEach { (symbol, label) ->
@@ -583,21 +546,86 @@ private fun TrainingScreen(
                 }
             }
             if ((!ui.gloves || gloveMore) && StartTools.keypadShown(showKeypad, queueEmpty)) Keypad(vm::press)
+            if (ui.blockers.isNotEmpty()) BlockerCard(ui, vm)
+            if (ui.pultBlocked) PultBlockCard(vm)
+            Button(
+                onClick = { vm.start(false) },
+                enabled = ui.blockers.isEmpty() && !ui.pultBlocked && !ui.radioBusy && !ui.clockBusy && ui.shownBib != 0,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.Black),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("СТАРТ  № ${Cmd.pad(ui.shownBib, 3)}", fontSize = 28.sp, fontWeight = FontWeight.Black)
+                    Text(
+                        when {
+                            ui.radioBusy -> "идёт проверка радио — около 15 с"
+                            ui.clockBusy -> "ставлю и сверяю часы датчиков — около 20 с"
+                            else -> "${Cmd.athlete(ui.shownBib)}  →  #T"
+                        },
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
         } else if (ui.role == PhoneRole.FINISH && ui.course.isEmpty()) {
             Text(
                 "На трассе никого. Когда дадут старт, здесь появится спортсмен и кнопка «ФИНИШ» на случай, если луч не сработает.",
                 color = RaceColors.secondary,
             )
         }
-        if (!ui.canSend && !ui.demo) {
-            Text(
-                if (ui.observer) "Команды датчику шлёт другой телефон" else "Нет связи с датчиком — «СТАРТ» останется только на этом телефоне, пока мост не примет команду",
-                color = RaceColors.wait,
-                fontSize = 13.sp,
-            )
-        }
         if (ui.course.isNotEmpty()) CourseCard(ui, now, vm)
-        ui.results.firstOrNull()?.let { LastResult(it) }
+        if (ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL) {
+            ui.results.firstOrNull()?.let { LastResult(it) }
+        }
+        if (ui.role == PhoneRole.START && (!ui.gloves || gloveMore) && ui.queue.isNotEmpty() && ui.competitionLine.isEmpty()) {
+            QueueRow(ui, vm)
+        }
+        if (ui.role != PhoneRole.WATCH && (!ui.gloves || gloveMore)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Список", RaceColors.cardHi, Modifier.weight(1f), onOpenRoster)
+                if (ui.competitionLine.isEmpty()) {
+                    SmallAction("Закончить", RaceColors.worst, Modifier.weight(1f)) { vm.endTraining() }
+                }
+            }
+        }
+        if (!ui.gloves && ui.role != PhoneRole.WATCH && ui.variant != RaceVariant.SKI && ui.variant != RaceVariant.TURN) {
+            SmallAction("Настроить датчик на этот режим", RaceColors.accent, Modifier.fillMaxWidth()) { vm.applyMode() }
+            Text(vm.modePreview(ui.variant), color = RaceColors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        }
+        if (!ui.gloves || gloveMore) {
+            val board = ResultsBoard.ordered(ui.results, ResultsBoard.Order.RANK).take(if (ui.role == PhoneRole.START) 5 else 12)
+            Text("Результаты · ${ui.results.count { it.bib != Cmd.TRIAL_BIB && !it.demo }}", color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (board.isEmpty()) {
+                Text("Ждём первый финиш.", color = RaceColors.secondary, fontSize = 13.sp)
+            }
+            board.forEachIndexed { index, row ->
+                Text("${index + 1}. ${row.bib?.let { "№${Cmd.pad(it, 3)}" } ?: "—"}  ${row.display}", color = RaceColors.text, fontFamily = FontFamily.Monospace)
+            }
+            SmallAction("Табло на весь экран", RaceColors.cardHi, Modifier.fillMaxWidth()) { trainStack = trainStack + "board" }
+        }
+        if (ui.competitionLine.isNotEmpty()) {
+            Text(ui.competitionLine, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+            if (ui.intervalLine.isNotEmpty()) {
+                val tone = when (ui.intervalTone) {
+                    "urgent" -> RaceColors.worst
+                    "go" -> RaceColors.best
+                    else -> RaceColors.accent
+                }
+                Text(ui.intervalLine, color = tone, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            }
+            if (ui.standings.isNotEmpty()) Text(ui.standings, color = RaceColors.secondary, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Следующая попытка", RaceColors.accent) { vm.nextAttempt() }
+                SmallAction("Закончить", RaceColors.cardHi) { vm.endCompetition() }
+            }
+        }
+        if (!ui.gloves) {
+            RolePicker(ui, vm)
+            TextButton(onClick = { trainStack = listOf("modes") }) {
+                Text("Режим: ${ui.variant.title}", color = RaceColors.accent)
+            }
+        }
         ui.undoText?.let {
             Button(onClick = vm::undo, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = RaceColors.cardHi, contentColor = RaceColors.text)) {
                 Text("Отменить: $it")

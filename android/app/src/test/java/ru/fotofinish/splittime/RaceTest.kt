@@ -22,6 +22,14 @@ class RaceTest {
     }
 
     @Test
+    fun startAfterShortTrackSendsSensorIdBeforeTheBib() {
+        val c = ready()
+        c.sensorConfig = SensorConfig(number = 1, total = 1, mode = 0, version = "3.3")
+        val outcome = c.planStart(4, force = true) as StartOutcome.Send
+        assertEquals(listOf("#i1-2", "#f00", "#ah", "#n004", "#T"), outcome.commands)
+    }
+
+    @Test
     fun startSendsBibAndSync() {
         val c = ready()
         val outcome = c.planStart(12, force = false) as StartOutcome.Send
