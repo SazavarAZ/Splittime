@@ -153,18 +153,14 @@ fun SettingHint(step: String) {
     TextButton(onClick = { open = true }) { Text("?", color = RaceColors.accent, fontWeight = FontWeight.Bold) }
     if (open) {
         val found = GuideBook.hint(step)
-        AlertDialog(
-            onDismissRequest = { open = false },
-            containerColor = RaceColors.card,
-            title = { Text(found?.second?.title ?: "Подсказка", color = RaceColors.text) },
-            text = {
-                Text(
-                    found?.second?.text ?: "Подсказка не найдена — откройте «Инструкции».",
-                    color = RaceColors.text,
-                )
-            },
-            confirmButton = { TextButton(onClick = { open = false }) { Text("Закрыть", color = RaceColors.accent) } },
-        )
+        RaceSheet(onDismiss = { open = false }, title = found?.second?.title ?: "Подсказка") {
+            Text(
+                found?.second?.text ?: "Подсказка не найдена — откройте «Инструкции».",
+                color = RaceColors.text,
+                fontSize = 15.sp,
+            )
+            TextButton(onClick = { open = false }) { Text("Закрыть", color = RaceColors.accent) }
+        }
     }
 }
 
@@ -197,31 +193,26 @@ fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> U
     var gender by remember { mutableStateOf(athlete.gender) }
     var rank by remember { mutableStateOf(athlete.rank) }
     var club by remember { mutableStateOf(athlete.club) }
-    AlertDialog(
-        onDismissRequest = onCancel,
-        containerColor = RaceColors.card,
-        title = { Text("№ ${Cmd.pad(athlete.bib, 3)}", color = RaceColors.text) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Field("Фамилия", last) { last = it }
-                Field("Имя", first) { first = it }
-                Field("Год", year, number = true) { year = it.filter { ch -> ch.isDigit() }.take(4) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallAction("М", if (gender == Gender.MALE) RaceColors.accent else RaceColors.cardHi) { gender = Gender.MALE }
-                    SmallAction("Ж", if (gender == Gender.FEMALE) RaceColors.accent else RaceColors.cardHi) { gender = Gender.FEMALE }
-                }
-                Field("Разряд", rank) { rank = it }
-                Field("Клуб", club) { club = it }
+    RaceSheet(onDismiss = onCancel, title = "№ ${Cmd.pad(athlete.bib, 3)}") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Field("Фамилия", last) { last = it }
+            Field("Имя", first) { first = it }
+            Field("Год", year, number = true) { year = it.filter { ch -> ch.isDigit() }.take(4) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("М", if (gender == Gender.MALE) RaceColors.accent else RaceColors.cardHi) { gender = Gender.MALE }
+                SmallAction("Ж", if (gender == Gender.FEMALE) RaceColors.accent else RaceColors.cardHi) { gender = Gender.FEMALE }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val born = year.toIntOrNull() ?: return@TextButton
-                onSave(athlete.copy(lastName = last.trim(), firstName = first.trim(), birthYear = born, gender = gender, rank = rank.trim(), club = club.trim()))
-            }) { Text("Сохранить", color = RaceColors.accent) }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary) } },
-    )
+            Field("Разряд", rank) { rank = it }
+            Field("Клуб", club) { club = it }
+            Row {
+                TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary) }
+                TextButton(onClick = {
+                    val born = year.toIntOrNull() ?: return@TextButton
+                    onSave(athlete.copy(lastName = last.trim(), firstName = first.trim(), birthYear = born, gender = gender, rank = rank.trim(), club = club.trim()))
+                }) { Text("Сохранить", color = RaceColors.accent) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -229,37 +220,32 @@ fun EditResultDialog(row: ProtocolEntry, onCancel: () -> Unit, onSave: (String, 
     var bib by remember { mutableStateOf(row.bib?.toString().orEmpty()) }
     var time by remember { mutableStateOf(if (row.display in setOf("DNF", "DNS", "DSQ")) row.display else row.display) }
     var problem by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onCancel,
-        containerColor = RaceColors.card,
-        title = { Text("Изменить результат", color = RaceColors.text) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Было: ${row.bib?.let { "№${Cmd.pad(it, 3)}" } ?: "—"} · ${row.display}", color = RaceColors.secondary)
-                row.backup?.let { Text("Резервное время: ${TimeFormat.format(it)}", color = RaceColors.secondary, fontSize = 12.sp) }
-                if (row.note.isNotBlank()) Text(row.note, color = RaceColors.secondary, fontSize = 12.sp)
-                Field("Номер", bib, number = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Время", "DNF", "DNS", "DSQ").forEach { mark ->
-                        SmallAction(mark, if (time == mark || (mark == "Время" && time !in setOf("DNF", "DNS", "DSQ"))) RaceColors.accent else RaceColors.cardHi) {
-                            time = if (mark == "Время") "" else mark
-                        }
+    RaceSheet(onDismiss = onCancel, title = "Изменить результат") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Было: ${row.bib?.let { "№${Cmd.pad(it, 3)}" } ?: "—"} · ${row.display}", color = RaceColors.secondary)
+            row.backup?.let { Text("Резервное время: ${TimeFormat.format(it)}", color = RaceColors.secondary, fontSize = 12.sp) }
+            if (row.note.isNotBlank()) Text(row.note, color = RaceColors.secondary, fontSize = 12.sp)
+            Field("Номер", bib, number = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Время", "DNF", "DNS", "DSQ").forEach { mark ->
+                    SmallAction(mark, if (time == mark || (mark == "Время" && time !in setOf("DNF", "DNS", "DSQ"))) RaceColors.accent else RaceColors.cardHi) {
+                        time = if (mark == "Время") "" else mark
                     }
                 }
-                if (time !in setOf("DNF", "DNS", "DSQ")) {
-                    Field("31.47 или 1:02.31", time) { time = it }
-                }
-                Text("Изменение попадёт в протокол с пометкой «изменено вручную».", color = RaceColors.secondary, fontSize = 12.sp)
-                if (problem.isNotEmpty()) Text(problem, color = RaceColors.wait, fontSize = 13.sp)
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (onSave(bib, time)) onCancel() else problem = "Нужны номер 1–998 и время, DNF, DNS или DSQ."
-            }) { Text("Сохранить", color = RaceColors.accent) }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary) } },
-    )
+            if (time !in setOf("DNF", "DNS", "DSQ")) {
+                Field("31.47 или 1:02.31", time) { time = it }
+            }
+            Text("Изменение попадёт в протокол с пометкой «изменено вручную».", color = RaceColors.secondary, fontSize = 12.sp)
+            if (problem.isNotEmpty()) Text(problem, color = RaceColors.wait, fontSize = 13.sp)
+            Row {
+                TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary) }
+                TextButton(onClick = {
+                    if (onSave(bib, time)) onCancel() else problem = "Нужны номер 1–998 и время, DNF, DNS или DSQ."
+                }) { Text("Сохранить", color = RaceColors.accent) }
+            }
+        }
+    }
 }
 
 @Composable

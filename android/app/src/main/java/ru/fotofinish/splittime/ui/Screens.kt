@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -104,6 +105,14 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         activity?.onVolumeKey = { up -> vm.onVolume(up) }
         onDispose { activity?.onVolumeKey = null }
     }
+    val life = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(life) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) vm.refreshWifiLink("возврат в приложение")
+        }
+        life.lifecycle.addObserver(observer)
+        onDispose { life.lifecycle.removeObserver(observer) }
+    }
     var tab by remember { mutableIntStateOf(0) }
     var openSetup by remember { mutableStateOf(false) }
     var morePending by remember { mutableStateOf<List<String>?>(null) }
@@ -146,7 +155,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                             selected = selected,
                             onClick = { tab = i },
                             label = {
-                                Text(item.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(item.title, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             },
                             icon = {
                                 Icon(
@@ -251,29 +260,21 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
     if (ui.summary != null) {
         val summary = ui.summary
         val context = androidx.compose.ui.platform.LocalContext.current
-        AlertDialog(
-            onDismissRequest = vm::dismissSummary,
-            containerColor = RaceColors.card,
-            title = { Text("Итог тренировки", color = RaceColors.text) },
-            text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    val best = summary.rows.firstOrNull { it.best != null }
-                    if (best != null) {
-                        Text("Лучшее время", color = RaceColors.secondary, fontSize = 12.sp)
-                        Text(ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(best.best!!), color = RaceColors.best, fontSize = 36.sp, fontWeight = FontWeight.Black)
-                        Text(best.label, color = RaceColors.text)
-                    }
-                    summary.rows.forEachIndexed { index, row ->
-                        val time = row.best?.let { ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(it) } ?: "—"
-                        Text("${index + 1}. ${row.label} — $time (${row.progressText})", color = RaceColors.text, fontSize = 14.sp)
-                    }
-                    if (summary.filePath.isNotEmpty()) {
-                        Text(summary.filePath, color = RaceColors.secondary, fontSize = 11.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                Column {
+        RaceSheet(onDismiss = vm::dismissSummary, title = "Итог тренировки") {
+            val best = summary.rows.firstOrNull { it.best != null }
+            if (best != null) {
+                SectionLabel("Лучшее время")
+                DigitText(ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(best.best!!), 48.sp, RaceColors.best)
+                Text(best.label, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            }
+            summary.rows.forEachIndexed { index, row ->
+                val time = row.best?.let { ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(it) } ?: "—"
+                Text("${index + 1}. ${row.label} — $time (${row.progressText})", color = RaceColors.text, fontSize = 15.sp)
+            }
+            if (summary.filePath.isNotEmpty()) {
+                Text(summary.filePath, color = RaceColors.secondary, fontSize = 11.sp)
+            }
+            Column {
                     TextButton(onClick = {
                         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -298,10 +299,9 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                         }
                         context.startActivity(android.content.Intent.createChooser(send, "CSV"))
                     }) { Text("CSV", color = RaceColors.accent) }
+                    TextButton(onClick = vm::dismissSummary) { Text("Готово", color = RaceColors.text) }
                 }
-            },
-            dismissButton = { TextButton(onClick = vm::dismissSummary) { Text("Готово", color = RaceColors.text) } },
-        )
+        }
     }
     if (ui.federation != null) {
         AlertDialog(
@@ -490,7 +490,7 @@ private fun TrainingScreen(
                             else showKeypad = !showKeypad
                         },
                         modifier = Modifier.size(56.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RaceShape.control,
                         contentPadding = PaddingValues(0.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (selected) RaceColors.accent else RaceColors.cardHi,
@@ -551,19 +551,23 @@ private fun TrainingScreen(
             Button(
                 onClick = { vm.start(false) },
                 enabled = ui.blockers.isEmpty() && !ui.pultBlocked && !ui.radioBusy && !ui.clockBusy && ui.shownBib != 0,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.Black),
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (ui.gloves) 96.dp else 70.dp),
+                shape = RaceShape.card,
+                colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.White),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("СТАРТ  № ${Cmd.pad(ui.shownBib, 3)}", fontSize = 28.sp, fontWeight = FontWeight.Black)
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+                    Text(
+                        "СТАРТ  № ${Cmd.pad(ui.shownBib, 3)}",
+                        fontSize = if (ui.gloves) 28.sp else 20.sp,
+                        fontWeight = FontWeight.Black,
+                    )
                     Text(
                         when {
                             ui.radioBusy -> "идёт проверка радио — около 15 с"
                             ui.clockBusy -> "ставлю и сверяю часы датчиков — около 20 с"
                             else -> "${Cmd.athlete(ui.shownBib)}  →  #T"
                         },
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                     )
                 }
@@ -703,7 +707,7 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Spacer(Modifier.height(8.dp))
-                Text("Протокол", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                Text("Протокол", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 34.sp)
                 Text("Результаты этой тренировки. Выгрузка — то же меню, что на iPhone.", color = RaceColors.secondary, fontSize = 13.sp)
                 if (ui.role != PhoneRole.WATCH) {
                     ProtocolShare(ui, vm, context)
@@ -726,12 +730,20 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
             val place = placeOf(row, rows)
             val marked = swapFrom == row.id
             Column(
-                Modifier.fillMaxWidth().background(if (marked) RaceColors.cardHi else RaceColors.card, RoundedCornerShape(14.dp)).padding(14.dp),
+                Modifier.fillMaxWidth().background(if (marked) RaceColors.cardHi else RaceColors.card, RaceShape.card).padding(16.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "без номера", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.weight(1f))
-                    Text(row.display, color = if (row.display == "DNF" || row.display == "DSQ") RaceColors.worst else RaceColors.text, fontWeight = FontWeight.Black, fontSize = 22.sp, fontFamily = FontFamily.Monospace)
+                    Text(place?.toString() ?: "—", color = RaceColors.secondary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "без номера", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        val who = ui.athletes.firstOrNull { it.bib == row.bib }?.name
+                        if (!who.isNullOrBlank()) Text(who, color = RaceColors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    DigitText(
+                        row.display,
+                        26.sp,
+                        if (row.display == "DNF" || row.display == "DSQ") RaceColors.worst else RaceColors.text,
+                    )
                 }
                 val hand = if (row.manual && row.display != "DNF" && row.display != "DSQ") {
                     if (row.note == "ручной финиш с телефона") row.note else "ручное"
@@ -807,7 +819,7 @@ private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel, pending: String? =
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Spacer(Modifier.height(8.dp))
-        Text("Спортсмены", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        Text("Спортсмены", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 34.sp)
         MenuCard("Кто сегодня участвует · новый спортсмен", "${ui.todayBibs.size} из ${ui.athletes.size}") { page = "today" }
         MenuCard("Списки спортсменов и данные", "эталон, импорт") { page = "lists" }
         var query by remember { mutableStateOf("") }
@@ -969,7 +981,7 @@ private fun MoreHome(ui: UiState, onOpen: (String) -> Unit) {
     val tiles = MoreMenu.tiles(ui.pultSeen)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Ещё", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 28.sp, modifier = Modifier.weight(1f))
+            Text("Ещё", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 34.sp, modifier = Modifier.weight(1f))
             TextButton(onClick = { onOpen("hub") }) { Text("?", color = RaceColors.accent, fontSize = 22.sp) }
         }
         tiles.filter { it.wide }.forEach { row ->
@@ -1004,8 +1016,8 @@ private fun SettingsHome(pultSeen: Boolean, onBack: () -> Unit, onOpen: (String)
 @Composable
 internal fun InfoPage(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = onBack) { Text("Назад", color = RaceColors.accent) }
-        Text(title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        TextButton(onClick = onBack) { Text("Назад", color = RaceColors.accent, fontSize = 17.sp) }
+        Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         content()
     }
 }
@@ -1013,10 +1025,10 @@ internal fun InfoPage(title: String, onBack: () -> Unit, content: @Composable ()
 @Composable
 internal fun MenuCard(title: String, subtitle: String, onClick: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(14.dp),
+        Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).clickable(onClick = onClick).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(title, color = RaceColors.text, fontWeight = FontWeight.Bold)
+        Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Text(subtitle, color = RaceColors.secondary, fontSize = 13.sp)
     }
 }
@@ -1407,7 +1419,7 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
 @Composable
 private fun StatusRow(ui: UiState, onOpen: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(14.dp)).padding(12.dp).clickable(onClick = onOpen),
+        Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp).clickable(onClick = onOpen),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1430,7 +1442,7 @@ private fun StatusRow(ui: UiState, onOpen: () -> Unit) {
 
 @Composable
 private fun Banner(text: String, vm: ConsoleViewModel) {
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(14.dp)).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp)) {
         Text(text, color = RaceColors.wait, fontSize = 14.sp)
         TextButton(onClick = vm::dismissBanner) { Text("Скрыть", color = RaceColors.secondary) }
     }
@@ -1438,14 +1450,12 @@ private fun Banner(text: String, vm: ConsoleViewModel) {
 
 @Composable
 private fun BibLine(bib: Int, fromList: Boolean, name: String?) {
-    Text(
+    DigitText(
         if (bib == 0) "№" else "№ ${Cmd.pad(bib, 3)}",
-        color = if (fromList) RaceColors.text.copy(alpha = 0.75f) else RaceColors.text,
-        fontSize = 56.sp,
-        fontWeight = FontWeight.Black,
-        fontFamily = FontFamily.Monospace,
-        modifier = Modifier.fillMaxWidth(),
-        textAlign = TextAlign.Center,
+        if (fromList) 86.sp else 86.sp,
+        if (fromList) RaceColors.text.copy(alpha = 0.75f) else RaceColors.text,
+        Modifier.fillMaxWidth(),
+        TextAlign.Center,
     )
     if (!name.isNullOrBlank()) {
         Text(name, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
@@ -1455,7 +1465,7 @@ private fun BibLine(bib: Int, fromList: Boolean, name: String?) {
 @Composable
 private fun QueueRow(ui: UiState, vm: ConsoleViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("ДАЛЬШЕ ПО СПИСКУ", color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        SectionLabel("Дальше по списку")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ui.queue.forEach { athlete ->
                 val running = ui.course.any { it.bib == athlete.bib }
@@ -1463,7 +1473,7 @@ private fun QueueRow(ui: UiState, vm: ConsoleViewModel) {
                 Button(
                     onClick = { vm.pickBib(athlete.bib) },
                     enabled = !running,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RaceShape.control,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (chosen) RaceColors.accent else RaceColors.cardHi,
                         contentColor = if (chosen) Color.Black else RaceColors.text,
@@ -1488,7 +1498,7 @@ private fun QueueRow(ui: UiState, vm: ConsoleViewModel) {
 @Composable
 private fun BlockerCard(ui: UiState, vm: ConsoleViewModel) {
     Column(
-        Modifier.fillMaxWidth().background(RaceColors.worst.copy(alpha = 0.12f), RoundedCornerShape(14.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().background(RaceColors.worst.copy(alpha = 0.12f), RaceShape.control).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text("Нельзя стартовать — время потеряется", color = RaceColors.worst, fontWeight = FontWeight.Bold)
@@ -1506,7 +1516,7 @@ private fun BlockerCard(ui: UiState, vm: ConsoleViewModel) {
 @Composable
 private fun PultBlockCard(vm: ConsoleViewModel) {
     Column(
-        Modifier.fillMaxWidth().background(RaceColors.wait.copy(alpha = 0.12f), RoundedCornerShape(14.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().background(RaceColors.wait.copy(alpha = 0.12f), RaceShape.control).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text("Стартом управляет пульт", color = RaceColors.wait, fontWeight = FontWeight.Bold)
@@ -1521,7 +1531,7 @@ private fun PultBlockCard(vm: ConsoleViewModel) {
 
 @Composable
 private fun RolePicker(ui: UiState, vm: ConsoleViewModel) {
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(14.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Этот телефон", color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             PhoneRole.entries.forEach { role ->
@@ -1572,7 +1582,7 @@ private fun CheckRow(check: ReadinessCheck, vm: ConsoleViewModel) {
         CheckState.BAD -> RaceColors.worst
         CheckState.UNKNOWN -> RaceColors.secondary
     }
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(14.dp)).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp)) {
         Text(check.title, color = color, fontWeight = FontWeight.Bold)
         Text(check.detail, color = RaceColors.secondary, fontSize = 13.sp)
         if (check.action != null) {
@@ -1665,16 +1675,18 @@ private fun TrialStep(ui: UiState, vm: ConsoleViewModel, showArm: Boolean) {
 
 @Composable
 private fun CourseCard(ui: UiState, now: Long, vm: ConsoleViewModel) {
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("НА ТРАССЕ · ${ui.course.size}", color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel("На трассе · ${ui.course.size}")
         val turn = ui.variant == RaceVariant.TURN && !ui.demo
         ui.course.forEach { s ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("№ ${Cmd.pad(s.bib, 3)}", color = if (s.bib == ui.nextFinisher) RaceColors.accent else RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp, fontFamily = FontFamily.Monospace)
+                    DigitText("№ ${Cmd.pad(s.bib, 3)}", 20.sp, if (s.bib == ui.nextFinisher) RaceColors.accent else RaceColors.text)
                     val name = (ui.queue + ui.athletes).firstOrNull { it.bib == s.bib }?.name
-                    if (!name.isNullOrBlank()) Text(name, color = RaceColors.text, fontSize = 14.sp)
-                    Text(courseLabel(s, ui.course, now), color = RaceColors.secondary, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                    if (!name.isNullOrBlank()) Text(name, color = RaceColors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    val label = courseLabel(s, ui.course, now)
+                    if (s.crossedAt != null) DigitText(label, 20.sp, RaceColors.text)
+                    else Text(label, color = RaceColors.secondary, fontSize = 13.sp)
                 }
                 val show = ui.role != PhoneRole.WATCH && (!turn || s.crossedAt == null || s.bib == ui.nextFinisher)
                 if (show) {
@@ -1688,9 +1700,9 @@ private fun CourseCard(ui: UiState, now: Long, vm: ConsoleViewModel) {
 
 @Composable
 private fun LastResult(row: ProtocolEntry) {
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(16.dp)).padding(14.dp)) {
-        Text("ПОСЛЕДНИЙ", color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Text(row.display, color = RaceColors.text, fontSize = 40.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(20.dp)) {
+        SectionLabel("Последний результат")
+        DigitText(row.display, 64.sp, RaceColors.text, Modifier.fillMaxWidth(), TextAlign.Center)
         Text(row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "без номера", color = RaceColors.secondary)
         if (row.note.contains("Проверить")) Text(row.note, color = RaceColors.wait, fontSize = 13.sp)
     }
@@ -1698,8 +1710,8 @@ private fun LastResult(row: ProtocolEntry) {
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title.uppercase(), color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel(title)
         content()
     }
 }
@@ -1712,8 +1724,8 @@ internal fun SmallAction(title: String, color: Color, modifier: Modifier = Modif
     val ink = if (color == RaceColors.accent || color == RaceColors.wait || light) Color.Black else Color.White
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = 52.dp),
+        shape = RaceShape.control,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = ink),
     ) {
@@ -1729,25 +1741,18 @@ private fun GoalRow(ui: UiState, vm: ConsoleViewModel) {
     SmallAction("Цель и ориентир", RaceColors.accent, Modifier.fillMaxWidth()) { open = true }
     if (ui.goalLine.isNotEmpty()) Text(ui.goalLine, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
     if (open) {
-        AlertDialog(
-            onDismissRequest = { open = false },
-            containerColor = RaceColors.card,
-            title = { Text("Цель и ориентир", color = RaceColors.text) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Цель — на эту тренировку. Пустое поле снимает цель. Ориентир сохраняется сразу.", color = RaceColors.secondary, fontSize = 12.sp)
-                    Field("Например 1:01.50", text) { text = it }
-                    if (ui.benchmarkLine.isNotEmpty()) Text(ui.benchmarkLine, color = RaceColors.secondary, fontSize = 13.sp)
-                    ui.benchmarkChoices.forEach { choice ->
-                        TextButton(onClick = { vm.setBenchmark(choice.bib) }) { Text(choice.label, color = RaceColors.accent) }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { saved = vm.setGoal(text); open = false }) { Text("Сохранить", color = RaceColors.accent) }
-            },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Отмена", color = RaceColors.secondary) } },
-        )
+        RaceSheet(onDismiss = { open = false }, title = "Цель и ориентир") {
+            Text("Цель — на эту тренировку. Пустое поле снимает цель. Ориентир сохраняется сразу.", color = RaceColors.secondary, fontSize = 13.sp)
+            Field("Например 1:01.50", text) { text = it }
+            if (ui.benchmarkLine.isNotEmpty()) Text(ui.benchmarkLine, color = RaceColors.secondary, fontSize = 13.sp)
+            ui.benchmarkChoices.forEach { choice ->
+                TextButton(onClick = { vm.setBenchmark(choice.bib) }) { Text(choice.label, color = RaceColors.accent, fontSize = 17.sp) }
+            }
+            Row {
+                TextButton(onClick = { open = false }) { Text("Отмена", color = RaceColors.secondary, fontSize = 17.sp) }
+                TextButton(onClick = { saved = vm.setGoal(text); open = false }) { Text("Сохранить", color = RaceColors.accent, fontSize = 17.sp) }
+            }
+        }
     }
     if (saved.isNotEmpty()) {
         Text(

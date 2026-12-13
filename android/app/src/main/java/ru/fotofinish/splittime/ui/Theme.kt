@@ -25,27 +25,60 @@ object RaceColors {
     var appearance by mutableStateOf(ConsoleAppearance.DARK)
     var systemInDark by mutableStateOf(true)
 
-    private val dark: Boolean
+    private enum class Tone { DARK, LIGHT, SNOW }
+
+    private val tone: Tone
         get() = when (appearance) {
-            ConsoleAppearance.DARK -> true
-            ConsoleAppearance.LIGHT, ConsoleAppearance.SNOW -> false
-            ConsoleAppearance.SYSTEM -> systemInDark
+            ConsoleAppearance.SNOW -> Tone.SNOW
+            ConsoleAppearance.LIGHT -> Tone.LIGHT
+            ConsoleAppearance.DARK -> Tone.DARK
+            ConsoleAppearance.SYSTEM -> if (systemInDark) Tone.DARK else Tone.LIGHT
         }
 
-    private val snow: Boolean get() = appearance == ConsoleAppearance.SNOW
-
-    val accent: Color get() = Color(1f, 0.48f, 0f)
-    val background: Color get() = if (dark) Color(0.05f, 0.05f, 0.06f) else Color.White
-    val card: Color get() = if (dark) Color(0.11f, 0.11f, 0.13f) else Color(0.94f, 0.94f, 0.95f)
-    val cardHi: Color get() = if (dark) Color(0.16f, 0.16f, 0.19f) else Color(0.88f, 0.88f, 0.90f)
-    val best: Color get() = Color(0.20f, 0.85f, 0.40f)
-    val wait: Color get() = Color(1f, 0.80f, 0.10f)
-    val worst: Color get() = Color(1f, 0.30f, 0.30f)
-    val text: Color get() = if (dark) Color.White else Color.Black
+    val accent: Color
+        get() = if (tone == Tone.SNOW) Color(0.66f, 0.26f, 0f) else Color(1f, 0.48f, 0f)
+    val background: Color
+        get() = when (tone) {
+            Tone.DARK -> Color(0.05f, 0.05f, 0.06f)
+            Tone.LIGHT -> Color(0.95f, 0.95f, 0.97f)
+            Tone.SNOW -> Color.White
+        }
+    val card: Color
+        get() = when (tone) {
+            Tone.DARK -> Color(0.11f, 0.11f, 0.13f)
+            Tone.LIGHT -> Color.White
+            Tone.SNOW -> Color(0.93f, 0.93f, 0.93f)
+        }
+    val cardHi: Color
+        get() = when (tone) {
+            Tone.DARK -> Color(0.16f, 0.16f, 0.19f)
+            Tone.LIGHT -> Color(0.90f, 0.90f, 0.93f)
+            Tone.SNOW -> Color(0.84f, 0.84f, 0.84f)
+        }
+    val best: Color
+        get() = when (tone) {
+            Tone.DARK -> Color(0.20f, 0.85f, 0.40f)
+            Tone.LIGHT -> Color(0.07f, 0.58f, 0.24f)
+            Tone.SNOW -> Color(0f, 0.42f, 0.14f)
+        }
+    val wait: Color
+        get() = when (tone) {
+            Tone.DARK -> Color(1f, 0.80f, 0.10f)
+            Tone.LIGHT -> Color(0.70f, 0.50f, 0f)
+            Tone.SNOW -> Color(0.50f, 0.34f, 0f)
+        }
+    val worst: Color
+        get() = when (tone) {
+            Tone.DARK -> Color(1f, 0.30f, 0.30f)
+            Tone.LIGHT -> Color(0.86f, 0.15f, 0.15f)
+            Tone.SNOW -> Color(0.72f, 0f, 0f)
+        }
+    val text: Color
+        get() = when (tone) {
+            Tone.DARK -> Color.White
+            Tone.LIGHT -> Color(0.08f, 0.08f, 0.10f)
+            Tone.SNOW -> Color.Black
+        }
     val secondary: Color
-        get() = when {
-            snow -> Color.Black
-            dark -> Color.White.copy(alpha = 0.72f)
-            else -> Color.Black.copy(alpha = 0.62f)
-        }
+        get() = if (tone == Tone.SNOW) Color.Black else text.copy(alpha = 0.72f)
 }

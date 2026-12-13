@@ -1,18 +1,25 @@
 package ru.fotofinish.splittime.link
 
+import android.net.Network
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import ru.fotofinish.splittime.protocol.LinkWatch
 import java.net.InetSocketAddress
 import java.net.Socket
 
 /**
- * TCP к мосту, как iOS `WiFiLink`: без TLS, TCP_NODELAY, таймаут соединения 6 с.
+ * TCP к мосту, как iOS `WiFiLink`: без TLS, TCP_NODELAY, keepalive 10/3/5, таймаут соединения 6 с.
+ * Если [bindWifi], сокет садится только на сеть Wi-Fi моста и в сотовую не уходит.
  * Слушатель вызывается не с главного потока.
  */
-class BridgeLink(private val scope: CoroutineScope) {
+class BridgeLink(
+    private val scope: CoroutineScope,
+    private val bindWifi: Boolean = false,
+    private val wifiNetwork: () -> Network? = { null },
+) {
     sealed class Event {
         data object Ready : Event()
         data class Bytes(val data: ByteArray) : Event()
@@ -38,9 +45,23 @@ class BridgeLink(private val scope: CoroutineScope) {
             var opened = false
             try {
                 val s = Socket()
-                s.tcpNoDelay = true
-                s.keepAlive = true
-                s.connect(InetSocketAddress(host, port), 6_000)
+                TcpKeepAlive.apply(s)
+                val net = wifiNetwork()
+                if (bindWifi && net == null) {
+                    s.close()
+                    listener?.invoke(Event.Failed("нет сети Wi-Fi"))
+                    return@launch
+                }
+                if (net != null) {
+                    try {
+                        net.bindSocket(s)
+                    } catch (e: Exception) {
+                        s.close()
+                        listener?.invoke(Event.Failed(e.message ?: "Wi-Fi моста недоступен"))
+                        return@launch
+                    }
+                }
+                s.connect(InetSocketAddress(host, port), LinkWatch.CONNECT_TIMEOUT_MS)
                 if (gen != generation) {
                     s.close()
                     return@launch

@@ -46,6 +46,7 @@ import ru.fotofinish.splittime.protocol.BuiltinRoster
 import ru.fotofinish.splittime.protocol.BRIDGE_NAME
 import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.LinkWatch
 import ru.fotofinish.splittime.protocol.Competition
 import ru.fotofinish.splittime.protocol.CompetitionRules
 import ru.fotofinish.splittime.protocol.DEFAULT_HOST
@@ -107,6 +108,7 @@ import ru.fotofinish.splittime.protocol.Windows1251
 import ru.fotofinish.splittime.protocol.parseBridgeAddress
 import ru.fotofinish.splittime.protocol.pultVersionAtLeast
 import ru.fotofinish.splittime.link.BridgeKeepAlive
+import ru.fotofinish.splittime.link.WifiHold
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
@@ -263,7 +265,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         },
     )
     val console = JudgeConsole(delayStore = PrefsDelayStore(prefs))
-    private val link = BridgeLink(viewModelScope)
+    private val wifiHold = WifiHold(app) {
+        viewModelScope.launch(Dispatchers.Main.immediate) { refreshWifiLink("телефон снова в сети Wi-Fi") }
+    }
+    private val link = BridgeLink(viewModelScope, bindWifi = true) { wifiHold.network }
     private val ble = BleUart(app) { event ->
         viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
     }
@@ -290,7 +295,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var userDisconnected = false
     private var phase = "off"
     private var lastRx = 0L
+    private var wifiConnectStarted = 0L
+    private var expectClose = false
     private var pingJob: Job? = null
+    private var probeJob: Job? = null
     private var retryJob: Job? = null
     private var tailJob: Job? = null
     private var resetJob: Job? = null
@@ -352,6 +360,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         link.listener = { event ->
             viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
         }
+        wifiConnectStarted = System.currentTimeMillis()
+        wifiHold.start()
         if (!userDisconnected && !console.demo) {
             viewModelScope.launch {
                 delay(500)
@@ -372,19 +382,47 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (prefs.getString("linkKind", "wifi") == "ble") connectBle() else connectWifi()
     }
 
-    fun connectWifi() {
+    fun connectWifi(quiet: Boolean = false) {
         transportWifi = true
         ble.close()
         prefs.edit().putString("linkKind", "wifi").apply()
         userDisconnected = false
         phase = "connecting"
+        wifiConnectStarted = System.currentTimeMillis()
         console.demo = false
         cancelDemo()
         val (host, port) = parseBridgeAddress(prefs.getString("host", DEFAULT_HOST).orEmpty())
-        state.value = state.value.copy(linkTitle = "Подключение к $BRIDGE_NAME…", demo = false)
+        if (!quiet) state.value = state.value.copy(linkTitle = "Подключение к $BRIDGE_NAME…", demo = false)
         retryJob?.cancel()
+        probeJob?.cancel()
         link.connect(host, port)
         savePrefs()
+    }
+
+    /**
+     * Как iOS `refreshWiFiLink`: возврат в приложение или появление Wi-Fi.
+     * Мёртвый сокет поднимается сразу, живой — после `@ping` без ответа.
+     */
+    fun refreshWifiLink(reason: String) {
+        if (!transportWifi || userDisconnected || console.demo) return
+        if (!link.ready) {
+            if (LinkWatch.restartIfDown(ready = false, connectAgeMs = System.currentTimeMillis() - wifiConnectStarted)) {
+                connectWifi(quiet = true)
+            }
+            return
+        }
+        val asked = System.currentTimeMillis()
+        link.send("@ping\r\n".toByteArray())
+        probeJob?.cancel()
+        val wait = LinkWatch.probeWaitMs(console.bridgeState.isConnected)
+        probeJob = viewModelScope.launch {
+            delay(wait)
+            if (!LinkWatch.probeUnanswered(lastRx, asked)) return@launch
+            if (!transportWifi || userDisconnected || console.demo || !link.ready) return@launch
+            console.banner = "Мост не ответил ($reason) — подключаюсь заново"
+            publish()
+            connectWifi(quiet = true)
+        }
     }
 
     fun connectBle() {
@@ -412,6 +450,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         phase = "off"
         retryJob?.cancel()
         pingJob?.cancel()
+        probeJob?.cancel()
         handshakeJob?.cancel()
         link.disconnect()
         ble.close()
@@ -431,6 +470,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             link.disconnect()
             ble.close()
             pingJob?.cancel()
+            probeJob?.cancel()
             retryJob?.cancel()
             console.onLinkLost()
             console.observer = false
@@ -947,6 +987,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         when (event) {
             BridgeLink.Event.Ready -> {
                 phase = "ready"
+                expectClose = false
                 lastRx = System.currentTimeMillis()
                 console.onLinkReady()
                 if (transportWifi || ble.bridge) {
@@ -988,6 +1029,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 scheduleRetry(3_000)
             }
             BridgeLink.Event.Closed -> {
+                if (expectClose) {
+                    expectClose = false
+                    return
+                }
                 if (!userDisconnected && !console.demo) {
                     phase = "connecting"
                     console.banner = "Связь с мостом по Wi-Fi потеряна — переподключаюсь"
@@ -1048,11 +1093,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         pingJob?.cancel()
         pingJob = viewModelScope.launch {
             while (isActive) {
-                delay(5_000)
+                delay(LinkWatch.PING_PERIOD_MS)
                 if (!transportReady()) continue
                 if (!transportWifi && !ble.bridge) continue
-                if (System.currentTimeMillis() - lastRx > 30_000) {
+                if (System.currentTimeMillis() - lastRx > LinkWatch.SILENCE_MS) {
                     console.banner = "Мост не отвечает по Wi-Fi — переподключаюсь"
+                    expectClose = true
                     if (transportWifi) link.disconnect() else ble.close()
                     scheduleRetry(1_000)
                     return@launch
@@ -3083,6 +3129,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         finder.stop()
+        wifiHold.stop()
         link.disconnect()
         ble.close()
         editServer.stop()
