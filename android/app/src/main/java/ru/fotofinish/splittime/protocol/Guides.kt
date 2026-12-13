@@ -525,4 +525,13 @@ object GuideBook {
     val all: List<Guide> = groups.flatMap { it.second }
 
     fun find(id: String): Guide? = all.firstOrNull { it.id == id }
+
+    /** Шаг по точному названию, как `Guides.step` на iPhone. */
+    fun hint(title: String): Pair<Guide, Step>? {
+        for (guide in all) {
+            val step = guide.steps.firstOrNull { it.title == title } ?: continue
+            return guide to step
+        }
+        return null
+    }
 }

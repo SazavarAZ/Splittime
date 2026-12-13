@@ -226,6 +226,7 @@ data class UiState(
     val liveBoard: Boolean = true,
     val laneIds: List<Int> = emptyList(),
     val bibIntervals: List<String> = emptyList(),
+    val clockPhase: String = "notSet",
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -1267,6 +1268,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             },
             laneIds = console.heat.lanes.map { it.id },
             bibIntervals = console.pultIntervals.toSortedMap().map { (bib, seconds) -> "$bib:$seconds" },
+            clockPhase = screenText(console.clockPhase),
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
             standings = screenText(standingsText()),
             operatorAsk = console.operatorRequest,
@@ -2083,6 +2085,48 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         console.banner = "Старт-лист: ${list.size}"
         publish()
         return console.banner.orEmpty()
+    }
+
+    /** Порядок из предпросмотра Excel или CSV. Команду старта датчику это не шлёт. */
+    fun applyImported(list: List<ru.fotofinish.splittime.protocol.Athlete>): String {
+        if (list.isEmpty()) return "В списке никого нет"
+        list.forEach { athlete ->
+            roster.upsert(athlete)
+            roster.setToday(athlete.bib, true)
+        }
+        roster.rememberOrder(list.map { it.bib })
+        saveRoster()
+        startCompetition("Старт-лист", 1, 0, true, 0)
+        console.banner = "Старт-лист: ${list.size}"
+        publish()
+        return console.banner.orEmpty()
+    }
+
+    fun saveAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete) {
+        roster.upsert(athlete.trimmed())
+        saveRoster()
+        publish()
+    }
+
+    fun courseVideoPath(name: String): String? {
+        if (name.contains('/') || name.contains('\\') || !name.endsWith(".mp4", true)) return null
+        val file = File(File(getApplication<Application>().filesDir, "FinishVideos"), name)
+        return file.takeIf { it.isFile }?.absolutePath
+    }
+
+    /** Живая сессия другого тренера. Вызывается только с открытого экрана, не при сборке. */
+    fun fetchCoachSession(input: String, done: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val url = SessionCodes.urls(input).firstOrNull()
+            val body = if (url == null) "" else readSession(url)
+            val lines = ru.fotofinish.splittime.protocol.TwoCoursesMerge.fromSession(body, 1)
+            val text = if (lines.isEmpty()) {
+                "По этому коду результатов пока нет"
+            } else {
+                lines.joinToString("\n") { row -> "№${row.bib?.let { Cmd.pad(it, 3) } ?: "—"}  ${row.text}" }
+            }
+            withContext(Dispatchers.Main) { done(text) }
+        }
     }
 
     fun pultEnqueue(bib: Int) {

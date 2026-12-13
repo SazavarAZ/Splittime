@@ -204,15 +204,24 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-fun MasterRosterPage(ui: UiState, onBack: () -> Unit) {
+fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.splittime.protocol.Athlete) -> Unit = {}) {
+    var edit by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
+    edit?.let { athlete ->
+        AthleteEditor(athlete, onCancel = { edit = null }, onSave = {
+            onSave(it)
+            edit = null
+        })
+    }
     InfoPage("Все спортсмены", onBack) {
-        Text("Эталон: ${ui.athletes.size}", color = RaceColors.secondary)
+        Text("Эталон: ${ui.athletes.size}. Нажмите строку, чтобы поправить карточку.", color = RaceColors.secondary)
         ui.athletes.forEach { athlete ->
             val today = if (athlete.bib in ui.todayBibs) " · сегодня" else ""
-            Text(
-                "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}  ${athlete.birthYear}  ${athlete.gender.mark}$today",
-                color = RaceColors.text,
-            )
+            TextButton(onClick = { edit = athlete }, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}  ${athlete.birthYear}  ${athlete.gender.mark}$today",
+                    color = RaceColors.text,
+                )
+            }
         }
     }
 }
@@ -274,6 +283,16 @@ fun ComparePage(ui: UiState, onBack: () -> Unit) {
 @Composable
 fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Unit) {
     val files = remember { vm.courseVideos() }
+    var clip by remember { mutableStateOf<String?>(null) }
+    var compare by remember { mutableStateOf(false) }
+    if (compare) {
+        CourseComparePage(files, { vm.courseVideoPath(it) }) { compare = false }
+        return
+    }
+    clip?.let { name ->
+        CourseClipPage(name, vm.courseVideoPath(name)) { clip = null }
+        return
+    }
     InfoPage("Видео трассы", onBack) {
         if (files.isEmpty()) {
             Text(
@@ -281,7 +300,10 @@ fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Un
                 color = RaceColors.secondary,
             )
         } else {
-            files.forEach { name -> Text(name, color = RaceColors.text, fontFamily = FontFamily.Monospace) }
+            files.forEach { name ->
+                TextButton(onClick = { clip = name }) { Text(name, color = RaceColors.text, fontFamily = FontFamily.Monospace) }
+            }
+            SmallAction("Сравнить ролики", RaceColors.cardHi, Modifier.fillMaxWidth()) { compare = true }
         }
         SmallAction("Камера финиша", RaceColors.accent, Modifier.fillMaxWidth(), onCamera)
     }
@@ -324,14 +346,19 @@ fun CoachQrPage(ui: UiState, onBack: () -> Unit) {
 fun StartListPage(vm: ConsoleViewModel, onBack: () -> Unit) {
     var raw by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var filePreview by remember { mutableStateOf<Pair<String, ru.fotofinish.splittime.protocol.StartListBook.Preview>?>(null) }
     val preview = StartList.athletes(raw)
     InfoPage("Старт-лист", onBack) {
         Text(
-            "CSV или текст: №, Фамилия, Имя, год, пол. Порядок строк — порядок старта. Файл Excel (.xlsx) эта страница не читает.",
+            "CSV, текст или Excel (.xlsx): №, Фамилия, Имя, год, пол. Порядок строк — порядок старта. Перед записью список можно проверить.",
             color = RaceColors.secondary,
             fontSize = 13.sp,
         )
         Field("Список", raw) { raw = it }
+        StartListFileButton { name, loaded -> filePreview = name to loaded }
+        filePreview?.let { (name, loaded) ->
+            StartListPreview(name, loaded) { note = vm.applyImported(loaded.athletes) }
+        }
         preview.forEachIndexed { index, athlete ->
             Text("${index + 1}. ${Cmd.pad(athlete.bib, 3)}  ${athlete.name}", color = RaceColors.text)
         }
@@ -347,7 +374,6 @@ fun TwoCoursesPage(vm: ConsoleViewModel, onBack: () -> Unit) {
     var first by remember { mutableStateOf(vm.courseCode(1)) }
     var second by remember { mutableStateOf(vm.courseCode(2)) }
     var merged by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
     val ready = SessionCodes.urls(first).isNotEmpty() && SessionCodes.urls(second).isNotEmpty()
     InfoPage("Две трассы", onBack) {
         Text(
@@ -363,14 +389,16 @@ fun TwoCoursesPage(vm: ConsoleViewModel, onBack: () -> Unit) {
             second = it
             vm.saveCourseCode(2, it)
         }
-        SmallAction("Смотреть обе трассы", if (ready && !busy) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
-            if (ready && !busy) {
-                busy = true
-                vm.loadTwoCourses(first, second) { text ->
-                    merged = text
-                    busy = false
-                }
+        var live by remember { mutableStateOf(false) }
+        LaunchedEffect(live, first, second) {
+            if (!live) return@LaunchedEffect
+            while (true) {
+                vm.loadTwoCourses(first, second) { text -> merged = text }
+                delay(3_000)
             }
+        }
+        SmallAction(if (live) "Обе трассы обновляются" else "Смотреть обе трассы", if (ready) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
+            if (ready) live = true
         }
         if (merged.isNotEmpty()) Text(merged, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
     }
