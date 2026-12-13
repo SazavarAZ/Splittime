@@ -74,6 +74,7 @@ import ru.fotofinish.splittime.protocol.CrashReports
 import ru.fotofinish.splittime.protocol.GuideBook
 import ru.fotofinish.splittime.protocol.ReceiptRibbon
 import ru.fotofinish.splittime.protocol.YandexDiskApi
+import ru.fotofinish.splittime.protocol.ModeInfo
 import ru.fotofinish.splittime.protocol.MoreBack
 import ru.fotofinish.splittime.protocol.HubMenu
 import ru.fotofinish.splittime.protocol.MoreMenu
@@ -99,6 +100,9 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         onDispose { activity?.onVolumeKey = null }
     }
     var tab by remember { mutableIntStateOf(0) }
+    var openSetup by remember { mutableStateOf(false) }
+    var morePending by remember { mutableStateOf<List<String>?>(null) }
+    var athletePending by remember { mutableStateOf<String?>(null) }
     val tabs = JudgeTab.entries
     Scaffold(
         containerColor = RaceColors.background,
@@ -136,10 +140,37 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             when (tabs[tab]) {
-                JudgeTab.TRAIN -> TrainingScreen(ui, vm)
+                JudgeTab.TRAIN -> TrainingScreen(
+                    ui,
+                    vm,
+                    openSetup,
+                    onSetupConsumed = { openSetup = false },
+                    onOpenParents = {
+                        tab = JudgeTab.MORE.ordinal
+                        morePending = listOf("parents")
+                    },
+                    onOpenRoster = {
+                        tab = JudgeTab.ATHLETES.ordinal
+                        athletePending = "today"
+                    },
+                )
                 JudgeTab.PROTOCOL -> ProtocolScreen(ui, vm)
-                JudgeTab.ATHLETES -> AthletesScreen(ui, vm)
-                JudgeTab.MORE -> MoreTabScreen(ui, vm) { tab = JudgeTab.ATHLETES.ordinal }
+                JudgeTab.ATHLETES -> AthletesScreen(ui, vm, athletePending) { athletePending = null }
+                JudgeTab.MORE -> MoreTabScreen(
+                    ui,
+                    vm,
+                    onAthletes = {
+                        tab = JudgeTab.ATHLETES.ordinal
+                        athletePending = "today"
+                    },
+                    onTraining = {
+                        tab = JudgeTab.TRAIN.ordinal
+                        openSetup = true
+                    },
+                    onShowTraining = { tab = JudgeTab.TRAIN.ordinal },
+                    pending = morePending,
+                    onPendingConsumed = { morePending = null },
+                )
             }
         }
     }
@@ -235,7 +266,14 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
 }
 
 @Composable
-private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
+private fun TrainingScreen(
+    ui: UiState,
+    vm: ConsoleViewModel,
+    openSetup: Boolean = false,
+    onSetupConsumed: () -> Unit = {},
+    onOpenParents: () -> Unit = {},
+    onOpenRoster: () -> Unit = {},
+) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var tool by remember { mutableStateOf("") }
     var pendingTool by remember { mutableStateOf("") }
@@ -282,8 +320,39 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
             if (!granted) notesPermit.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    var trainStack by remember { mutableStateOf(listOf<String>()) }
+    LaunchedEffect(openSetup) {
+        if (openSetup) {
+            trainStack = listOf("setup")
+            onSetupConsumed()
+        }
+    }
     if (ui.readinessOpen) {
         ReadinessPage(ui, vm)
+        return
+    }
+    val trainTop = trainStack.lastOrNull()
+    BackHandler(enabled = trainTop != null) { trainStack = trainStack.dropLast(1) }
+    if (trainTop == "modes" || RaceVariant.entries.any { it.storage == trainTop }) {
+        ModeFlow(trainTop, ui, vm, onBack = { trainStack = trainStack.dropLast(1) }, onOpen = { trainStack = trainStack + it }) {
+            trainStack = emptyList()
+        }
+        return
+    }
+    if (trainTop == "setup") {
+        NewSessionPage(
+            ui,
+            vm,
+            onCancel = { trainStack = trainStack.dropLast(1) },
+            onModes = { trainStack = trainStack + "modes" },
+            onRoster = onOpenRoster,
+            onStarted = { trainStack = emptyList() },
+        )
+        return
+    }
+    val sessionOpen = ui.trainingOpen || ui.competitionLine.isNotEmpty()
+    if (!sessionOpen) {
+        TrainingHome(ui, vm, onSetup = { trainStack = listOf("setup") }, onParents = onOpenParents)
         return
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -293,8 +362,21 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
         ui.editRight?.let { EditRight(it) }
         ui.pultLine?.let { Text(it, color = RaceColors.text, fontSize = 14.sp) }
         ui.banner?.let { Banner(it, vm) }
-        Text(ui.variant.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        if (ui.role != PhoneRole.WATCH) {
+            TextButton(onClick = { trainStack = listOf("modes") }, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Режим: ${ui.variant.title}", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                    Text("Сменить", color = RaceColors.accent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else {
+            Text(ui.variant.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        }
         Text(finishRule(ui.variant), color = RaceColors.secondary, fontSize = 13.sp)
+        if (ui.role != PhoneRole.WATCH && ui.variant != RaceVariant.SKI) {
+            SmallAction("Настроить датчик на этот режим", RaceColors.accent, Modifier.fillMaxWidth()) { vm.applyMode() }
+            Text(vm.modePreview(ui.variant), color = RaceColors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        }
         if (ui.goalLine.isNotEmpty()) Text(ui.goalLine, color = RaceColors.text, fontSize = 16.sp)
         if (!ui.gloves || gloveMore) GoalRow(ui, vm)
         if (ui.observer) {
@@ -473,7 +555,7 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             containerColor = RaceColors.card,
-            title = { Text("Очистить протокол", color = RaceColors.text) },
+            title = { Text("Удалить этот протокол", color = RaceColors.text) },
             text = { Text("Будет удалено результатов: ${rows.size}. Отменить нельзя.", color = RaceColors.secondary) },
             confirmButton = {
                 TextButton(onClick = { vm.clearProtocol(); confirmClear = false }) { Text("Удалить", color = RaceColors.worst) }
@@ -507,19 +589,10 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Spacer(Modifier.height(8.dp))
                 Text("Протокол", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                Text("Результаты этой тренировки. Статистика по дням — в «Ещё».", color = RaceColors.secondary, fontSize = 13.sp)
+                Text("Результаты этой тренировки. Выгрузка — то же меню, что на iPhone.", color = RaceColors.secondary, fontSize = 13.sp)
                 if (ui.role != PhoneRole.WATCH) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SmallAction("CSV", RaceColors.cardHi, Modifier.weight(1f)) {
-                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(android.content.Intent.EXTRA_TEXT, vm.protocolCsv())
-                            }
-                            context.startActivity(android.content.Intent.createChooser(send, "CSV — только таблица"))
-                        }
-                        SmallAction("Файлы", RaceColors.accent, Modifier.weight(1f)) { vm.exportReports() }
-                        SmallAction("Очистить", RaceColors.worst, Modifier.weight(1f)) { confirmClear = true }
-                    }
+                    ProtocolShare(ui, vm, context)
+                    SmallAction("Удалить этот протокол", RaceColors.worst, Modifier.fillMaxWidth()) { confirmClear = true }
                     if (ui.results.any { it.demo }) {
                         SmallAction("Удалить демо-результаты", RaceColors.worst, Modifier.fillMaxWidth()) { vm.removeDemoResults() }
                     }
@@ -580,101 +653,62 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
 }
 
 @Composable
-private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel) {
+private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel, pending: String? = null, onPendingConsumed: () -> Unit = {}) {
+    var page by remember { mutableStateOf<String?>(null) }
+    var cardBib by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pending) {
+        if (pending != null) {
+            page = pending
+            cardBib = null
+            onPendingConsumed()
+        }
+    }
+    BackHandler(enabled = cardBib != null || page != null) {
+        if (cardBib != null) cardBib = null else page = null
+    }
+    if (cardBib != null) {
+        AthleteCardPage(ui, cardBib!!) { cardBib = null }
+        return
+    }
+    if (page == "today") {
+        InfoPage("На сегодня", onBack = { page = null }) { TodayRosterForm(ui, vm) }
+        return
+    }
+    if (page == "lists") {
+        InfoPage("Список спортсменов", onBack = { page = null }) { RosterListsBody(ui, vm) }
+        return
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Spacer(Modifier.height(8.dp))
         Text("Спортсмены", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-        Text("${ui.todayBibs.size} из ${ui.athletes.size} на сегодня", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-        Text(
-            "Отмеченный первым, кого нет на трассе, встаёт в блок «СТАРТ». Удержите номер в очереди на тренировке, чтобы переставить.",
-            color = RaceColors.secondary,
-            fontSize = 12.sp,
-        )
-        var bib by remember { mutableStateOf(ui.draftBib) }
-        var last by remember { mutableStateOf(ui.draftLast) }
-        var first by remember { mutableStateOf(ui.draftFirst) }
-        var year by remember { mutableStateOf(ui.draftYear) }
-        var gender by remember { mutableStateOf(if (ui.draftGender == "Ж") "Ж" else "М") }
-        var formNote by remember { mutableStateOf("") }
-        Field("Номер", bib, number = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
-        Field("Фамилия", last) { last = it }
-        Field("Имя", first) { first = it }
-        Field("Год рождения", year, number = true) { year = it.filter { ch -> ch.isDigit() }.take(4) }
-        Text("Пол", color = RaceColors.secondary, fontSize = 12.sp)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallAction("М", if (gender == "М") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) {
-                gender = "М"
-                vm.setDraft(gender = "М")
-            }
-            SmallAction("Ж", if (gender == "Ж") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) {
-                gender = "Ж"
-                vm.setDraft(gender = "Ж")
-            }
-        }
-        Text(if (gender == "Ж") "Женский" else "Мужской", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-        SmallAction("В список на сегодня", RaceColors.accent, Modifier.fillMaxWidth()) {
-            val problem = vm.addAthlete(bib, last, first, year, gender)
-            if (problem == null) {
-                formNote = "В списке на сегодня: № ${Cmd.pad(bib.toIntOrNull() ?: 0, 3)} $last $first"
-                bib = ""
-                last = ""
-                first = ""
-                year = ""
-            } else {
-                formNote = problem
-            }
-        }
-        if (formNote.isNotEmpty()) {
-            Text(
-                formNote,
-                color = if (formNote.startsWith("В списке")) RaceColors.best else RaceColors.wait,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        MenuCard("Кто сегодня участвует · новый спортсмен", "${ui.todayBibs.size} из ${ui.athletes.size}") { page = "today" }
+        MenuCard("Списки спортсменов и данные", "эталон, импорт") { page = "lists" }
         var query by remember { mutableStateOf("") }
-        var card by remember { mutableStateOf<Athlete?>(null) }
         Field("Фамилия или номер", query) { query = it }
-        val shown = ui.athletes.filter { AthleteSearch.matches(it.name, it.bib, query) }
+        val today = ui.athletes.filter { it.bib in ui.todayBibs }.ifEmpty { ui.athletes }
+        val shown = today.filter { AthleteSearch.matches(it.name, it.bib, query) }
+        Text(if (ui.todayBibs.isEmpty()) "Весь список" else "На сегодня", color = RaceColors.secondary, fontSize = 12.sp)
         if (shown.isEmpty()) {
-            Text(if (ui.athletes.isEmpty()) "В списке пока никого." else "Никого не нашлось.", color = RaceColors.secondary)
+            Text(
+                if (query.isEmpty()) "В списке на сегодня пока никого. «Кто сегодня участвует» — выше." else "Никого не нашлось.",
+                color = RaceColors.secondary,
+            )
         }
         shown.forEach { athlete ->
-            val on = athlete.bib in ui.todayBibs
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { vm.setToday(athlete.bib, !on) }, modifier = Modifier.weight(1f)) {
-                    Text(
-                        (if (on) "✓ " else "○ ") + "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}  ${athlete.gender.mark}",
-                        color = if (on) RaceColors.best else RaceColors.text,
-                    )
+            TextButton(onClick = { cardBib = athlete.bib }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text("${Cmd.pad(athlete.bib, 3)}  ${athlete.name}", color = RaceColors.text, fontWeight = FontWeight.Bold)
+                    Text(athlete.details, color = RaceColors.secondary, fontSize = 12.sp)
                 }
-                TextButton(onClick = { card = athlete }) { Text("Карточка", color = RaceColors.accent) }
             }
-        }
-        card?.let { athlete ->
-            val attempts = ui.results.filter { it.bib == athlete.bib && it.bib != Cmd.TRIAL_BIB }
-            AlertDialog(
-                onDismissRequest = { card = null },
-                containerColor = RaceColors.card,
-                title = { Text("${Cmd.pad(athlete.bib, 3)} ${athlete.name}", color = RaceColors.text) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(athlete.details, color = RaceColors.secondary)
-                        if (attempts.isEmpty()) Text("Сегодня ещё не ехал", color = RaceColors.secondary)
-                        attempts.forEachIndexed { index, row ->
-                            Text("Попытка ${index + 1}: ${row.display}", color = RaceColors.text)
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { card = null }) { Text("Закрыть", color = RaceColors.text) } },
-            )
         }
         Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun GuidesPage(onBack: () -> Unit) {
-    var opened by remember { mutableStateOf<String?>(null) }
+private fun GuidesPage(onBack: () -> Unit, initial: String? = null) {
+    var opened by remember { mutableStateOf(initial) }
     BackHandler(enabled = opened != null) { opened = null }
     val guide = opened?.let { GuideBook.find(it) }
     if (guide == null) {
@@ -703,39 +737,44 @@ private fun GuidesPage(onBack: () -> Unit) {
 }
 
 @Composable
-private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> Unit) {
-    var page by remember { mutableStateOf<String?>(null) }
-    var topic by remember { mutableStateOf<String?>(null) }
-    fun goBack() {
-        val next = MoreBack.pop(page, topic)
-        page = next.page
-        topic = next.topic
+private fun MoreTabScreen(
+    ui: UiState,
+    vm: ConsoleViewModel,
+    onAthletes: () -> Unit,
+    onTraining: () -> Unit,
+    onShowTraining: () -> Unit,
+    pending: List<String>?,
+    onPendingConsumed: () -> Unit,
+) {
+    var stack by remember { mutableStateOf(listOf<String>()) }
+    LaunchedEffect(pending) {
+        if (pending != null) {
+            stack = pending
+            onPendingConsumed()
+        }
     }
+    fun goBack() { stack = MoreBack.popStack(stack) }
+    fun push(id: String) { stack = stack + id }
+    val page = stack.lastOrNull()
     BackHandler(enabled = page != null) { goBack() }
     when {
-        page == null -> MoreHome(ui) { id ->
-            topic = null
-            page = id
-        }
-        page == "settings" && topic == null -> SettingsHome(ui.pultSeen, onBack = { goBack() }) { id ->
-            if (id == "trial" || id == "readiness" || id == "pult") page = id else topic = id
-        }
+        page == null -> MoreHome(ui, ::push)
+        page == "settings" -> SettingsHome(ui.pultSeen, onBack = { goBack() }, ::push)
         page == "guides" -> GuidesPage(onBack = { goBack() })
+        page.startsWith("guide:") -> GuidesPage(onBack = { goBack() }, initial = page.removePrefix("guide:"))
         page == "hub" -> InfoPage("Меню", onBack = { goBack() }) {
             HubMenu.tiles.forEach { row ->
-                MenuCard(row.title, row.subtitle) {
-                    page = if (row.id == "settings") "settings" else row.id
-                    topic = null
-                }
+                MenuCard(row.title, row.subtitle) { push(if (row.id == "settings") "settings" else row.id) }
             }
         }
-        page == "stats" -> InfoPage("Статистика", onBack = { goBack() }) { StatsBody(ui) }
+        page == "stats" -> InfoPage("Статистика", onBack = { goBack() }) {
+            StatsBody(ui)
+            val context = androidx.compose.ui.platform.LocalContext.current
+            ProtocolShare(ui, vm, context)
+        }
         page == "roster" -> InfoPage("Список спортсменов", onBack = { goBack() }) {
-            Text("${ui.athletes.size} в эталоне", color = RaceColors.text)
+            RosterListsBody(ui, vm)
             SmallAction("Кто сегодня участвует · новый спортсмен", RaceColors.accent, Modifier.fillMaxWidth(), onAthletes)
-            var raw by remember { mutableStateOf("") }
-            Field("номер; Фамилия; Имя; год; пол", raw) { raw = it }
-            SmallAction("Загрузить список", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.importAthletes(raw) }
         }
         page == "trial" -> InfoPage("Пробный заезд", onBack = { goBack() }) {
             Text("Номер 999. Финиш пробного заезда в протокол не пишется.", color = RaceColors.secondary, fontSize = 13.sp)
@@ -746,21 +785,32 @@ private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> U
             TextButton(onClick = vm::refreshReadiness) { Text("Проверить всё", color = RaceColors.accent) }
             ui.readiness.forEach { CheckRow(it, vm) }
         }
-        page == "today" -> Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { goBack() }) { Text("Назад", color = RaceColors.accent) }
-            Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Тренировка и соревнование", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                SmallAction(if (ui.trainingOpen) "Закончить тренировку" else "Начать тренировку", RaceColors.accent, Modifier.fillMaxWidth()) {
-                    if (ui.trainingOpen) vm.endTraining() else vm.beginTraining()
-                }
-            }
-            Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, "today") }
+        page == "today" -> TodayPage(ui, vm, onBack = { goBack() }, onOpen = ::push, onTraining = onTraining)
+        page == "modes" -> ModeFlow(page, ui, vm, onBack = { goBack() }, onOpen = ::push) {
+            stack = emptyList()
+            onShowTraining()
+        }
+        RaceVariant.entries.any { it.storage == page } -> ModeFlow(page, ui, vm, onBack = { goBack() }, onOpen = ::push) {
+            stack = emptyList()
+            onShowTraining()
+        }
+        page == "conditions" -> ConditionsPage(vm, onBack = { goBack() })
+        page == "video" -> InfoPage("Видео трассы", onBack = { goBack() }) {
+            Text("Снять заезд можно на «Тренировке», когда тренировка или соревнование уже идёт: кнопка «Видео финиша».", color = RaceColors.secondary, fontSize = 14.sp)
+            SmallAction("К тренировке", RaceColors.accent, Modifier.fillMaxWidth(), onShowTraining)
+        }
+        page == "coaches" -> InfoPage("Общая сессия для тренеров", onBack = { goBack() }) {
+            Text(
+                if (ui.shareUrl.isEmpty()) "Ссылка появится на телефоне «Я на старте». Адрес session.json — тот же, что у страницы, с ключом k."
+                else ui.shareUrl,
+                color = RaceColors.text,
+                fontSize = 14.sp,
+            )
         }
         else -> {
-            val current = if (page == "settings") topic else page
             Column(Modifier.fillMaxSize()) {
                 TextButton(onClick = { goBack() }) { Text("Назад", color = RaceColors.accent) }
-                if (current != null) Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, current) }
+                Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, page, ::push) }
             }
         }
     }
@@ -845,7 +895,7 @@ private fun dayStamp(ms: Long): String {
 }
 
 @Composable
-private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
+private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onNavigate: (String) -> Unit = {}) {
     DisposableEffect(Unit) {
         vm.browseBridges()
         onDispose { vm.stopBrowse() }
@@ -1017,12 +1067,7 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
             }
             Text("Та же лента, что AirPrint на iPhone: место, номер, имя и результат. Принтер выбирает окно печати Android.", color = RaceColors.secondary, fontSize = 12.sp)
         }
-        if (topic == "sound" || topic == "data" || topic == "parents") Section("Голос, страница, облако") {
-            Text(
-                if (ui.shareUrl.isEmpty()) "Ссылка для родителей появится на телефоне «Я на старте»." else ui.shareUrl,
-                color = RaceColors.text,
-                fontSize = 14.sp,
-            )
+        if (topic == "sound") Section("Звук и голос") {
             SmallAction(if (ui.voiceOn) "Голос выключить" else "Объявлять результат", RaceColors.accent) { vm.setVoice(!ui.voiceOn) }
             if (ui.voiceOn) {
                 SmallAction(
@@ -1041,10 +1086,12 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
             SmallAction(if (ui.finishVibration) "Вибрация на финише: включена" else "Вибрация на финише", if (ui.finishVibration) RaceColors.accent else RaceColors.cardHi) {
                 vm.setFinishVibration(!ui.finishVibration)
             }
-            Text("На финише телефон говорит номер, время до сотых и место. В соревновании с интервалом старта — «На старт номер 7» и короткие сигналы 5…1, длинный на ноль. Страница для родителей и session.json — тот же адрес, что @share, ключ k в ссылке.", color = RaceColors.secondary, fontSize = 12.sp)
-            Text("Яндекс Облако и Telegram — те же ключи, что на iPhone. Пустые поля ничего не отправляют.", color = RaceColors.secondary, fontSize = 12.sp)
-            if (topic == "data") {
-                Text("Яндекс Диск", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+            Text("На финише телефон говорит номер, время до сотых и место. В соревновании с интервалом старта — «На старт номер 7» и короткие сигналы 5…1, длинный на ноль.", color = RaceColors.secondary, fontSize = 12.sp)
+        }
+        if (topic == "data") Section("Результаты и данные") {
+            MenuCard("Страница, Яндекс Облако, Telegram", "QR-код, ссылка, канал") { onNavigate("parents") }
+            MenuCard("Как это работает", "Результаты для родителей") { onNavigate("guide:parents") }
+            Text("Яндекс Диск", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
                 if (ui.diskSignedIn) {
                     Text("Вход выполнен", color = RaceColors.best, fontWeight = FontWeight.SemiBold)
                     SmallAction("Отправить на Яндекс Диск", RaceColors.accent) { vm.uploadToDisk() }
@@ -1073,7 +1120,7 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
                 if (ui.diskMessage.isNotEmpty()) Text(ui.diskMessage, color = RaceColors.secondary, fontSize = 13.sp)
                 Text(YandexDiskApi.FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
                 val context = androidx.compose.ui.platform.LocalContext.current
-                SmallAction("Копия протокола и списка", RaceColors.cardHi) {
+                SmallAction("Копия и перенос данных", RaceColors.accent, Modifier.fillMaxWidth()) {
                     val people = ui.athletes.joinToString("\n") { a ->
                         "${a.bib};${a.lastName};${a.firstName};${a.birthYear};${a.gender.mark}"
                     }
@@ -1081,37 +1128,33 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
                         type = "text/plain"
                         putExtra(android.content.Intent.EXTRA_TEXT, vm.protocolCsv() + "\n\n" + people)
                     }
-                    context.startActivity(android.content.Intent.createChooser(send, "Копия данных"))
+                    context.startActivity(android.content.Intent.createChooser(send, "Копия и перенос данных"))
                 }
-            }
+        }
+        if (topic == "parents") Section("Страница для родителей") {
+            Text(
+                if (ui.shareUrl.isEmpty()) "Ссылка для родителей появится на телефоне «Я на старте»." else ui.shareUrl,
+                color = RaceColors.text,
+                fontSize = 14.sp,
+            )
+            Text("Яндекс Облако и Telegram — те же ключи, что на iPhone. Пустые поля ничего не отправляют. session.json — тот же адрес, ключ k в ссылке.", color = RaceColors.secondary, fontSize = 12.sp)
             var bucket by remember { mutableStateOf("") }
             var key by remember { mutableStateOf("") }
             var secret by remember { mutableStateOf("") }
             var token by remember { mutableStateOf("") }
             var chat by remember { mutableStateOf("") }
-            if (topic != "sound") {
-                Field("Бакет", bucket) { bucket = it }
-                Field("Ключ доступа", key) { key = it }
-                Field("Секретный ключ", secret, password = true) { secret = it }
-                SmallAction("Выложить снимок", RaceColors.accent) { vm.setCloud(true, bucket, key, secret) }
-                Field("Токен бота", token, password = true) { token = it }
-                Field("Канал", chat) { chat = it }
-                SmallAction("Отправить в Telegram", RaceColors.cardHi) { vm.setTelegram(true, token, chat) }
-            }
+            Field("Бакет", bucket) { bucket = it }
+            Field("Ключ доступа", key) { key = it }
+            Field("Секретный ключ", secret, password = true) { secret = it }
+            SmallAction("Выложить снимок", RaceColors.accent) { vm.setCloud(true, bucket, key, secret) }
+            Field("Токен бота", token, password = true) { token = it }
+            Field("Канал", chat) { chat = it }
+            SmallAction("Отправить в Telegram", RaceColors.cardHi) { vm.setTelegram(true, token, chat) }
         }
-        if (topic == "race") Section("Режим гонки") {
-            RaceVariant.entries.forEach { variant ->
-                TextButton(onClick = { vm.setVariant(variant) }, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(variant.title, color = if (ui.variant == variant) RaceColors.accent else RaceColors.text, fontWeight = FontWeight.Bold)
-                        Text(variant.subtitle, color = RaceColors.secondary, fontSize = 12.sp)
-                    }
-                }
-            }
-            Text("«Включить на датчике» шлёт #f и подрежим. На «СТАРТ» те же команды уходят сами, если датчик в другом режиме. Пока на трассе кто-то есть, режим не меняется.", color = RaceColors.secondary, fontSize = 12.sp)
-            Button(onClick = vm::applyMode, colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.Black)) {
-                Text("Включить «${ui.variant.title}»")
-            }
+        if (topic == "race") Section("Гонка и спортсмены") {
+            MenuCard("Режим гонки", ui.variant.title) { onNavigate("modes") }
+            MenuCard("Списки спортсменов", "${ui.todayBibs.size} из ${ui.athletes.size} на сегодня") { onNavigate("roster") }
+            if (ui.pultSeen) MenuCard("Выносной пульт", "очередь и интервалы") { onNavigate("pult") }
         }
         if (topic == "sensor" || topic == "service") Section("Датчик") {
             Text("Запрос ?z читает то, что сейчас в датчике. Кнопки ниже пишут в подключённый датчик.", color = RaceColors.secondary, fontSize = 12.sp)
@@ -1541,9 +1584,6 @@ private fun GoalRow(ui: UiState, vm: ConsoleViewModel) {
     Field("Цель, например 1:01.50", text) { text = it }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SmallAction("Сохранить цель", RaceColors.accent, Modifier.weight(1f)) { saved = vm.setGoal(text) }
-        SmallAction(if (ui.trainingOpen) "Закончить тренировку" else "Новая тренировка", RaceColors.cardHi, Modifier.weight(1f)) {
-            if (ui.trainingOpen) vm.endTraining() else vm.beginTraining()
-        }
     }
     if (saved.isNotEmpty()) {
         Text(
@@ -1639,4 +1679,319 @@ private fun courseLabel(s: Starter, course: List<Starter>, now: Long): String {
 private fun placeOf(row: ProtocolEntry, all: List<ProtocolEntry>): Int? {
     val seconds = row.seconds ?: return null
     return all.mapNotNull { it.seconds }.count { it < seconds - 0.005 } + 1
+}
+
+@Composable
+private fun TrainingHome(ui: UiState, vm: ConsoleViewModel, onSetup: () -> Unit, onParents: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Spacer(Modifier.height(8.dp))
+        StatusRow(ui) { vm.openReadiness(true) }
+        if (ui.demo) Text("Демо-режим: команды на мост не уходят.", color = RaceColors.accent, fontWeight = FontWeight.SemiBold)
+        ui.banner?.let { Banner(it, vm) }
+        SmallAction("Новая гонка или тренировка", RaceColors.accent, Modifier.fillMaxWidth(), onSetup)
+        Text("Список участников, режим, старт", color = RaceColors.secondary, fontSize = 14.sp)
+        Text(
+            if (ui.results.isEmpty()) {
+                "Здесь будет номеронабиратель и табло. Нажмите плашку, отметьте участников и начните тренировку или соревнование."
+            } else {
+                "Тренировка закончена. Результаты — на вкладке «Протокол» и в «Ещё» → «Статистика». Чтобы стартовать снова, нажмите плашку."
+            },
+            color = RaceColors.secondary,
+            fontSize = 14.sp,
+        )
+        SmallAction("QR-код для родителей", RaceColors.cardHi, Modifier.fillMaxWidth(), onParents)
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun NewSessionPage(
+    ui: UiState,
+    vm: ConsoleViewModel,
+    onCancel: () -> Unit,
+    onModes: () -> Unit,
+    onRoster: () -> Unit,
+    onStarted: () -> Unit,
+) {
+    var kind by remember { mutableIntStateOf(0) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = RaceColors.card,
+            title = { Text("Удалить все прошлые результаты?", color = RaceColors.text) },
+            text = { Text("Будет удалено результатов: ${ui.results.count { it.bib != Cmd.TRIAL_BIB }}. Отменить нельзя.", color = RaceColors.secondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.clearProtocol()
+                    vm.beginTraining()
+                    confirmDelete = false
+                    onStarted()
+                }) { Text("Удалить и начать", color = RaceColors.worst) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена", color = RaceColors.text) } },
+        )
+    }
+    if (kind == 1) {
+        Column(Modifier.fillMaxSize()) {
+            TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.accent) }
+            Text("Новая гонка или тренировка", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Тренировка", RaceColors.cardHi, Modifier.weight(1f)) { kind = 0 }
+                SmallAction("Соревнование", RaceColors.accent, Modifier.weight(1f)) { kind = 1 }
+            }
+            Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, "today") }
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.accent) }
+        Text("Новая гонка или тренировка", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction("Тренировка", RaceColors.accent, Modifier.weight(1f)) { kind = 0 }
+            SmallAction("Соревнование", RaceColors.cardHi, Modifier.weight(1f)) { kind = 1 }
+        }
+        RolePicker(ui, vm)
+        SmallAction(if (ui.gloves) "Режим «В перчатках»: включён" else "Режим «В перчатках»", if (ui.gloves) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
+            vm.setGloves(!ui.gloves)
+        }
+        Text("Крупные кнопки; на экране только номер, СТАРТ, «На трассе» и последнее время.", color = RaceColors.secondary, fontSize = 12.sp)
+        MenuCard("Режим", ui.variant.title, onModes)
+        MenuCard("Список на тренировку", "${ui.todayBibs.size} из ${ui.athletes.size}", onRoster)
+        Text(
+            if (ui.role == PhoneRole.WATCH) {
+                "Вы только смотрите: табло начнётся заново, на датчик ничего не отправится. Закончить тренировку и менять записи в этой роли нельзя."
+            } else if (ui.pultBlocked) {
+                "Табло и номера стартующих начнутся заново; датчик не сбрасывается — стартами управляет пульт. Прошлые результаты останутся в «Статистике»."
+            } else {
+                "Табло и номера стартующих начнутся заново. Прошлые результаты останутся в «Статистике»."
+            },
+            color = RaceColors.secondary,
+            fontSize = 13.sp,
+        )
+        SmallAction("Начать тренировку", RaceColors.accent, Modifier.fillMaxWidth()) {
+            vm.beginTraining()
+            onStarted()
+        }
+        if (ui.results.any { it.bib != Cmd.TRIAL_BIB } && ui.role != PhoneRole.WATCH) {
+            TextButton(onClick = { confirmDelete = true }) {
+                Text("Начать и удалить все прошлые результаты…", color = RaceColors.worst)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun ModeFlow(
+    page: String?,
+    ui: UiState,
+    vm: ConsoleViewModel,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onChosen: () -> Unit,
+) {
+    val variant = RaceVariant.entries.firstOrNull { it.storage == page }
+    if (variant == null) {
+        InfoPage("Режим гонки", onBack) {
+            RaceVariant.entries.forEach { item ->
+                val mark = if (ui.variant == item) " · ВЫБРАН" else ""
+                MenuCard(item.title, item.subtitle + mark) { onOpen(item.storage) }
+            }
+        }
+        return
+    }
+    val blocked = ui.pultBlocked && ui.variant != variant
+    InfoPage(variant.title, onBack) {
+        Text(variant.subtitle, color = RaceColors.secondary)
+        Text("Как работает", color = RaceColors.accent, fontWeight = FontWeight.Bold)
+        ModeInfo.details(variant).forEachIndexed { index, line ->
+            Text("${index + 1}. $line", color = RaceColors.text, fontSize = 14.sp)
+        }
+        Text("Что нужно", color = RaceColors.text, fontWeight = FontWeight.Bold)
+        Text(ModeInfo.equipment(variant), color = RaceColors.text, fontSize = 14.sp)
+        Text("Команда датчику: ${vm.modePreview(variant)}", color = RaceColors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        if (!ui.canSend && !ui.demo) {
+            Text("Датчик не подключён: режим выберется в приложении, а команды датчику уйдут, когда нажмёте «Настроить датчик» на вкладке «Тренировка».", color = RaceColors.accent, fontSize = 13.sp)
+        }
+        if (blocked) {
+            Text("Пульт ведёт старты — режим можно сменить, когда у пульта опустеют очередь и трасса.", color = RaceColors.wait, fontSize = 13.sp)
+        }
+        SmallAction(ModeInfo.chooseTitle(ui.variant == variant), if (blocked) RaceColors.cardHi else RaceColors.accent, Modifier.fillMaxWidth()) {
+            if (!blocked) {
+                vm.chooseVariant(variant)
+                onChosen()
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayPage(
+    ui: UiState,
+    vm: ConsoleViewModel,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onTraining: () -> Unit,
+) {
+    var kind by remember { mutableStateOf(if (ui.competitionLine.isNotEmpty()) "competition" else "training") }
+    LaunchedEffect(ui.competitionLine) {
+        if (ui.competitionLine.isNotEmpty()) kind = "competition"
+    }
+    Column(Modifier.fillMaxSize()) {
+        TextButton(onClick = onBack) { Text("Назад", color = RaceColors.accent) }
+        Text("Тренировка и соревнование", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.padding(horizontal = 12.dp))
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction("Тренировка", if (kind == "training") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) {
+                if (ui.competitionLine.isEmpty()) kind = "training"
+            }
+            SmallAction("Соревнование", if (kind == "competition") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) { kind = "competition" }
+        }
+        if (ui.competitionLine.isNotEmpty()) {
+            Text("Идёт соревнование — тренировку можно начать, когда оно закончится.", color = RaceColors.secondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp))
+        }
+        if (kind == "training") {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (ui.trainingOpen) "Тренировка идёт" else "Тренировка не начата", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                if (ui.role == PhoneRole.WATCH && ui.trainingOpen) {
+                    Text("Роль «Я смотрю»: закончить можно с телефона на старте.", color = RaceColors.secondary, fontSize = 13.sp)
+                } else if (ui.trainingOpen) {
+                    SmallAction("Закончить тренировку", RaceColors.worst, Modifier.fillMaxWidth()) { vm.endTraining() }
+                } else {
+                    SmallAction("Начать тренировку", RaceColors.accent, Modifier.fillMaxWidth(), onTraining)
+                }
+                Text("Подготовка", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
+                MenuCard("Спортсмены", "${ui.todayBibs.size} из ${ui.athletes.size}") { onOpen("roster") }
+                MenuCard("Режим", ui.variant.title) { onOpen("modes") }
+                MenuCard("Условия", "трасса, погода, мазь") { onOpen("conditions") }
+                Text("Инструменты", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
+                SmallAction(if (ui.voiceOn) "Голос: включён" else "Голос: выключен", if (ui.voiceOn) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
+                    vm.setVoice(!ui.voiceOn)
+                }
+                if (ui.pultSeen) MenuCard("Пульт", "очередь и интервалы") { onOpen("pult") }
+                MenuCard("Видео", "трассы") { onOpen("video") }
+                MenuCard("Родителям", "результаты") { onOpen("parents") }
+                MenuCard("Тренерам", "общая сессия") { onOpen("coaches") }
+                Spacer(Modifier.height(12.dp))
+            }
+        } else {
+            Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, "today") }
+        }
+    }
+}
+
+@Composable
+private fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit) {
+    val saved = remember { vm.conditions() }
+    var track by remember { mutableStateOf(saved.getOrElse(0) { "" }) }
+    var weather by remember { mutableStateOf(saved.getOrElse(1) { "" }) }
+    var temperature by remember { mutableStateOf(saved.getOrElse(2) { "" }) }
+    var wax by remember { mutableStateOf(saved.getOrElse(3) { "" }) }
+    var note by remember { mutableStateOf("") }
+    InfoPage("Условия", onBack) {
+        Text("Трасса, погода и мазь этой тренировки. Текст сохраняется на телефоне.", color = RaceColors.secondary, fontSize = 13.sp)
+        Field("Трасса", track) { track = it }
+        Field("Погода и снег", weather) { weather = it }
+        Field("Температура", temperature) { temperature = it }
+        Field("Мазь", wax) { wax = it }
+        SmallAction("Сохранить", RaceColors.accent, Modifier.fillMaxWidth()) {
+            vm.saveConditions(track, weather, temperature, wax)
+            note = "Условия записаны"
+        }
+        if (note.isNotEmpty()) Text(note, color = RaceColors.best, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ProtocolShare(ui: UiState, vm: ConsoleViewModel, context: android.content.Context) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallAction("Excel (.xlsx) — статистика и графики", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.exportShare("xlsx") }
+        SmallAction("PDF — протокол с логотипом", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.exportShare("pdf") }
+        SmallAction("CSV — протокол (номера и попытки)", RaceColors.cardHi, Modifier.fillMaxWidth()) {
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_TEXT, vm.protocolCsv())
+            }
+            context.startActivity(android.content.Intent.createChooser(send, "CSV — протокол (номера и попытки)"))
+        }
+        SmallAction("FIS XML — для программ соревнований", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.exportShare("fis") }
+        SmallAction("Отправить на Яндекс Диск", RaceColors.accent, Modifier.fillMaxWidth()) { vm.uploadToDisk() }
+        SmallAction("Опубликовать протокол (ссылка)", RaceColors.accent, Modifier.fillMaxWidth()) { vm.uploadToDisk(true) }
+        if (ui.diskMessage.isNotEmpty()) Text(ui.diskMessage, color = RaceColors.secondary, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun TodayRosterForm(ui: UiState, vm: ConsoleViewModel) {
+    var bib by remember { mutableStateOf(ui.draftBib) }
+    var last by remember { mutableStateOf(ui.draftLast) }
+    var first by remember { mutableStateOf(ui.draftFirst) }
+    var year by remember { mutableStateOf(ui.draftYear) }
+    var gender by remember { mutableStateOf(if (ui.draftGender == "Ж") "Ж" else "М") }
+    var formNote by remember { mutableStateOf("") }
+    Text("${ui.todayBibs.size} из ${ui.athletes.size} на сегодня", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+    Text("Отмеченный первым, кого нет на трассе, встаёт в блок «СТАРТ».", color = RaceColors.secondary, fontSize = 12.sp)
+    Field("Номер", bib, number = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
+    Field("Фамилия", last) { last = it }
+    Field("Имя", first) { first = it }
+    Field("Год рождения", year, number = true) { year = it.filter { ch -> ch.isDigit() }.take(4) }
+    Text("Пол", color = RaceColors.secondary, fontSize = 12.sp)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SmallAction("М", if (gender == "М") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) {
+            gender = "М"
+            vm.setDraft(gender = "М")
+        }
+        SmallAction("Ж", if (gender == "Ж") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) {
+            gender = "Ж"
+            vm.setDraft(gender = "Ж")
+        }
+    }
+    Text(if (gender == "Ж") "Женский" else "Мужской", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+    SmallAction("В список на сегодня", RaceColors.accent, Modifier.fillMaxWidth()) {
+        val problem = vm.addAthlete(bib, last, first, year, gender)
+        if (problem == null) {
+            formNote = "В списке на сегодня: № ${Cmd.pad(bib.toIntOrNull() ?: 0, 3)} $last $first"
+            bib = ""
+            last = ""
+            first = ""
+            year = ""
+        } else {
+            formNote = problem
+        }
+    }
+    if (formNote.isNotEmpty()) {
+        Text(formNote, color = if (formNote.startsWith("В списке")) RaceColors.best else RaceColors.wait, fontWeight = FontWeight.SemiBold)
+    }
+    ui.athletes.forEach { athlete ->
+        val on = athlete.bib in ui.todayBibs
+        TextButton(onClick = { vm.setToday(athlete.bib, !on) }, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                (if (on) "✓ " else "○ ") + "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}  ${athlete.gender.mark}",
+                color = if (on) RaceColors.best else RaceColors.text,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RosterListsBody(ui: UiState, vm: ConsoleViewModel) {
+    Text("${ui.athletes.size} в эталоне", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+    var raw by remember { mutableStateOf("") }
+    Field("номер; Фамилия; Имя; год; пол", raw) { raw = it }
+    SmallAction("Загрузить список", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.importAthletes(raw) }
+}
+
+@Composable
+private fun AthleteCardPage(ui: UiState, bib: Int, onBack: () -> Unit) {
+    val athlete = ui.athletes.firstOrNull { it.bib == bib }
+    val attempts = ui.results.filter { it.bib == bib && it.bib != Cmd.TRIAL_BIB }
+    InfoPage(athlete?.name?.ifEmpty { null } ?: "№ $bib", onBack) {
+        Text("${Cmd.pad(bib, 3)}  ${athlete?.name.orEmpty()}", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        athlete?.let { Text(it.details, color = RaceColors.secondary) }
+        Text("Сегодня", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
+        if (attempts.isEmpty()) Text("Сегодня ещё не ехал", color = RaceColors.secondary)
+        attempts.forEachIndexed { index, row ->
+            Text("Попытка ${index + 1}: ${row.display}", color = RaceColors.text)
+        }
+    }
 }

@@ -9,9 +9,14 @@ import ru.fotofinish.splittime.protocol.Announcer
 import ru.fotofinish.splittime.protocol.Athlete
 import ru.fotofinish.splittime.protocol.CrashReports
 import ru.fotofinish.splittime.protocol.Gender
+import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.FisXml
 import ru.fotofinish.splittime.protocol.GuideBook
 import ru.fotofinish.splittime.protocol.GuideMenu
 import ru.fotofinish.splittime.protocol.HandFinish
+import ru.fotofinish.splittime.protocol.ModeInfo
+import ru.fotofinish.splittime.protocol.MoreBack
+import ru.fotofinish.splittime.protocol.ScreenMap
 import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LiveBoard
 import ru.fotofinish.splittime.protocol.PhoneRole
@@ -197,6 +202,47 @@ class PhoneCopyTest {
         ski.course.add(Starter(3, 1_000L, 2_000L))
         assertTrue(ski.manualFinish(3).isEmpty())
         assertEquals(3, ski.results.single().bib)
+    }
+
+    @Test
+    fun screenMapMatchesTheIphoneDestinations() {
+        assertEquals("Тренировка", ScreenMap.opens("Тренировка", "панель"))
+        assertEquals("Протокол", ScreenMap.opens("Протокол", "панель"))
+        assertEquals("Спортсмены", ScreenMap.opens("Спортсмены", "панель"))
+        assertEquals("Ещё", ScreenMap.opens("Ещё", "панель"))
+        assertEquals("Режим гонки", ScreenMap.opens("Сменить", "Тренировка"))
+        assertEquals("Новая гонка или тренировка", ScreenMap.opens("Новая гонка или тренировка", "Тренировка"))
+        assertEquals("Режим гонки", ScreenMap.opens("Режим", "Новая гонка или тренировка"))
+        assertEquals("На сегодня", ScreenMap.opens("Список на тренировку", "Новая гонка или тренировка"))
+        assertEquals("На сегодня", ScreenMap.opens("Кто сегодня участвует · новый спортсмен", "Спортсмены"))
+        assertEquals("Список спортсменов", ScreenMap.opens("Списки спортсменов и данные", "Спортсмены"))
+        assertEquals("Режим гонки", ScreenMap.opens("Режим гонки", "Гонка и спортсмены"))
+        assertEquals("Тренировка", ScreenMap.opens("Выбрать этот режим", "Режим гонки"))
+        assertEquals("Условия", ScreenMap.opens("Условия", "Тренировка и соревнование"))
+        assertEquals("Видео трассы", ScreenMap.opens("Видео", "Тренировка и соревнование"))
+        assertEquals("Общая сессия для тренеров", ScreenMap.opens("Тренерам", "Тренировка и соревнование"))
+        assertEquals("Страница для родителей", ScreenMap.opens("Страница, Яндекс Облако, Telegram", "Результаты и данные"))
+        assertEquals("Результаты для родителей", ScreenMap.opens("Как это работает", "Результаты и данные"))
+        assertEquals("файл FIS XML", ScreenMap.opens("FIS XML — для программ соревнований", "Протокол"))
+        assertEquals(
+            listOf("Страница для родителей", "Список спортсменов", "Статистика", "Тренировка и соревнование", "Пробный заезд", "Готовность", "Пульт", "Настройки"),
+            ScreenMap.hops.filter { it.from == "Ещё" && it.control != "?" }.map { it.control },
+        )
+        assertEquals(listOf("settings"), MoreBack.popStack(listOf("settings", "trial")))
+        assertEquals(listOf("settings", "race"), MoreBack.popStack(listOf("settings", "race", "modes")))
+        assertEquals(listOf("hub"), MoreBack.popStack(listOf("hub", "connect")))
+        assertEquals("Выбрать этот режим", ModeInfo.chooseTitle(false))
+        assertEquals("Перейти к этому режиму", ModeInfo.chooseTitle(true))
+        assertTrue(ModeInfo.details(RaceVariant.SKI).first().startsWith("Режим Classic"))
+        assertTrue(ModeInfo.equipment(RaceVariant.PARALLEL).contains("14"))
+        val athlete = Athlete(1, "Прозорова", "Мирослава", 2014, Gender.FEMALE)
+        val xml = FisXml.make(listOf(row(1, 1_000L, 1, 31.48), row(2, 2_000L, Cmd.TRIAL_BIB, 12.0)), { if (it == 1) athlete else null }, 1_700_000_000_000L)
+        assertTrue(xml.contains("<Fisresults>"))
+        assertTrue(xml.contains("<Bib>1</Bib>"))
+        assertTrue(xml.contains("<Lastname>ПРОЗОРОВА</Lastname>"))
+        assertTrue(xml.contains("<Totaltime>31.48</Totaltime>"))
+        assertFalse(xml.contains("<Bib>999</Bib>"))
+        assertFalse(xml.contains("Fiscode>1"))
     }
 
     private fun row(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(

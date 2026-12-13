@@ -623,6 +623,30 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         savePrefs()
     }
 
+    /** «Выбрать этот режим»: режим становится текущим и открывается «Тренировка». Команды датчику — только на пустой трассе. */
+    fun chooseVariant(variant: RaceVariant) {
+        setVariant(variant)
+        if (console.course.isEmpty() && console.role != PhoneRole.WATCH) applyMode()
+    }
+
+    fun modePreview(variant: RaceVariant): String = console.modeCommands(variant).joinToString("  ")
+
+    fun conditions(): List<String> = listOf(
+        prefs.getString("cond.track", "").orEmpty(),
+        prefs.getString("cond.weather", "").orEmpty(),
+        prefs.getString("cond.temperature", "").orEmpty(),
+        prefs.getString("cond.wax", "").orEmpty(),
+    )
+
+    fun saveConditions(track: String, weather: String, temperature: String, wax: String) {
+        prefs.edit()
+            .putString("cond.track", track)
+            .putString("cond.weather", weather)
+            .putString("cond.temperature", temperature)
+            .putString("cond.wax", wax)
+            .apply()
+    }
+
     fun updateSettings(settings: SensorSettings) {
         console.settings = settings
         publish()
@@ -2015,7 +2039,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Выгрузка архива тренировки на Диск. Запрос уходит только с этой кнопки. */
-    fun uploadToDisk() {
+    fun uploadToDisk(publishLink: Boolean = false) {
         val token = prefs.getString(YandexDiskApi.TOKEN_KEY, null)?.trim().orEmpty()
         if (token.isEmpty()) {
             diskMessage = YandexDiskApi.NOT_SIGNED_IN
@@ -2036,7 +2060,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             "$title.pdf" to ProtocolPdf.colored(title, rows, stamp, logoBytes()),
         )
         viewModelScope.launch(Dispatchers.IO) {
-            val message = runCatching { putOnDisk(token, folder, files) }.getOrElse {
+            val message = runCatching { putOnDisk(token, folder, files, publishLink) }.getOrElse {
                 "Не удалось отправить. Проверьте интернет."
             }
             withContext(Dispatchers.Main) {
@@ -2543,6 +2567,36 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл пишется на телефон, в сеть ничего не уходит. */
+    fun exportShare(kind: String) {
+        val title = console.competition?.name ?: console.variant.title
+        val who = { bib: Int -> roster.athlete(bib) }
+        val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+        val file = when (kind) {
+            "xlsx" -> File(dir, "Тренировка_$stamp.xlsx").also {
+                it.writeBytes(TrainingWorkbook.xlsx(console.results, who, stamp, title))
+            }
+            "pdf" -> {
+                val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
+                File(dir, "Протокол_$stamp.pdf").also {
+                    it.writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))
+                }
+            }
+            "fis" -> File(dir, "FIS_$stamp.xml").also {
+                it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(console.results, who, System.currentTimeMillis()))
+            }
+            else -> File(dir, "Протокол_$stamp.csv").also { it.writeText(protocolCsv()) }
+        }
+        console.banner = when (kind) {
+            "xlsx" -> "Excel (.xlsx) — статистика и графики: ${file.name}"
+            "pdf" -> "PDF — протокол с логотипом: ${file.name}"
+            "fis" -> "FIS XML — для программ соревнований: ${file.name}"
+            else -> "CSV — протокол (номера и попытки): ${file.name}"
+        }
+        publish()
+    }
+
     fun seenBib(lines: List<String>): Int? {
         val known = roster.queue().map { it.bib }.toSet()
         return ru.fotofinish.splittime.protocol.BibRecognition.pick(
@@ -2670,7 +2724,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         code in 200..299
     }.getOrDefault(false)
 
-    private fun putOnDisk(token: String, folder: String, files: List<Pair<String, ByteArray>>): String {
+    private fun putOnDisk(token: String, folder: String, files: List<Pair<String, ByteArray>>, publishLink: Boolean): String {
         val made = YandexDiskApi.folderPut(folder)
         val folderReply = diskExchange(made.method, made.url, token, null)
         if (folderReply.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
@@ -2686,11 +2740,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             if (sent.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
             if (sent.first !is YandexDiskApi.Reply.Ok) return diskFailure(sent.first)
         }
-        return if (hasFolder) {
+        val uploaded = if (hasFolder) {
             "Отправлено на Яндекс Диск: ${files.size} файла в папку «$folder»."
         } else {
             "Отправлено на Яндекс Диск: ${files.size} файла в папку приложения."
         }
+        if (!publishLink || !hasFolder) return uploaded
+        val ask = YandexDiskApi.publishPut(YandexDiskApi.folderPath(folder))
+        val published = diskExchange(ask.method, ask.url, token, null)
+        if (published.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
+        if (published.first !is YandexDiskApi.Reply.Ok) return diskFailure(published.first)
+        val look = YandexDiskApi.publicGet(YandexDiskApi.folderPath(folder))
+        val got = diskExchange(look.method, look.url, token, null)
+        if (got.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
+        val url = YandexDiskApi.publicUrl(got.second)
+        return if (url.isNullOrEmpty()) uploaded else "Протокол опубликован: $url"
     }
 
     private fun diskFailure(reply: YandexDiskApi.Reply): String = when (reply) {

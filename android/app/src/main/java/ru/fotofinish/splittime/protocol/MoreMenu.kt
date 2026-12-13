@@ -72,6 +72,10 @@ object MoreBack {
         if (page == "settings" && topic != null) return Place("settings", null)
         return Place(null, null)
     }
+
+    /** Один шаг назад по стопке экранов «Ещё»: пробный заезд возвращает в «Настройки», режим — в «Гонку». */
+    fun popStack(stack: List<String>): List<String> =
+        if (stack.isEmpty()) emptyList() else stack.dropLast(1)
 }
 
 object GuideMenu {
