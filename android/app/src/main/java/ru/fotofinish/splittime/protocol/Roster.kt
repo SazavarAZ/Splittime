@@ -160,6 +160,20 @@ class TodayRoster {
     }
 }
 
+/**
+ * Поиск на «Спортсмены». Номер на экране — три цифры («001»), а в памяти это 1.
+ * «001» и «0» ищут по этой записи, «Прозорова» — по фамилии и имени.
+ */
+object AthleteSearch {
+    fun matches(name: String, bib: Int, query: String): Boolean {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return true
+        if (name.lowercase().contains(needle)) return true
+        if (needle.any { !it.isDigit() }) return false
+        return Cmd.pad(bib, 3).contains(needle) || bib.toString().contains(needle)
+    }
+}
+
 data class StoredRoster(
     val master: List<Athlete> = emptyList(),
     val today: List<Athlete> = emptyList(),
