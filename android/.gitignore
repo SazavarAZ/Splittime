@@ -7,3 +7,6 @@ captures/
 .cxx/
 *.apk
 *.aab
+*.jks
+*.keystore
+splittime-signing.properties

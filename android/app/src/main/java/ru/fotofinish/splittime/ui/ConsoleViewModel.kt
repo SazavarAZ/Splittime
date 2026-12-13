@@ -58,6 +58,8 @@ import ru.fotofinish.splittime.protocol.OperatorGate
 import ru.fotofinish.splittime.protocol.RunComparison
 import ru.fotofinish.splittime.protocol.PersistedRace
 import ru.fotofinish.splittime.protocol.PhoneRole
+import ru.fotofinish.splittime.protocol.ProtocolTable
+import ru.fotofinish.splittime.protocol.SensorSetup
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.ProtocolPdf
 import ru.fotofinish.splittime.protocol.ScoreboardJob
@@ -83,13 +85,19 @@ import ru.fotofinish.splittime.protocol.TimeFormat
 import ru.fotofinish.splittime.protocol.TodayRoster
 import ru.fotofinish.splittime.protocol.TrainingWorkbook
 import ru.fotofinish.splittime.protocol.TrialRun
+import ru.fotofinish.splittime.protocol.VolumeStart
 import ru.fotofinish.splittime.protocol.Windows1251
 import ru.fotofinish.splittime.protocol.parseBridgeAddress
 import ru.fotofinish.splittime.protocol.pultVersionAtLeast
 import ru.fotofinish.splittime.link.BridgeKeepAlive
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.BatteryManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.speech.tts.TextToSpeech
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -175,6 +183,14 @@ data class UiState(
     val logoFailed: Boolean = false,
     val logoStamp: Int = 0,
     val summary: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null,
+    val shareUrl: String = "",
+    val gloves: Boolean = false,
+    val finishVideo: Boolean = true,
+    val pultSeen: Boolean = false,
+    val appearance: String = "dark",
+    val volumeKeys: Boolean = false,
+    val finishSound: Boolean = true,
+    val finishVibration: Boolean = true,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -262,6 +278,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var draftGender = "М"
     private val forecast = BatteryForecast()
     private var voiceOn = false
+    private var glovesOn = false
+    private var finishVideoOn = true
+    private var pultSeen = false
+    private var volumeKeysOn = false
+    private var finishSoundOn = true
+    private var finishVibrationOn = true
     private var spokenId = 0L
     private var tts: TextToSpeech? = null
     private var federation: String? = null
@@ -661,6 +683,98 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         saveRace()
     }
 
+    fun setDsq(id: Long, on: Boolean) {
+        if (console.setDsq(id, on)) {
+            publish()
+            saveRace()
+        }
+    }
+
+    fun swapResults(first: Long, second: Long) {
+        if (console.swapBibs(first, second)) {
+            publish()
+            saveRace()
+        }
+    }
+
+    fun removeDemoResults() {
+        console.removeDemo()
+        publish()
+        saveRace()
+    }
+
+    fun clearProtocol() {
+        console.clearResults()
+        publish()
+        saveRace()
+    }
+
+    fun protocolCsv(): String = ProtocolTable.csv(console.results)
+
+    fun sendAllSettings(lidarCm: Int?) {
+        val commands = SensorSetup.allCommands(console.modeCommands(), console.settings, lidarCm)
+        sendSequence(commands)
+        console.banner = "Отправлено настроек: ${commands.size}"
+        publish()
+    }
+
+    fun setGloves(on: Boolean) {
+        glovesOn = on
+        prefs.edit().putBoolean("gloves", on).apply()
+        publish()
+    }
+
+    fun setFinishVideo(on: Boolean) {
+        finishVideoOn = on
+        prefs.edit().putBoolean("finishVideo", on).apply()
+        publish()
+    }
+
+    fun checkVoice() {
+        setVoice(true)
+        tts?.speak("Номер 12. 31 и 25. Второе место.", TextToSpeech.QUEUE_FLUSH, null, "check")
+    }
+
+    fun setAppearance(look: ConsoleAppearance) {
+        RaceColors.appearance = look
+        prefs.edit().putString("s.appearance", look.storage).apply()
+        publish()
+    }
+
+    fun setVolumeKeys(on: Boolean) {
+        volumeKeysOn = on
+        prefs.edit().putBoolean("s.volumeKeys", on).apply()
+        publish()
+    }
+
+    fun setFinishSound(on: Boolean) {
+        finishSoundOn = on
+        prefs.edit().putBoolean("r.finishSound", on).apply()
+        publish()
+    }
+
+    fun setFinishVibration(on: Boolean) {
+        finishVibrationOn = on
+        prefs.edit().putBoolean("r.finishVibration", on).apply()
+        publish()
+    }
+
+    /** Клавиша громкости. true — съесть событие. Старт уходит только если тренировка идёт и телефон на старте. */
+    fun onVolume(up: Boolean): Boolean {
+        val act = VolumeStart.action(volumeKeysOn, trainingOpen(), console.role == PhoneRole.START, up)
+        return when (act) {
+            VolumeStart.Action.IGNORE -> false
+            VolumeStart.Action.START -> {
+                start(false)
+                true
+            }
+            VolumeStart.Action.DNF -> {
+                console.course.firstOrNull()?.bib?.let { askDnf(it) }
+                true
+            }
+        }
+    }
+
     fun dismissBanner() {
         console.banner = null
         console.warning = null
@@ -964,6 +1078,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val host = prefs.getString("host", DEFAULT_HOST).orEmpty().ifEmpty { DEFAULT_HOST }
+        if (!pultSeen && (console.pult.online || !console.pult.courseLabel().isNullOrBlank())) {
+            pultSeen = true
+            prefs.edit().putBoolean("pult.seen", true).apply()
+        }
         state.value = UiState(
             linkTitle = screenText(
                 when {
@@ -1045,6 +1163,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             logoFailed = logoFailed,
             logoStamp = logoStamp,
             summary = summaryPage,
+            shareUrl = screenText(console.announceShare),
+            gloves = glovesOn,
+            finishVideo = finishVideoOn,
+            pultSeen = pultSeen || console.pult.online || console.pult.courseLabel() != null,
+            appearance = RaceColors.appearance.storage,
+            volumeKeys = volumeKeysOn,
+            finishSound = finishSoundOn,
+            finishVibration = finishVibrationOn,
         )
         speakLatest()
     }
@@ -1154,6 +1280,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             splits = prefs.getBoolean("splits", false),
         )
         userDisconnected = prefs.getBoolean("userOff", false)
+        glovesOn = prefs.getBoolean("gloves", false)
+        finishVideoOn = prefs.getBoolean("finishVideo", true)
+        pultSeen = prefs.getBoolean("pult.seen", false)
+        volumeKeysOn = prefs.getBoolean("s.volumeKeys", false)
+        finishSoundOn = prefs.getBoolean("r.finishSound", true)
+        finishVibrationOn = prefs.getBoolean("r.finishVibration", true)
+        RaceColors.appearance = ConsoleAppearance.fromStored(prefs.getString("s.appearance", null))
         console.role = PhoneRole.fromStored(prefs.getString("s.role", null))
         console.startMac = prefs.getString("bridge.startMac", null)
         console.finishMac = prefs.getString("bridge.finishMac", null)
@@ -1789,11 +1922,32 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (newest.id <= spokenId || newest.demo) return
         spokenId = newest.id
         publishCloud()
+        if (finishSoundOn) beepFinish()
+        if (finishVibrationOn) buzzFinish()
         if (!voiceOn) return
         val pool = console.results.filter { it.seconds != null && it.competitionId == newest.competitionId && !it.demo }
         val place = pool.sortedBy { it.seconds }.indexOfFirst { it.id == newest.id }.let { if (it < 0) null else it + 1 }
         val phrase = Announcer.resultText(newest.bib, newest.seconds, newest.display, place)
         tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "finish-${newest.id}")
+    }
+
+    private fun beepFinish() {
+        runCatching {
+            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+            viewModelScope.launch {
+                delay(200)
+                tone.release()
+            }
+        }
+    }
+
+    private fun buzzFinish() {
+        val app = getApplication<Application>()
+        val vib = app.getSystemService(Vibrator::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 26) {
+            vib.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
     }
 
     private fun publishCloud() {

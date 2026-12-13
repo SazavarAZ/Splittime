@@ -405,6 +405,41 @@ class JudgeConsole(
         results.removeAll { it.id == id }
     }
 
+    /** DSQ оставляет секунды в записи, чтобы «Снять DSQ» вернуло время. № 999 в протокол не пишется. */
+    fun setDsq(id: Long, on: Boolean): Boolean {
+        if (role == PhoneRole.WATCH) return false
+        val item = results.firstOrNull { it.id == id } ?: return false
+        if (item.bib == Cmd.TRIAL_BIB) return false
+        if (on) {
+            replace(item.copy(display = "DSQ", note = "DSQ"))
+        } else {
+            val time = item.seconds?.let { TimeFormat.format(it) } ?: item.raw.ifBlank { item.display }
+            replace(item.copy(display = time, note = ""))
+        }
+        return true
+    }
+
+    /** Поменять номера двух строк протокола. Пробный номер 999 на место не встаёт. */
+    fun swapBibs(first: Long, second: Long): Boolean {
+        if (role == PhoneRole.WATCH || first == second) return false
+        val a = results.firstOrNull { it.id == first } ?: return false
+        val b = results.firstOrNull { it.id == second } ?: return false
+        if (a.bib == Cmd.TRIAL_BIB || b.bib == Cmd.TRIAL_BIB) return false
+        replace(a.copy(bib = b.bib))
+        replace(b.copy(bib = a.bib))
+        return true
+    }
+
+    fun removeDemo() {
+        if (role == PhoneRole.WATCH) return
+        results.removeAll { it.demo }
+    }
+
+    fun clearResults() {
+        if (role == PhoneRole.WATCH) return
+        results.clear()
+    }
+
     /**
      * Правка с телефона на финише. Вызывается только после разрешения судьи.
      * Идентификатор строки — UUID, тот же, что в `session.json`. Числовой id принимается тоже.

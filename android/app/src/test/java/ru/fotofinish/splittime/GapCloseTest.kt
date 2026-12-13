@@ -56,6 +56,15 @@ import ru.fotofinish.splittime.protocol.ScoreboardJob
 import ru.fotofinish.splittime.protocol.ScoreboardPlace
 import ru.fotofinish.splittime.protocol.StableReading
 import ru.fotofinish.splittime.protocol.TrainingWorkbook
+import ru.fotofinish.splittime.protocol.GuideMenu
+import ru.fotofinish.splittime.protocol.HubMenu
+import ru.fotofinish.splittime.protocol.MoreMenu
+import ru.fotofinish.splittime.protocol.PhoneRole
+import ru.fotofinish.splittime.protocol.ProtocolTable
+import ru.fotofinish.splittime.protocol.SensorSettings
+import ru.fotofinish.splittime.protocol.SensorSetup
+import ru.fotofinish.splittime.protocol.SettingsMenu
+import ru.fotofinish.splittime.protocol.VolumeStart
 import ru.fotofinish.splittime.protocol.Windows1251
 import java.nio.charset.Charset
 
@@ -628,6 +637,55 @@ class GapCloseTest {
             assertTrue(value is String)
             assertEquals("", value)
         }
+    }
+
+    @Test
+    fun menusMatchTheIphoneAndTrialBibStaysOut() {
+        assertEquals(
+            listOf("Страница для родителей", "Список спортсменов", "Статистика", "Тренировка и соревнование", "Пробный заезд", "Готовность", "Настройки"),
+            MoreMenu.tiles(false).map { it.title },
+        )
+        assertEquals("Пульт", MoreMenu.tiles(true)[6].title)
+        assertEquals(
+            listOf("Пробный заезд", "Мост и связь", "Датчик", "Часы и диагностика", "Гонка и спортсмены", "Этот телефон"),
+            SettingsMenu.before().map { it.title },
+        )
+        assertEquals(listOf("Готовность системы", "Звук и голос"), SettingsMenu.during(false).map { it.title })
+        assertEquals("Выносной пульт", SettingsMenu.during(true)[1].title)
+        assertEquals(listOf("Результаты и данные"), SettingsMenu.after().map { it.title })
+        assertEquals(
+            listOf("Инструкции", "Настройки", "Датчик", "Страница для родителей"),
+            HubMenu.tiles.map { it.title },
+        )
+        assertEquals(
+            listOf("Начало работы", "Подключение", "Тренировка и гонка", "Соревнования", "Результаты и данные", "Если что-то не так"),
+            GuideMenu.groups,
+        )
+        val withLidar = SensorSetup.allCommands(listOf("#f00", "#ah"), SensorSettings(), 300)
+        assertTrue(withLidar.containsAll(listOf("#b0", "#o1", "#j1", "#w300")))
+        assertTrue(withLidar.none { it.startsWith("#!") || it.startsWith("#i") })
+        assertTrue(SensorSetup.allCommands(listOf("#f00"), SensorSettings(), null).none { it.startsWith("#w") })
+        val csv = ProtocolTable.csv(listOf(entry(1, 1, 7, 31.25), entry(2, 2, 999, 12.0)))
+        assertTrue(csv.startsWith("Номер;Время;Режим;Примечание"))
+        assertTrue(csv.contains("7;"))
+        assertFalse(csv.contains("999"))
+        val race = JudgeConsole()
+        race.results.add(entry(1, 1, 12, 31.25))
+        assertTrue(race.setDsq(1, true))
+        assertEquals("DSQ", race.results.single().display)
+        assertEquals(31.25, race.results.single().seconds)
+        assertTrue(race.setDsq(1, false))
+        assertEquals(TimeFormat.format(31.25), race.results.single().display)
+        race.results.add(entry(2, 2, 999, 10.0))
+        assertFalse(race.setDsq(2, true))
+        assertFalse(race.swapBibs(1, 2))
+        race.role = PhoneRole.WATCH
+        assertFalse(race.setDsq(1, true))
+        assertEquals(VolumeStart.Action.IGNORE, VolumeStart.action(false, true, true, true))
+        assertEquals(VolumeStart.Action.IGNORE, VolumeStart.action(true, false, true, true))
+        assertEquals(VolumeStart.Action.IGNORE, VolumeStart.action(true, true, false, true))
+        assertEquals(VolumeStart.Action.START, VolumeStart.action(true, true, true, true))
+        assertEquals(VolumeStart.Action.DNF, VolumeStart.action(true, true, true, false))
     }
 
     private fun entry(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(
