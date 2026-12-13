@@ -49,4 +49,22 @@ class LinkTest {
         client.close()
         server.close()
     }
+
+    @Test
+    fun missingWifiCallbackStillOpensTheSocket() {
+        val server = ServerSocket(0)
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val ready = CountDownLatch(1)
+        val link = BridgeLink(scope, bindWifi = true) { null }
+        link.listener = { event ->
+            if (event is BridgeLink.Event.Ready) ready.countDown()
+        }
+        link.connect("127.0.0.1", server.localPort)
+        val client = server.accept()
+        assertTrue(ready.await(3, TimeUnit.SECONDS))
+        link.disconnect()
+        scope.cancel()
+        client.close()
+        server.close()
+    }
 }

@@ -269,7 +269,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val wifiHold = WifiHold(app) {
         viewModelScope.launch(Dispatchers.Main.immediate) { refreshWifiLink("телефон снова в сети Wi-Fi") }
     }
-    private val link = BridgeLink(viewModelScope, bindWifi = true) { wifiHold.network }
+    private val link = BridgeLink(viewModelScope, bindWifi = true) { wifiHold.current() }
     private val ble = BleUart(app) { event ->
         viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
     }

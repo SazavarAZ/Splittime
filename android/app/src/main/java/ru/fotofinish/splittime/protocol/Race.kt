@@ -254,7 +254,6 @@ class JudgeConsole(
     fun readyCommands(): List<Pair<Long, String>> {
         val out = ArrayList<Pair<Long, String>>()
         if (password.isNotEmpty() && password != rejectedPassword) {
-            authRetried = true
             out += 600L to "@auth $password"
         }
         out += 1000L to "@status"
