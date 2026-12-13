@@ -84,6 +84,7 @@ import ru.fotofinish.splittime.protocol.StartTools
 import ru.fotofinish.splittime.protocol.LineEnding
 import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolEntry
+import ru.fotofinish.splittime.protocol.countsOnBoard
 import ru.fotofinish.splittime.protocol.RaceVariant
 import ru.fotofinish.splittime.protocol.ReadinessCheck
 import ru.fotofinish.splittime.protocol.SensorSettings
@@ -388,7 +389,17 @@ private fun TrainingScreen(
         }
         if (ui.variant == RaceVariant.PARALLEL && ui.lanes.isNotEmpty()) {
             Text("Дорожки", color = RaceColors.secondary, fontSize = 12.sp)
-            ui.lanes.forEach { Text(it, color = RaceColors.text, fontSize = 16.sp) }
+            Text("Наберите номер и нажмите «Номер» у дорожки.", color = RaceColors.secondary, fontSize = 13.sp)
+            ui.lanes.forEachIndexed { index, label ->
+                val lane = ui.laneIds.getOrNull(index) ?: (index + 1)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(label, color = RaceColors.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    SmallAction("Номер", RaceColors.accent) {
+                        val bib = ui.entry.toIntOrNull() ?: return@SmallAction
+                        vm.setLaneBib(lane, bib)
+                    }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallAction("Следующий заезд", RaceColors.accent) { vm.nextHeat() }
             }
@@ -1655,7 +1666,7 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
 
 private fun finishRule(variant: RaceVariant): String = when (variant) {
     RaceVariant.TURN -> "финиш — первому стартовавшему"
-    RaceVariant.PARALLEL -> "финиш — по дорожке (разбор дорожек не сделан)"
+    RaceVariant.PARALLEL -> "финиш — по дорожке"
     RaceVariant.SKI, RaceVariant.TIME_TRIAL -> "финиш — тому, кто ушёл со старта"
     RaceVariant.SHUTTLE, RaceVariant.SHORT_TRACK -> "финиш — по времени старта"
 }
@@ -1669,8 +1680,9 @@ private fun courseLabel(s: Starter, course: List<Starter>, now: Long): String {
 }
 
 private fun placeOf(row: ProtocolEntry, all: List<ProtocolEntry>): Int? {
+    if (!row.countsOnBoard()) return null
     val seconds = row.seconds ?: return null
-    return all.mapNotNull { it.seconds }.count { it < seconds - 0.005 } + 1
+    return all.filter { it.countsOnBoard() }.mapNotNull { it.seconds }.count { it < seconds - 0.005 } + 1
 }
 
 @Composable

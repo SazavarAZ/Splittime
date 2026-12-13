@@ -49,7 +49,9 @@ import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.Competition
 import ru.fotofinish.splittime.protocol.CompetitionRules
 import ru.fotofinish.splittime.protocol.DEFAULT_HOST
+import ru.fotofinish.splittime.protocol.DemoFinish
 import ru.fotofinish.splittime.protocol.DemoSensor
+import ru.fotofinish.splittime.protocol.QueueAdvance
 import ru.fotofinish.splittime.protocol.EditorAccess
 import ru.fotofinish.splittime.protocol.ExternalSensor
 import ru.fotofinish.splittime.protocol.FederationProtocol
@@ -217,6 +219,7 @@ data class UiState(
     val voiceCall: Boolean = true,
     val intervalBeeps: Boolean = true,
     val liveBoard: Boolean = true,
+    val laneIds: List<Int> = emptyList(),
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -272,6 +275,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var entry = ""
+    private var orderBeforeStart: List<Int>? = null
+    private var nextBeforeStart: Int? = null
     private var passwordDraft = ""
     private var pendingSetPass: String? = null
     private var userDisconnected = false
@@ -471,9 +476,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             is StartOutcome.Send -> {
-                if (entry.isEmpty() && roster.nextBib(console.course.map { it.bib }.toSet()) == null) {
-                    prefs.edit().putInt("race.nextBib", (bib + 1).coerceIn(1, 998)).apply()
-                }
+                orderBeforeStart = roster.order
+                nextBeforeStart = storedNextBib()
+                val advanced = QueueAdvance.afterStart(roster, bib)
+                prefs.edit().putInt("race.nextBib", advanced).apply()
+                saveRoster()
                 entry = ""
                 val bypass = pultOverride
                 pultOverride = false
@@ -522,7 +529,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (console.demo) cancelDemoAt(bib)
         val cmds = console.recordDnf(bib)
         if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
-        scheduleIdleReset()
+        if (cmds.none { it == Cmd.reset }) scheduleIdleReset()
         publish()
         saveRace()
     }
@@ -539,7 +546,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (console.demo) cancelDemoAt(bib)
         val cmds = console.didNotStart(bib)
         sendSequence(cmds)
-        scheduleIdleReset()
+        if (cmds.none { it == Cmd.reset }) scheduleIdleReset()
         publish()
         saveRace()
     }
@@ -553,7 +560,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             console.banner = "Финиш записан на этом телефоне. В обмене телефонов отдельного финиша нет, на датчик команда не уходит."
         } else {
             if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
-            scheduleIdleReset()
+            if (cmds.none { it == Cmd.reset }) scheduleIdleReset()
         }
         publish()
         saveRace()
@@ -561,7 +568,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun undo() {
         resetJob?.cancel()
+        val wasStart = console.undoText?.startsWith("Старт") == true
         val cmds = console.undo()
+        if (wasStart) {
+            orderBeforeStart?.let { roster.rememberOrder(it) }
+            nextBeforeStart?.let { prefs.edit().putInt("race.nextBib", it).apply() }
+            saveRoster()
+        }
         sendSequence(cmds)
         publish()
         saveRace()
@@ -1099,17 +1112,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                     delay(750)
                     if (!console.demo) return@launch
                     console.ingest(DemoSensor.startLine(number, System.currentTimeMillis()))
-                    val runMs = Random.nextLong(25_000, 45_000)
-                    val id = System.nanoTime()
-                    val job = viewModelScope.launch {
-                        delay(runMs)
-                        if (!console.demo || demoRuns.none { it.id == id }) return@launch
-                        demoRuns.removeAll { it.id == id }
-                        console.ingest(TimeFormat.demoFin(runMs / 1000.0))
-                        publish()
-                        saveRace()
+                    val range = DemoFinish.rangeMs(console.variant)
+                    val count = DemoFinish.perStart(console.variant, console.heat.laneCount)
+                    repeat(count) {
+                        val runMs = Random.nextLong(range.first, range.last + 1)
+                        val id = System.nanoTime() + it
+                        val job = viewModelScope.launch {
+                            delay(runMs)
+                            if (!console.demo || demoRuns.none { run -> run.id == id }) return@launch
+                            demoRuns.removeAll { run -> run.id == id }
+                            console.ingest(TimeFormat.demoFin(runMs / 1000.0))
+                            publish()
+                            saveRace()
+                        }
+                        demoRuns += DemoRun(id, job)
                     }
-                    demoRuns += DemoRun(id, job)
                 }
                 DemoSensor.Kind.RESET -> {
                     cancelDemo()
@@ -1122,6 +1139,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 DemoSensor.Kind.BATTERY -> console.ingest("Vbat= 3.92")
                 DemoSensor.Kind.VERSION -> console.ingest("ver=3.3")
                 DemoSensor.Kind.QUERY -> console.ingest("z: !=0001_i=1-2_ver=3.3_b=0_Vbat=3.92_n=0_p=6_o=1_h=2_f=0_a=h")
+                DemoSensor.Kind.ID -> console.ingest(DemoSensor.ID_REPLY)
                 DemoSensor.Kind.BRIDGE -> console.ingest("@err в демо-режиме моста нет")
                 DemoSensor.Kind.OK -> console.ingest("Ok")
             }
@@ -1241,6 +1259,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 val mark = lane.text ?: "ждёт"
                 "${console.heat.name(lane.id)} № ${Cmd.pad(lane.bib, 3)} · $mark"
             },
+            laneIds = console.heat.lanes.map { it.id },
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
             standings = screenText(standingsText()),
             operatorAsk = console.operatorRequest,

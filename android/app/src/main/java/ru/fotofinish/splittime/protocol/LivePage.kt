@@ -107,7 +107,7 @@ object LivePage {
     }
 
     private fun ranked(items: List<ProtocolEntry>, name: (Int) -> String): List<String> {
-        val people = items.filter { it.bib != null && it.seconds != null }
+        val people = items.filter { it.bib != null && it.countsOnBoard() }
             .groupBy { it.bib!! }
             .map { (bib, rows) -> bib to rows.minOf { it.seconds!! } to rows.size }
             .sortedBy { it.first.second }
@@ -165,7 +165,7 @@ object LivePage {
         }
         val places = HashMap<Int, Int>()
         current.map { it.mode }.toSet().forEach { mode ->
-            val people = current.filter { it.mode == mode && it.bib != null && it.seconds != null }
+            val people = current.filter { it.mode == mode && it.bib != null && it.countsOnBoard() }
                 .groupBy { it.bib!! }
                 .map { (bib, rows) -> bib to rows.minOf { it.seconds!! } }
                 .sortedBy { it.second }
@@ -180,6 +180,7 @@ object LivePage {
             if (row.mode !in modes || row.demo) continue
             val bib = row.bib ?: continue
             year(bib)?.let { years[bib] = it }
+            if (!row.countsOnBoard()) continue
             val seconds = row.seconds ?: continue
             val key = bounds.seasonKey(row.at) + "|" + row.mode
             val prev = perDay[bib]?.get(key) ?: Double.POSITIVE_INFINITY

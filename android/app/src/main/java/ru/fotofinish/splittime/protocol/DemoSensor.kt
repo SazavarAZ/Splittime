@@ -10,7 +10,9 @@ import java.util.Locale
  * `#t` с временем суток — постановка часов, старт не открывает.
  */
 object DemoSensor {
-    enum class Kind { SYNC, RESET, DNF, BATTERY, VERSION, QUERY, OK, BRIDGE }
+    const val ID_REPLY = "i=1-2"
+
+    enum class Kind { SYNC, RESET, DNF, BATTERY, VERSION, QUERY, ID, OK, BRIDGE }
 
     fun kind(cmd: String): Kind = when (cmd.trim()) {
         Cmd.sync -> Kind.SYNC
@@ -19,6 +21,7 @@ object DemoSensor {
         Cmd.battery -> Kind.BATTERY
         Cmd.version -> Kind.VERSION
         Cmd.query -> Kind.QUERY
+        "?i" -> Kind.ID
         else -> if (cmd.trim().startsWith("@")) Kind.BRIDGE else Kind.OK
     }
 

@@ -38,7 +38,13 @@ data class Starter(
     fun allMarks(): List<Long> = listOfNotNull(crossedAt) + marks
 }
 
-data class Ghost(val bib: Int, val crossedAt: Long, val byPult: Boolean = false)
+data class Ghost(
+    val bib: Int,
+    val crossedAt: Long,
+    val byPult: Boolean = false,
+    /** Снял наблюдатель: «#u» шлёт ведущий, этот телефон команду не посылает. */
+    val byLeader: Boolean = false,
+)
 
 data class ProtocolEntry(
     val id: Long,
@@ -58,6 +64,12 @@ data class ProtocolEntry(
     val competitionId: String? = null,
     /** Тот же идентификатор, что iPhone кладёт в `RaceResult.id` и что другие телефоны возвращают в правке. */
     val uuid: String? = null,
+    /** Секунды по часам телефона от старта до финиша. Расхождение с датчиком помечает «Проверить». */
+    val backup: Double? = null,
+    /** Текст до DSQ: время остаётся в `seconds`, показ заменяется на DSQ. */
+    val dsqFrom: String? = null,
+    val dsqReason: String? = null,
+    val splits: List<Double>? = null,
 )
 
 data class PersistedRace(
@@ -135,8 +147,15 @@ class JudgeConsole(
     val trial = TrialRun()
     val heat = ParallelHeat()
     var competition: Competition? = null
-    /** Момент последнего старта для отсчёта интервала. Как `RaceSession.lastStartAt`: кнопка «СТАРТ» и строка `Start`. */
+    /** Момент последнего старта для отсчёта интервала. Как `RaceSession.lastStartAt`: кнопка, строка `Start`, пульт. */
     var lastIntervalStart: Long? = null
+    /** Номер в блоке «СТАРТ». Пустая трасса (не лыжи и не параллель) отдаёт финиш ему. */
+    var currentBib: Int = 1
+    /** Поправка хода часов датчика, млн⁻¹. 0 — выключена. Как `ClockCorrection.ppm`. */
+    var clockPpm: Double = 0.0
+    /** Номер датчика до шорт-трека. «Включить лыжи» возвращает его командой `#i`. */
+    var sensorNumBeforeShort: Int? = null
+    var sensorTotalBeforeShort: Int? = null
     var operatorRequest: String? = null
     var bridgePhones: Int = 1
     var logLast: Int = 0
@@ -164,7 +183,12 @@ class JudgeConsole(
     private var stray: Pair<Long, Set<Int>>? = null
     private var disownedArm: Int? = null
     private val skipSensorDnfUntil = ArrayDeque<Long>()
+    /** Ответ «DNF» на «#u» пульта ждём 60 с, не 6. */
+    private val pultDnfUntil = ArrayDeque<Long>()
     private val recentlyFinished = ArrayDeque<Pair<Starter, Long>>()
+    /** DNF и «Не стартовал» за 30 минут: в список соперников финиша не входят и на трассу не возвращаются. */
+    private val recentlyRemoved = ArrayDeque<Pair<Int, Long>>()
+    private val pendingSplits = ArrayList<Double>()
     private val seenPultFinishes = ArrayDeque<Pair<String, Long>>()
     private val delay = LineDelay(delayStore)
     private var pendingLog = false
@@ -279,6 +303,13 @@ class JudgeConsole(
         if (bib <= 0) return StartOutcome.Rejected("Введите номер")
         if (bib == Cmd.TRIAL_BIB) return StartOutcome.Rejected("№ 999 — номер пробного заезда, спортсмену его давать нельзя")
         if (bib > 998) return StartOutcome.Rejected("Номер от 1 до 998")
+        val meet = competition
+        if (meet != null && !meet.ended) {
+            val used = CompetitionRules.usedAttempts(results, meet.id, bib)
+            if (used >= meet.attempts) {
+                return StartOutcome.Rejected("№ ${Cmd.pad(bib, 3)} уже использовал все попытки")
+            }
+        }
         val now = clock()
         if (!force && now - lastStartTap < 1200) return StartOutcome.Rejected("Подождите секунду — прошлый старт ещё взводится")
         if (!force && now < startSendingUntil) return StartOutcome.Rejected("Команды прошлого старта ещё уходят")
@@ -300,6 +331,7 @@ class JudgeConsole(
         lastStartTap = now
         course.removeAll { it.bib == bib }
         course.add(Starter(bib, now, null))
+        currentBib = bib
         lastIntervalStart = now
         gateArmedForNobody = false
         if (disownedArm == bib) disownedArm = null
@@ -344,9 +376,13 @@ class JudgeConsole(
         rememberUndo("DNF № ${Cmd.pad(bib, 3)}", Undo.Kind.RESULT, bib, resultId = null)
         val now = clock()
         val id = addResult(now, bib, null, "DNF", "DNF $bib $now", manual = true, note = "", bridgeSeq = null)
+        if (variant == RaceVariant.PARALLEL) {
+            val lane = heat.recordDnf(id, "DNF", bib)
+            if (lane != null) replace(results.first { it.id == id }.copy(lane = lane, laneName = heat.name(lane)))
+        }
         undo = undo?.copy(resultId = id)
         val send = releaseSensor(s, recordOnSensorDnf = false)
-        removeFromCourse(bib, clock())
+        dropFromCourse(bib, clock())
         return send + ghostsToDrop()
     }
 
@@ -355,7 +391,7 @@ class JudgeConsole(
         val s = course.firstOrNull { it.bib == bib } ?: return emptyList()
         rememberUndo("Убран № ${Cmd.pad(bib, 3)}", Undo.Kind.RESULT, bib, resultId = null)
         val send = releaseSensor(s, recordOnSensorDnf = false, started = false)
-        removeFromCourse(bib, clock())
+        dropFromCourse(bib, clock())
         return send + ghostsToDrop()
     }
 
@@ -400,6 +436,9 @@ class JudgeConsole(
         stray = null
         disownedArm = null
         skipSensorDnfUntil.clear()
+        pultDnfUntil.clear()
+        recentlyFinished.clear()
+        recentlyRemoved.clear()
         return if (send) listOf(Cmd.reset) else emptyList()
     }
 
@@ -409,15 +448,17 @@ class JudgeConsole(
     }
 
     /** DSQ оставляет секунды в записи, чтобы «Снять DSQ» вернуло время. № 999 в протокол не пишется. */
-    fun setDsq(id: Long, on: Boolean): Boolean {
+    fun setDsq(id: Long, on: Boolean, reason: String? = null): Boolean {
         if (role == PhoneRole.WATCH) return false
         val item = results.firstOrNull { it.id == id } ?: return false
         if (item.bib == Cmd.TRIAL_BIB) return false
         if (on) {
-            replace(item.copy(display = "DSQ", note = "DSQ"))
+            val why = reason?.trim()?.takeIf { it.isNotEmpty() }
+            val from = if (item.display.equals("DSQ", ignoreCase = true)) item.dsqFrom else item.display
+            replace(item.copy(display = "DSQ", dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
         } else {
-            val time = item.seconds?.let { TimeFormat.format(it) } ?: item.raw.ifBlank { item.display }
-            replace(item.copy(display = time, note = ""))
+            val time = item.dsqFrom ?: item.seconds?.let { TimeFormat.format(it) } ?: item.raw.ifBlank { item.display }
+            replace(item.copy(display = time, dsqFrom = null, dsqReason = null, note = ""))
         }
         return true
     }
@@ -455,10 +496,22 @@ class JudgeConsole(
         if (text.isEmpty()) return false
         val upper = text.uppercase()
         val status = upper in setOf("DNF", "DNS", "DSQ")
-        val seconds = if (status) null else TimeFormat.seconds(text) ?: return false
+        val seconds = if (status && upper != "DSQ") null else if (upper == "DSQ") item.seconds else TimeFormat.seconds(text) ?: return false
         val display = if (status) upper else TimeFormat.format(seconds!!)
         val note = listOf(item.note, "изменено вручную").filter { it.isNotEmpty() }.distinct().joinToString("; ")
-        replace(item.copy(bib = bib, seconds = if (status) null else seconds, display = display, manual = true, note = note))
+        val from = if (upper == "DSQ" && !item.display.equals("DSQ", ignoreCase = true)) item.display else item.dsqFrom
+        replace(
+            item.copy(
+                bib = bib,
+                seconds = seconds,
+                display = display,
+                manual = true,
+                note = note,
+                dsqFrom = if (upper == "DSQ") from else null,
+                dsqReason = if (upper == "DSQ") item.dsqReason else null,
+            ),
+        )
+        if (bib != item.bib) bibEdited(item.bib, bib, item.at, item.seconds)
         return true
     }
 
@@ -473,9 +526,11 @@ class JudgeConsole(
                 val item = findResult(edit.id) ?: return false
                 val bib = edit.bib ?: return false
                 if (bib !in 1..998) return false
+                val old = item.bib
                 replace(item.copy(bib = bib, note = edit.by.let { by ->
                     listOf(item.note, "номер с финиша${if (by.isBlank()) "" else " · $by"}").filter { it.isNotEmpty() }.joinToString("; ")
                 }))
+                bibEdited(old, bib, item.at, item.seconds)
                 true
             }
             "ok" -> {
@@ -497,8 +552,11 @@ class JudgeConsole(
             }
             "dsq" -> {
                 val item = findResult(edit.id) ?: return false
-                val why = edit.reason?.trim().orEmpty().ifEmpty { "без причины" }
-                replace(item.copy(note = "DSQ: $why"))
+                val why = edit.reason?.trim()?.takeIf { it.isNotEmpty() }
+                val from = if (item.display.equals("DSQ", ignoreCase = true)) item.dsqFrom else item.display
+                replace(item.copy(display = "DSQ", dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
+                val lane = heat.lanes.firstOrNull { it.resultId == item.id }
+                if (lane != null) heat.record(item.id, item.seconds, "DSQ", lane.id)
                 true
             }
             else -> false
@@ -540,6 +598,7 @@ class JudgeConsole(
         val at = clock() - ((ageSeconds ?: 0.0) * 1000).toLong()
         course.removeAll { it.bib == bib }
         course.add(Starter(bib, at, at))
+        lastIntervalStart = at
     }
 
     private fun mergePultCourse(items: List<Pair<Int, Int>>) {
@@ -551,6 +610,7 @@ class JudgeConsole(
             if (now - at >= COURSE_MAX_AGE_S * 1000) continue
             if (results.any { it.bib == bib && it.at >= at - 2_000 }) continue
             if (recentlyFinished.any { it.first.bib == bib && it.second > at }) continue
+            if (recentlyRemoved.any { it.first == bib && now - it.second <= 1_800_000 && it.second > at }) continue
             val starter = Starter(bib, at, at)
             val index = course.indexOfFirst { (it.crossedAt ?: it.armedAt) > at }.let { if (it < 0) course.size else it }
             course.add(index, starter)
@@ -561,16 +621,17 @@ class JudgeConsole(
         val starter = course.firstOrNull { it.bib == bib } ?: return
         val deferred = pult.firmware == null || pultVersionAtLeast(pult.firmware, 2, 3)
         if (variant == RaceVariant.TURN && !demo && starter.crossedAt != null) {
-            if (!deferred || sensorHead() == bib) {
-                skipSensorDnfUntil.addLast(clock() + 6_000)
-            } else {
+            val head = sensorHead() == bib
+            if (deferred && !head) {
                 ghosts.removeAll { it.bib == bib }
                 ghosts += Ghost(bib, starter.crossedAt, byPult = true)
+            } else {
+                pultDnfUntil.addLast(clock() + 60_000)
             }
         }
         val now = clock()
         addResult(now, bib, null, "DNF", "DNF pult $bib $now", manual = true, note = "пульт", bridgeSeq = null)
-        removeFromCourse(bib, now)
+        dropFromCourse(bib, now)
     }
 
     private fun acceptPultFinish(bib: Int, result: String) {
@@ -631,6 +692,10 @@ class JudgeConsole(
     fun modeCommands(variant: RaceVariant = this.variant, settings: SensorSettings = this.settings): List<String> {
         val list = ArrayList<String>()
         if (variant == RaceVariant.SHORT_TRACK) list += Cmd.sensorId(1, 1)
+        else if (needsSensorRestore(variant, settings)) {
+            val (num, total) = restoreSensorId()
+            list += Cmd.sensorId(num, total)
+        }
         list += Cmd.mode(variant.timerMode)
         if (variant == RaceVariant.SKI) {
             list += Cmd.auto(false)
@@ -648,8 +713,33 @@ class JudgeConsole(
             banner = "На трассе есть спортсмены — режим датчику не меняю"
             return emptyList()
         }
+        val commands = modeCommands()
+        commitSensorId()
         lastAppliedMode = variant.timerMode
-        return modeCommands()
+        return commands
+    }
+
+    /** Шорт-трек оставил «№ 1 из 1». Другой режим возвращает номер, который был до него. */
+    fun needsSensorRestore(variant: RaceVariant = this.variant, settings: SensorSettings = this.settings): Boolean =
+        variant != RaceVariant.SHORT_TRACK && (settings.sensorTotal == 1 || sensorConfig?.total == 1)
+
+    fun restoreSensorId(): Pair<Int, Int> {
+        val total = maxOf(2, sensorTotalBeforeShort ?: 2)
+        val num = minOf(sensorNumBeforeShort ?: 1, total)
+        return num to total
+    }
+
+    private fun commitSensorId() {
+        if (variant == RaceVariant.SHORT_TRACK) {
+            if (settings.sensorTotal != 1) {
+                sensorNumBeforeShort = settings.sensorNum
+                sensorTotalBeforeShort = settings.sensorTotal
+            }
+            settings = settings.copy(sensorNum = 1, sensorTotal = 1)
+        } else if (settings.sensorTotal == 1 || sensorConfig?.total == 1) {
+            val (num, total) = restoreSensorId()
+            settings = settings.copy(sensorNum = num, sensorTotal = total)
+        }
     }
 
     fun nextFinisher(): Int? =
@@ -847,6 +937,7 @@ class JudgeConsole(
         if (bib <= 0 || variant == RaceVariant.SHORT_TRACK || variant == RaceVariant.PARALLEL) return
         if (course.any { it.bib == bib }) return
         if (recentlyFinished.any { it.first.bib == bib && it.second > at }) return
+        if (recentlyRemoved.any { it.first == bib && clock() - it.second <= 1_800_000 && it.second > at }) return
         val starter = Starter(bib, at, at)
         val index = course.indexOfFirst { (it.crossedAt ?: it.armedAt) > at }.let { if (it < 0) course.size else it }
         course.add(index, starter)
@@ -901,7 +992,11 @@ class JudgeConsole(
         when (val reply = SensorReply.parse(line)) {
             is SensorReply.Finish -> return onFinish(line, reply.seconds, arrived, unsure, bridgeSeq, explicit = true)
             is SensorReply.Start -> return onStart(line, reply.number, arrived, seenAt, learn = !fromJournal)
-            is SensorReply.Split -> return emptyList()
+            is SensorReply.Split -> {
+                val alone = variant == RaceVariant.TIME_TRIAL || (variant != RaceVariant.PARALLEL && course.size <= 1)
+                if (alone && pendingSplits.none { abs(it - reply.seconds) < 0.0005 }) pendingSplits += reply.seconds
+                return emptyList()
+            }
             is SensorReply.Config -> {
                 sensorConfig = reply.config
                 rememberSensors()
@@ -933,12 +1028,19 @@ class JudgeConsole(
             lastStartLineAt = seenAt
             return emptyList()
         }
+        val waiting = course.any { it.crossedAt == null && !it.passedOver }
         if (variant == RaceVariant.TURN && number != null) {
             val idx = course.indexOfLast { it.bib == number && it.crossedAt == null && !it.passedOver }
             if (idx >= 0) markCrossed(idx, crossed) else {
                 course.removeAll { it.bib == number }
                 course.add(Starter(number, crossed, crossed))
             }
+            lastIntervalStart = crossed
+        } else if (!waiting && !gateArmedForNobody && number != null && number != Cmd.TRIAL_BIB &&
+            (pult.waitingGate == number || pult.queue.any { it.bib == number })
+        ) {
+            addMissedStart(number, crossed)
+            lastIntervalStart = crossed
         } else {
             sensorStarted(crossed)
         }
@@ -983,8 +1085,27 @@ class JudgeConsole(
             val cmd = lastSensorCommand
             if (cmd != null && ResultDetector.isServiceCommand(cmd) && clock() - lastSensorCommandAt < 3000) return emptyList()
         }
+        val shown = if (demo) seconds else ClockCorrection.apply(seconds, clockPpm)
+        val display = TimeFormat.format(shown)
+        if (observer && variant != RaceVariant.TURN) {
+            addResult(arrived, null, shown, display, line, false, "", bridgeSeq, splits = takeSplits(seconds))
+            return emptyList()
+        }
         if (variant == RaceVariant.TURN) takeGhostFinish(seconds, arrived)
         if (variant == RaceVariant.PARALLEL) {
+            val startAt = arrived - (seconds * 1000).toLong()
+            if (bridgeSeq == null && heat.belongsToPrevious(startAt)) {
+                val late = heat.previousLane(line)
+                val lateBib = late?.takeIf { it.resultId == null }?.bib?.takeIf { it > 0 }
+                val lateNote = if (lateBib == null) {
+                    "финиш прошлого заезда пришёл после «Старт готов», у дорожки уже было время — номер не поставлен"
+                } else {
+                    "финиш прошлого заезда пришёл после «Старт готов»"
+                }
+                val id = addResult(arrived, lateBib, shown, display, line, false, lateNote, bridgeSeq, lane = late?.id, laneName = late?.let { heat.name(it.id) }, splits = takeSplits(seconds))
+                if (late != null && late.resultId == null) heat.recordPrevious(id, shown, display, late.id)
+                return emptyList()
+            }
             val lane = if (bridgeSeq != null) {
                 ParallelHeat.journalLane(line, fresh = clock() - arrived < 600_000, variant = variant, heat = heat)
             } else {
@@ -996,8 +1117,8 @@ class JudgeConsole(
                 heat.laneIsFromSensor(line) -> heat.name(lane)
                 else -> heat.name(lane) + " — первая свободная"
             }
-            val id = addResult(arrived, bib, seconds, TimeFormat.format(seconds), line, false, note, bridgeSeq, lane = lane, laneName = lane?.let { heat.name(it) })
-            if (lane != null) heat.record(id, seconds, TimeFormat.format(seconds), lane)
+            val id = addResult(arrived, bib, shown, display, line, false, note, bridgeSeq, lane = lane, laneName = lane?.let { heat.name(it) }, splits = takeSplits(seconds))
+            if (lane != null) heat.record(id, shown, display, lane)
             if (bib != null) finishRemove(bib, arrived)
             return emptyList()
         }
@@ -1009,13 +1130,22 @@ class JudgeConsole(
                 at = late.finishedAt
             }
         }
-        val bib = if (variant == RaceVariant.SKI) match.bib else match.bib
+        val fromQueue = match.bib
+        val bib = when (variant) {
+            RaceVariant.SKI -> fromQueue
+            else -> fromQueue ?: currentBib.takeIf { it in 1..998 }
+        }
         var note = ""
-        if (bib != null && (match.ambiguous || match.guessed)) note = match.note.orEmpty()
-        if (bib == null && variant != RaceVariant.SKI && variant != RaceVariant.PARALLEL) note = CURRENT_NOTE
+        if (fromQueue != null && (match.ambiguous || match.guessed)) note = match.note.orEmpty()
+        if (fromQueue == null && bib != null && variant != RaceVariant.SKI) note = CURRENT_NOTE
         if (takeStray(bib)) note = listOf(note, STRAY).filter { it.isNotEmpty() }.joinToString("; ")
-        addResult(at, bib, seconds, TimeFormat.format(seconds), line, manual = false, note = note, bridgeSeq = bridgeSeq)
-        if (bib == null) return emptyList()
+        val starter = bib?.let { b -> course.firstOrNull { it.bib == b } }
+        val backup = if (!demo) BackupTime.runTime(starter?.crossedAt, at) else null
+        if (backup != null && BackupTime.isSuspicious(shown, backup)) {
+            note = listOf(note, CHECK_MARK).filter { it.isNotEmpty() }.joinToString("; ")
+        }
+        addResult(at, bib, shown, display, line, manual = false, note = note, bridgeSeq = bridgeSeq, backup = backup, splits = takeSplits(seconds))
+        if (fromQueue == null || bib == null) return emptyList()
         if (variant == RaceVariant.SHORT_TRACK) {
             lap(bib, at)
             return emptyList()
@@ -1050,14 +1180,16 @@ class JudgeConsole(
                 return Match(best.first, true, false, ambiguous, note)
             }
         }
-        val next = if (variant == RaceVariant.SHORT_TRACK && runTime != null && runTime > 0) {
+        val recent = if (variant == RaceVariant.SHORT_TRACK && runTime != null && runTime > 0) {
             val limit = now - (runTime * 1000).toLong() + MATCH_MS
             course.mapNotNull { s -> s.allMarks().filter { it <= limit }.maxOrNull()?.let { s.bib to it } }
                 .maxByOrNull { it.second }?.first
         } else {
-            nextFinisher()
+            null
         }
-        val guessed = (had && next != null) || (variant == RaceVariant.SHORT_TRACK && next != null && !had)
+        if (recent != null) return Match(recent, false, true, false, GUESS)
+        val next = nextFinisher()
+        val guessed = had && next != null
         return Match(next, false, guessed, false, if (guessed) GUESS else null)
     }
 
@@ -1096,7 +1228,9 @@ class JudgeConsole(
 
     private fun finishedRival(expected: Long, myDiff: Long, except: Int): Int? {
         if (variant == RaceVariant.SHORT_TRACK) return null
-        return recentlyFinished.mapNotNull { (s, _) ->
+        val now = clock()
+        val fresh = recentlyFinished.filter { now - it.second <= 1_800_000 }
+        return fresh.mapNotNull { (s, _) ->
             if (s.bib == except) return@mapNotNull null
             val marks = s.allMarks()
             if (marks.none { expected - it > 0 }) return@mapNotNull null
@@ -1116,8 +1250,9 @@ class JudgeConsole(
     }
 
     private fun releaseSensor(s: Starter, recordOnSensorDnf: Boolean, started: Boolean = true): List<String> {
+        val alone = course.size <= 1
         if (demo || variant != RaceVariant.TURN) {
-            // Сброс «#c», когда на трассе больше никого, шлёт экран через 5,5 с — чтобы «Отменить» успела вернуть спортсмена.
+            if (!demo && variant != RaceVariant.TURN && alone && resetAllowed() && !observer) return listOf(Cmd.reset)
             if (!started && s.crossedAt != null) {
                 stray = s.crossedAt to course.filter { it.crossedAt != null && it.bib != s.bib }.map { it.bib }.toSet()
             } else if (!started && s.crossedAt == null && course.lastOrNull { it.crossedAt == null && !it.passedOver }?.bib == s.bib) {
@@ -1128,7 +1263,7 @@ class JudgeConsole(
         if (s.crossedAt != null) {
             if (observer) {
                 ghosts.removeAll { it.bib == s.bib }
-                ghosts += Ghost(s.bib, s.crossedAt)
+                ghosts += Ghost(s.bib, s.crossedAt, byLeader = true)
                 return emptyList()
             }
             if (sensorHead() == s.bib) {
@@ -1155,9 +1290,14 @@ class JudgeConsole(
             val head = sensorHead() ?: break
             val g = ghosts.indexOfFirst { it.bib == head }
             if (g < 0) break
-            val ghost = ghosts.removeAt(g)
-            skipSensorDnfUntil.addLast(clock() + 6_000)
-            if (!ghost.byPult) cmds += Cmd.dnf
+            val ghost = ghosts[g]
+            if (ghost.byLeader) break
+            ghosts.removeAt(g)
+            if (ghost.byPult) pultDnfUntil.addLast(clock() + 60_000)
+            else {
+                skipSensorDnfUntil.addLast(clock() + 6_000)
+                cmds += Cmd.dnf
+            }
         }
         return cmds
     }
@@ -1185,9 +1325,16 @@ class JudgeConsole(
     private fun consumeSkipDnf(): Boolean {
         val now = clock()
         while (skipSensorDnfUntil.isNotEmpty() && skipSensorDnfUntil.first() < now) skipSensorDnfUntil.removeFirst()
-        if (skipSensorDnfUntil.isEmpty()) return false
-        skipSensorDnfUntil.removeFirst()
-        return true
+        if (skipSensorDnfUntil.isNotEmpty()) {
+            skipSensorDnfUntil.removeFirst()
+            return true
+        }
+        while (pultDnfUntil.isNotEmpty() && pultDnfUntil.first() < now) pultDnfUntil.removeFirst()
+        if (pultDnfUntil.isNotEmpty()) {
+            pultDnfUntil.removeFirst()
+            return true
+        }
+        return false
     }
 
     private fun consumeHeadGhost(): Boolean {
@@ -1201,9 +1348,23 @@ class JudgeConsole(
     private fun finishRemove(bib: Int, at: Long) {
         val s = course.firstOrNull { it.bib == bib }
         if (s != null) {
+            recentlyFinished.removeAll { it.first.bib == bib || at - it.second > 1_800_000 }
             recentlyFinished.addLast(s to at)
             while (recentlyFinished.size > 40) recentlyFinished.removeFirst()
         }
+        leaveCourse(bib)
+    }
+
+    /** DNF и «Не стартовал» в список соперников финиша не попадают. */
+    private fun dropFromCourse(bib: Int, at: Long) {
+        if (course.any { it.bib == bib }) {
+            recentlyRemoved.removeAll { it.first == bib || at - it.second > 1_800_000 }
+            recentlyRemoved.addLast(bib to at)
+        }
+        leaveCourse(bib)
+    }
+
+    private fun leaveCourse(bib: Int) {
         course.removeAll { it.bib == bib }
         stray?.let { (whenAt, riders) ->
             val left = riders - bib
@@ -1212,6 +1373,46 @@ class JudgeConsole(
     }
 
     private fun removeFromCourse(bib: Int, at: Long) = finishRemove(bib, at)
+
+    /**
+     * Правка номера в последовательном старте: новый номер снимается, если стартовал раньше этого финиша,
+     * прежний возвращается на трассу. Как `RaceSession.bibEdited`.
+     */
+    internal fun bibEdited(old: Int?, new: Int?, finishAt: Long, runTime: Double?) {
+        if (old == new || variant == RaceVariant.PARALLEL || variant == RaceVariant.SHORT_TRACK) return
+        var left: Pair<Int, Long>? = null
+        if (new != null) {
+            val s = course.firstOrNull { it.bib == new }
+            if (s != null && (s.crossedAt ?: s.armedAt) < finishAt) {
+                if (variant == RaceVariant.TURN && runTime != null && runTime > 0 && s.crossedAt != null) {
+                    val expected = finishAt - (runTime * 1000).toLong()
+                    if (abs(expected - s.crossedAt) > MATCH_MS) left = new to s.crossedAt
+                }
+                finishRemove(new, clock())
+            }
+        }
+        if (left != null) {
+            ghosts.removeAll { it.bib == left.first }
+            ghosts += Ghost(left.first, left.second)
+        }
+        if (old == null || course.any { it.bib == old }) return
+        val k = recentlyFinished.indexOfLast { it.first.bib == old && abs(it.second - finishAt) <= 120_000 }
+        if (k < 0) return
+        val starter = recentlyFinished[k].first
+        val start = starter.crossedAt ?: starter.armedAt
+        if (start >= finishAt) return
+        if (results.any { it.bib == old && it.at >= start }) return
+        recentlyFinished.removeAt(k)
+        val index = course.indexOfFirst { (it.crossedAt ?: it.armedAt) > start }.let { if (it < 0) course.size else it }
+        course.add(index, starter)
+    }
+
+    private fun takeSplits(total: Double): List<Double>? {
+        if (pendingSplits.isEmpty()) return null
+        val kept = pendingSplits.filter { abs(it - total) > 0.005 }
+        pendingSplits.clear()
+        return kept.ifEmpty { null }
+    }
 
     private fun lap(bib: Int, at: Long) {
         val i = course.indexOfFirst { it.bib == bib }
@@ -1271,6 +1472,8 @@ class JudgeConsole(
         mode: String = variant.title,
         lane: Int? = null,
         laneName: String? = null,
+        backup: Double? = null,
+        splits: List<Double>? = null,
     ): Long {
         val id = nextId++
         val comp = competition
@@ -1278,6 +1481,8 @@ class JudgeConsole(
             id, at, bib, seconds, display, raw, manual, note, mode, bridgeSeq, demo,
             run = comp?.run, lane = lane, laneName = laneName, competitionId = comp?.id,
             uuid = java.util.UUID.randomUUID().toString(),
+            backup = backup,
+            splits = splits,
         )
         val index = results.indexOfFirst { it.at < at }.let { if (it < 0) results.size else it }
         results.add(index, entry)
@@ -1312,7 +1517,8 @@ class JudgeConsole(
         const val CLEAN_MS = 900L
         const val GUESS = "Проверить номер: старт по времени не найден — взят первый на трассе"
         const val AMBIGUOUS = "Проверить номер: по времени подходят два старта — выбран ближний"
-        const val CURRENT_NOTE = "Проверить номер: на трассе никого — номер не поставлен"
+        const val CURRENT_NOTE = "Проверить номер: на трассе никого — номер из поля «текущий»"
+        const val CHECK_MARK = "Проверить"
         const val STRAY = "Проверить номер: калитка сработала без спортсмена (отменённый старт) — проверьте время"
         const val JOURNAL = "Журнал моста"
 
