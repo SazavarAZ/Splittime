@@ -68,6 +68,7 @@ import ru.fotofinish.splittime.protocol.FinishClip
 import ru.fotofinish.splittime.protocol.ResultIds
 import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.DataBackup
 import androidx.activity.compose.BackHandler
 import ru.fotofinish.splittime.protocol.AthleteSearch
 import ru.fotofinish.splittime.protocol.CrashReports
@@ -794,6 +795,7 @@ private fun MoreTabScreen(
             stack = emptyList()
             onShowTraining()
         }
+        page == "backup" -> BackupPage(vm, onBack = { goBack() })
         page == "conditions" -> ConditionsPage(vm, onBack = { goBack() })
         page == "video" -> InfoPage("Видео трассы", onBack = { goBack() }) {
             Text("Снять заезд можно на «Тренировке», когда тренировка или соревнование уже идёт: кнопка «Видео финиша».", color = RaceColors.secondary, fontSize = 14.sp)
@@ -1119,17 +1121,7 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
                 }
                 if (ui.diskMessage.isNotEmpty()) Text(ui.diskMessage, color = RaceColors.secondary, fontSize = 13.sp)
                 Text(YandexDiskApi.FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
-                val context = androidx.compose.ui.platform.LocalContext.current
-                SmallAction("Копия и перенос данных", RaceColors.accent, Modifier.fillMaxWidth()) {
-                    val people = ui.athletes.joinToString("\n") { a ->
-                        "${a.bib};${a.lastName};${a.firstName};${a.birthYear};${a.gender.mark}"
-                    }
-                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(android.content.Intent.EXTRA_TEXT, vm.protocolCsv() + "\n\n" + people)
-                    }
-                    context.startActivity(android.content.Intent.createChooser(send, "Копия и перенос данных"))
-                }
+                MenuCard(DataBackup.TITLE, "Сохранить копию и восстановить") { onNavigate("backup") }
         }
         if (topic == "parents") Section("Страница для родителей") {
             Text(
@@ -1679,6 +1671,85 @@ private fun courseLabel(s: Starter, course: List<Starter>, now: Long): String {
 private fun placeOf(row: ProtocolEntry, all: List<ProtocolEntry>): Int? {
     val seconds = row.seconds ?: return null
     return all.mapNotNull { it.seconds }.count { it < seconds - 0.005 } + 1
+}
+
+@Composable
+private fun BackupPage(vm: ConsoleViewModel, onBack: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var message by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<DataBackup.Bundle?>(null) }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+        }.getOrNull()
+        val name = uri.lastPathSegment ?: "файл"
+        val bundle = text?.let { vm.readBackup(it, name) }
+        if (bundle == null) message = "Файл «$name» не читается как копия «СплитТайм SBL»."
+        else pending = bundle
+    }
+    pending?.let { bundle ->
+        val fresh = vm.backupNewCount(bundle)
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            containerColor = RaceColors.card,
+            title = {
+                Text(
+                    "В файле «${bundle.name}» результатов: ${bundle.results.size}, новых для этого телефона: $fresh.",
+                    color = RaceColors.text,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (bundle.rosters != null) {
+                        SmallAction("Результаты и списки спортсменов (заменить списки)", RaceColors.accent, Modifier.fillMaxWidth()) {
+                            message = vm.applyBackup(bundle, true)
+                            pending = null
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    message = vm.applyBackup(bundle, false)
+                    pending = null
+                }) { Text("Добавить результаты", color = RaceColors.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pending = null }) { Text("Отмена", color = RaceColors.text) }
+            },
+        )
+    }
+    InfoPage(DataBackup.TITLE, onBack) {
+        Text(DataBackup.SAVE_HEADER, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        SmallAction(DataBackup.SAVE, RaceColors.accent, Modifier.fillMaxWidth()) {
+            val file = vm.writeBackupShare()
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = android.content.ClipData.newRawUri("копия", uri)
+            }
+            context.startActivity(android.content.Intent.createChooser(send, DataBackup.SAVE))
+        }
+        Text(DataBackup.SAVE_FOOTER, color = RaceColors.secondary, fontSize = 13.sp)
+        Text(DataBackup.RESTORE_HEADER, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        SmallAction(DataBackup.RESTORE, RaceColors.cardHi, Modifier.fillMaxWidth()) {
+            pick.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+        }
+        vm.dayCopies().forEach { (title, path) ->
+            SmallAction(title, RaceColors.cardHi, Modifier.fillMaxWidth()) {
+                val bundle = vm.readDayCopy(path)
+                if (bundle == null) message = "Файл «$title» не читается как копия «СплитТайм SBL»."
+                else pending = bundle.copy(name = title)
+            }
+        }
+        Text(DataBackup.RESTORE_FOOTER, color = RaceColors.secondary, fontSize = 13.sp)
+        if (message.isNotEmpty()) Text(message, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+    }
 }
 
 @Composable

@@ -10,6 +10,7 @@ import ru.fotofinish.splittime.protocol.Athlete
 import ru.fotofinish.splittime.protocol.CrashReports
 import ru.fotofinish.splittime.protocol.Gender
 import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.DataBackup
 import ru.fotofinish.splittime.protocol.FisXml
 import ru.fotofinish.splittime.protocol.GuideBook
 import ru.fotofinish.splittime.protocol.GuideMenu
@@ -223,6 +224,9 @@ class PhoneCopyTest {
         assertEquals("Общая сессия для тренеров", ScreenMap.opens("Тренерам", "Тренировка и соревнование"))
         assertEquals("Страница для родителей", ScreenMap.opens("Страница, Яндекс Облако, Telegram", "Результаты и данные"))
         assertEquals("Результаты для родителей", ScreenMap.opens("Как это работает", "Результаты и данные"))
+        assertEquals(DataBackup.TITLE, ScreenMap.opens("Копия и перенос данных", "Результаты и данные"))
+        assertEquals("Сохранить копию всех данных…", DataBackup.SAVE)
+        assertEquals("Восстановить из файла…", DataBackup.RESTORE)
         assertEquals("файл FIS XML", ScreenMap.opens("FIS XML — для программ соревнований", "Протокол"))
         assertEquals(
             listOf("Страница для родителей", "Список спортсменов", "Статистика", "Тренировка и соревнование", "Пробный заезд", "Готовность", "Пульт", "Настройки"),
@@ -243,6 +247,30 @@ class PhoneCopyTest {
         assertTrue(xml.contains("<Totaltime>31.48</Totaltime>"))
         assertFalse(xml.contains("<Bib>999</Bib>"))
         assertFalse(xml.contains("Fiscode>1"))
+    }
+
+    @Test
+    fun backupFileMatchesTheIphoneBundleAndDoesNotErase() {
+        val athlete = Athlete(10, "Новосельский", "Роман", 2012, Gender.MALE)
+        val row = row(4, 1_700_000_000_000L, 10, 31.48).copy(uuid = "00000000-0000-4000-8000-00000000000a")
+        val text = DataBackup.json(listOf(row), listOf(athlete), listOf(athlete), 1_700_000_000_000L, track = "крутая")
+        assertTrue(text.contains("\"app\":\"FotoFinish\""))
+        val read = DataBackup.read(text, "FotoFinish-копия.json")!!
+        assertEquals(1, read.results.size)
+        assertEquals(10, read.results[0].bib)
+        assertEquals("31.48", read.results[0].display)
+        assertEquals("крутая", read.track)
+        assertEquals(listOf(athlete.bib), read.rosters!!.today.map { it.bib })
+        assertEquals(1, DataBackup.newCount(emptyList(), read.results))
+        val (kept, added) = DataBackup.merge(listOf(row), read.results)
+        assertEquals(0, added)
+        assertEquals(1, kept.size)
+        val day = """[{"id":"00000000-0000-4000-8000-00000000000b","date":726076800,"athlete":11,"mode":"Лыжи / сноуборд","text":"12.00"}]"""
+        val daily = DataBackup.read(day, "копия за день")!!
+        assertEquals(11, daily.results.single().bib)
+        assertNull(daily.rosters)
+        assertNull(DataBackup.read("не копия", "x"))
+        assertEquals("13.12.2026", DataBackup.dayTitle("20261213"))
     }
 
     private fun row(id: Long, at: Long, bib: Int, seconds: Double, demo: Boolean = false) = ProtocolEntry(

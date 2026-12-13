@@ -1485,6 +1485,96 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun saveRace() {
         runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }
+        keepDayCopy()
+    }
+
+    private fun backupDir() = File(getApplication<Application>().filesDir, "backups").apply { mkdirs() }
+
+    /** Копия результатов за день, семь последних, как `backupOncePerDay` на iPhone. */
+    private fun keepDayCopy() {
+        if (console.results.isEmpty()) return
+        val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+        val file = File(backupDir(), "results-backup-$day.json")
+        if (file.exists()) return
+        runCatching { file.writeText(backupJson(System.currentTimeMillis())) }
+        val old = backupDir().listFiles { item -> item.name.startsWith("results-backup-") && item.name.endsWith(".json") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        old.dropLast(7).forEach { it.delete() }
+    }
+
+    fun dayCopies(): List<Pair<String, String>> =
+        backupDir().listFiles { item -> item.name.startsWith("results-backup-") && item.name.endsWith(".json") }
+            ?.sortedByDescending { it.name }
+            ?.map { file ->
+                val day = file.name.removePrefix("results-backup-").removeSuffix(".json")
+                "Копия за ${ru.fotofinish.splittime.protocol.DataBackup.dayTitle(day)}" to file.absolutePath
+            }
+            .orEmpty()
+
+    fun readDayCopy(path: String): ru.fotofinish.splittime.protocol.DataBackup.Bundle? =
+        runCatching { ru.fotofinish.splittime.protocol.DataBackup.read(File(path).readText(), File(path).name) }.getOrNull()
+
+    private fun backupJson(now: Long): String {
+        val cond = conditions()
+        val spans = trainings.past().map { it.start to it.end }
+        val current = trainingStart()
+        val ended = prefs.getLong("training.end", 0L).takeIf { it > 0L }
+        val all = if (current != null && ended != null) spans + (current to ended) else spans
+        return ru.fotofinish.splittime.protocol.DataBackup.json(
+            results = console.results.toList(),
+            master = roster.master.toList(),
+            today = roster.today.toList(),
+            createdMs = now,
+            spans = all,
+            track = cond.getOrElse(0) { "" },
+            weather = cond.getOrElse(1) { "" },
+            temperature = cond.getOrElse(2) { "" },
+            wax = cond.getOrElse(3) { "" },
+        )
+    }
+
+    /** Файл для «Сохранить копию»: его уже отдаёт окно «Поделиться». */
+    fun writeBackupShare(): File {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HHmm", java.util.Locale.US).format(java.util.Date())
+        val dir = File(getApplication<Application>().cacheDir, "backups").apply { mkdirs() }
+        val file = File(dir, "FotoFinish-копия-$stamp.json")
+        file.writeText(backupJson(System.currentTimeMillis()))
+        prefs.edit().putLong("backup.fullSavedAt", System.currentTimeMillis()).apply()
+        return file
+    }
+
+    fun readBackup(text: String, name: String): ru.fotofinish.splittime.protocol.DataBackup.Bundle? =
+        ru.fotofinish.splittime.protocol.DataBackup.read(text, name)
+
+    fun backupNewCount(bundle: ru.fotofinish.splittime.protocol.DataBackup.Bundle): Int =
+        ru.fotofinish.splittime.protocol.DataBackup.newCount(console.results, bundle.results)
+
+    /** Добавляет недостающие результаты. Списки заменяет только если об этом попросили. */
+    fun applyBackup(bundle: ru.fotofinish.splittime.protocol.DataBackup.Bundle, withRosters: Boolean): String {
+        val (merged, added) = ru.fotofinish.splittime.protocol.DataBackup.merge(console.results, bundle.results)
+        console.importRace(console.exportRace().copy(results = merged))
+        var text = "Добавлено результатов: $added."
+        if (withRosters) {
+            val lists = bundle.rosters
+            if (lists == null) {
+                text += " Списки спортсменов в файле не читаются — оставлены прежние."
+            } else {
+                roster.master.clear()
+                roster.master += lists.master
+                roster.today.clear()
+                roster.today += lists.today
+                saveRoster()
+                text += " Списки спортсменов заменены."
+            }
+        }
+        val local = conditions()
+        if (local.all { it.isBlank() } && (bundle.track.isNotBlank() || bundle.weather.isNotBlank() || bundle.temperature.isNotBlank() || bundle.wax.isNotBlank())) {
+            saveConditions(bundle.track, bundle.weather, bundle.temperature, bundle.wax)
+        }
+        saveRace()
+        publish()
+        return text
     }
 
     fun setRole(role: PhoneRole) {
