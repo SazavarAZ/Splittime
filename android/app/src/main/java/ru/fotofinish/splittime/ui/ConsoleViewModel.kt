@@ -55,6 +55,7 @@ import ru.fotofinish.splittime.protocol.QueueAdvance
 import ru.fotofinish.splittime.protocol.EditorAccess
 import ru.fotofinish.splittime.protocol.ExternalSensor
 import ru.fotofinish.splittime.protocol.FederationProtocol
+import ru.fotofinish.splittime.protocol.FirstRun
 import ru.fotofinish.splittime.protocol.FinishEdit
 import ru.fotofinish.splittime.protocol.FisTime
 import ru.fotofinish.splittime.protocol.Gender
@@ -71,6 +72,10 @@ import ru.fotofinish.splittime.protocol.RunComparison
 import ru.fotofinish.splittime.protocol.PersistedRace
 import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolTable
+import ru.fotofinish.splittime.protocol.SessionCodes
+import ru.fotofinish.splittime.protocol.StartList
+import ru.fotofinish.splittime.protocol.TwoCoursesMerge
+import ru.fotofinish.splittime.protocol.WeatherNow
 import ru.fotofinish.splittime.protocol.SensorSetup
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.ProtocolPdf
@@ -220,6 +225,7 @@ data class UiState(
     val intervalBeeps: Boolean = true,
     val liveBoard: Boolean = true,
     val laneIds: List<Int> = emptyList(),
+    val bibIntervals: List<String> = emptyList(),
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -770,8 +776,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         saveRace()
     }
 
-    fun setDsq(id: Long, on: Boolean) {
-        if (console.setDsq(id, on)) {
+    fun setDsq(id: Long, on: Boolean, reason: String? = null) {
+        if (console.setDsq(id, on, reason)) {
             publish()
             saveRace()
         }
@@ -1260,6 +1266,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 "${console.heat.name(lane.id)} № ${Cmd.pad(lane.bib, 3)} · $mark"
             },
             laneIds = console.heat.lanes.map { it.id },
+            bibIntervals = console.pultIntervals.toSortedMap().map { (bib, seconds) -> "$bib:$seconds" },
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
             standings = screenText(standingsText()),
             operatorAsk = console.operatorRequest,
@@ -1978,6 +1985,104 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         console.pultIntervals[bib] = seconds.coerceIn(1, 600)
         send(PultCommands.setInterval(bib, seconds.coerceIn(1, 600)))
         publish()
+    }
+
+    /** Номер снова идёт с общим интервалом: та же команда `@pult I`, секунды — общие. */
+    fun pultClearBibInterval(bib: Int) {
+        console.pultIntervals.remove(bib)
+        send(PultCommands.setInterval(bib, console.pultDefaultInterval.coerceIn(1, 600)))
+        publish()
+    }
+
+    fun clearLog() {
+        console.log.clear()
+        publish()
+    }
+
+    fun onboardingPending(): Boolean = !prefs.getBoolean(FirstRun.PREF, false)
+
+    fun finishOnboarding() {
+        prefs.edit().putBoolean(FirstRun.PREF, true).apply()
+    }
+
+    fun courseVideos(): List<String> {
+        val dir = File(getApplication<Application>().filesDir, "FinishVideos")
+        return dir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("mp4", true) && !it.name.startsWith("seg-") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { it.name }
+            ?: emptyList()
+    }
+
+    fun courseCode(which: Int): String =
+        prefs.getString(if (which == 1) "coach.two.first" else "coach.two.second", "").orEmpty()
+
+    fun saveCourseCode(which: Int, value: String) {
+        prefs.edit().putString(if (which == 1) "coach.two.first" else "coach.two.second", value).apply()
+    }
+
+    /** Кнопка «Смотреть обе трассы». Тесты и сборка APK этот запрос не вызывают. */
+    fun loadTwoCourses(first: String, second: String, done: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val left = SessionCodes.urls(first).firstOrNull()?.let { readSession(it) }.orEmpty()
+            val right = SessionCodes.urls(second).firstOrNull()?.let { readSession(it) }.orEmpty()
+            val rows = TwoCoursesMerge.rows(
+                TwoCoursesMerge.fromSession(left, 1),
+                TwoCoursesMerge.fromSession(right, 2),
+            )
+            val text = if (rows.isEmpty()) {
+                "По этим кодам результатов пока нет"
+            } else {
+                rows.joinToString("\n") { row ->
+                    "Трасса ${row.course}  №${row.bib?.let { Cmd.pad(it, 3) } ?: "—"}  ${row.text}"
+                }
+            }
+            withContext(Dispatchers.Main) { done(text) }
+        }
+    }
+
+    private fun readSession(url: String): String =
+        runCatching { java.net.URL(url).openStream().bufferedReader().use { it.readText() } }.getOrDefault("")
+
+    /** Кнопка погоды. Тесты и сборка APK Open-Meteo не вызывают. */
+    fun fetchWeather(done: (WeatherNow.Now?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val spot = lastLocation()
+            val parsed = spot?.let { (lat, lon) ->
+                runCatching { java.net.URL(WeatherNow.url(lat, lon)).readText() }.getOrNull()?.let { WeatherNow.parse(it) }
+            }
+            withContext(Dispatchers.Main) { done(parsed) }
+        }
+    }
+
+    private fun lastLocation(): Pair<Double, Double>? {
+        val manager = getApplication<Application>().getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
+            ?: return null
+        val providers = listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)
+        val point = providers.firstNotNullOfOrNull { name ->
+            runCatching { manager.getLastKnownLocation(name) }.getOrNull()
+        } ?: return null
+        return point.latitude to point.longitude
+    }
+
+    /** Порядок строк становится стартовым списком. Команду старта датчику это не шлёт. */
+    fun applyStartList(text: String): String {
+        val list = StartList.athletes(text)
+        if (list.isEmpty()) {
+            console.banner = "В списке нет строк с номером, фамилией, именем, годом и полом"
+            publish()
+            return console.banner.orEmpty()
+        }
+        list.forEach { athlete ->
+            roster.upsert(athlete)
+            roster.setToday(athlete.bib, true)
+        }
+        roster.rememberOrder(list.map { it.bib })
+        saveRoster()
+        startCompetition("Старт-лист", 1, 0, true, 0)
+        console.banner = "Старт-лист: ${list.size}"
+        publish()
+        return console.banner.orEmpty()
     }
 
     fun pultEnqueue(bib: Int) {
