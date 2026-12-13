@@ -1,5 +1,6 @@
 package ru.fotofinish.splittime.ui
 
+import android.graphics.Typeface
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,9 +29,14 @@ object RaceShape {
     val control = RoundedCornerShape(12.dp)
 }
 
-/** Цифры как `Theme.digits`: тяжёлые, табличные. На Android ближайшее системное начертание. */
+/**
+ * Цифры как `Theme.digits`: системное скруглённое начертание, тяжёлое, табличные цифры.
+ * `sans-serif-rounded` есть на телефоне; если семейства нет, система подставит обычный гротеск.
+ */
 object RaceType {
-    val face: FontFamily = FontFamily.SansSerif
+    private val rounded: Typeface = Typeface.create("sans-serif-rounded", Typeface.BOLD)
+    val face: FontFamily = FontFamily(rounded)
+    val weight: FontWeight = FontWeight.ExtraBold
     const val TABULAR = "tnum"
 }
 
@@ -46,7 +52,7 @@ fun DigitText(
         text,
         color = color,
         fontSize = size,
-        fontWeight = FontWeight.Black,
+        fontWeight = RaceType.weight,
         fontFamily = RaceType.face,
         style = TextStyle(fontFeatureSettings = RaceType.TABULAR),
         modifier = modifier,
@@ -78,7 +84,7 @@ fun RaceSheet(onDismiss: () -> Unit, title: String, content: @Composable ColumnS
         contentColor = RaceColors.text,
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
         ) {
             Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
             content()

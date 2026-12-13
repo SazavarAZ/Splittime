@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -74,7 +76,13 @@ fun SplashCover() {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(FirstRun.TITLE, color = Color.Black, fontWeight = FontWeight.Black, fontSize = 28.sp)
+        Text(
+            FirstRun.TITLE,
+            color = Color(0.36f, 0.16f, 0.55f),
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 15.sp,
+            letterSpacing = 4.sp,
+        )
         Spacer(Modifier.height(24.dp))
         CircularProgressIndicator(color = RaceColors.accent)
     }
@@ -88,14 +96,22 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
         Modifier.fillMaxSize().background(RaceColors.background).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Spacer(Modifier.height(24.dp))
-        Text(item.first, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 26.sp)
-        Text(item.second, color = RaceColors.secondary, fontSize = 16.sp)
+        Box(Modifier.size(96.dp).background(RaceColors.card, RaceShape.card), contentAlignment = Alignment.Center) {
+            Text("${page + 1}", color = RaceColors.accent, fontSize = 20.sp, fontFamily = RaceType.face, fontWeight = RaceType.weight)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(item.first, color = RaceColors.text, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp)
+        Text(item.second, color = RaceColors.text, fontSize = 20.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FirstRun.pages.indices.forEach { index ->
+                Box(Modifier.size(8.dp).background(if (index == page) RaceColors.accent else RaceColors.cardHi, CircleShape))
+            }
+        }
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = onSkip) { Text("Пропустить", color = RaceColors.secondary) }
             if (page < FirstRun.pages.lastIndex) {
-                TextButton(onClick = { page += 1 }) { Text("Дальше", color = RaceColors.accent) }
+                SmallAction("Дальше", RaceColors.accent) { page += 1 }
             }
         }
         if (page == FirstRun.pages.lastIndex) {
@@ -121,15 +137,13 @@ fun ScoreboardPage(ui: UiState, onClose: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.weight(1f)) {
-            Column(Modifier.weight(1.2f), verticalArrangement = Arrangement.Center) {
-                Text("Последний финиш", color = Color.Gray, fontSize = 14.sp)
-                Text(
-                    last?.let { Cmd.pad(it.bib ?: 0, 3) } ?: "—",
-                    color = Color.White,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 64.sp,
-                )
-                Text(last?.display ?: "", color = Color.White, fontSize = 36.sp, fontFamily = FontFamily.Monospace)
+            BoxWithConstraints(Modifier.weight(1.2f)) {
+                val hero = minOf(maxWidth, maxHeight) * 0.30f
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                    Text("Последний финиш", color = Color.Gray, fontSize = 14.sp)
+                    DigitText(last?.let { Cmd.pad(it.bib ?: 0, 3) } ?: "—", hero.value.sp, Color.White)
+                    DigitText(last?.display ?: "", (hero.value * 0.45f).sp, Color.White)
+                }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 ranked.forEachIndexed { index, row ->
@@ -357,7 +371,12 @@ fun StartListPage(vm: ConsoleViewModel, onBack: () -> Unit) {
         Field("Список", raw) { raw = it }
         StartListFileButton { name, loaded -> filePreview = name to loaded }
         filePreview?.let { (name, loaded) ->
-            StartListPreview(name, loaded) { note = vm.applyImported(loaded.athletes) }
+            StartListPreview(
+                name,
+                loaded,
+                onAdd = { note = vm.applyImported(loaded.athletes, replace = false) },
+                onReplace = { note = vm.applyImported(loaded.athletes, replace = true) },
+            )
         }
         preview.forEachIndexed { index, athlete ->
             Text("${index + 1}. ${Cmd.pad(athlete.bib, 3)}  ${athlete.name}", color = RaceColors.text)
@@ -486,7 +505,7 @@ private fun QrBlock(text: String) {
     val image = remember(text) { qrBitmap(text) }
     if (image != null) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Image(image, contentDescription = "QR", modifier = Modifier.size(220.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(8.dp))
+            Image(image, contentDescription = "QR", modifier = Modifier.size(200.dp).background(Color.White, RaceShape.control).padding(8.dp))
         }
     }
 }

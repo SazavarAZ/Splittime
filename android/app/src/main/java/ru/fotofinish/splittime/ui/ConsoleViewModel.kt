@@ -229,6 +229,7 @@ data class UiState(
     val liveBoard: Boolean = true,
     val laneIds: List<Int> = emptyList(),
     val bibIntervals: List<String> = emptyList(),
+    val pultInterval: Int = 10,
     val clockPhase: String = "notSet",
     val clockBusy: Boolean = false,
 )
@@ -1331,6 +1332,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             },
             laneIds = console.heat.lanes.map { it.id },
             bibIntervals = console.pultIntervals.toSortedMap().map { (bib, seconds) -> "$bib:$seconds" },
+            pultInterval = console.pultDefaultInterval.coerceIn(1, 600),
             clockPhase = screenText(console.clockPhase),
             clockBusy = clockBusy,
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
@@ -2152,8 +2154,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Порядок из предпросмотра Excel или CSV. Команду старта датчику это не шлёт. */
-    fun applyImported(list: List<ru.fotofinish.splittime.protocol.Athlete>): String {
+    fun applyImported(list: List<ru.fotofinish.splittime.protocol.Athlete>, replace: Boolean = false): String {
         if (list.isEmpty()) return "В списке никого нет"
+        if (replace) roster.today.toList().forEach { roster.setToday(it.bib, false) }
         list.forEach { athlete ->
             roster.upsert(athlete)
             roster.setToday(athlete.bib, true)
@@ -2640,15 +2643,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun setBenchmark(bib: Int) {
-        val me = armedBib()
-        if (me == 0) return
-        benchmarks.set(me, bib.takeIf { it != 0 })
+    fun setBenchmark(bib: Int) = setBenchmarkFor(armedBib(), bib)
+
+    fun setBenchmarkFor(athlete: Int, ref: Int) {
+        if (athlete == 0) return
+        benchmarks.set(athlete, ref.takeIf { it != 0 })
         publish()
     }
 
-    fun setGoal(text: String): String {
-        val bib = armedBib()
+    fun setGoal(text: String): String = setGoalFor(armedBib(), text)
+
+    fun setGoalFor(bib: Int, text: String): String {
         val message = GoalSave.message(bib, text)
         if (bib != 0 && (GoalSave.keeps(text) || text.isBlank())) {
             goals.set(bib, text, trainingStart(), trainingOpen())
@@ -2778,8 +2783,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return out
     }
 
-    private fun benchmarkChoices(): List<BenchmarkChoice> {
-        val bib = armedBib()
+    fun choicesFor(bib: Int): List<BenchmarkChoice> = choicesOf(bib)
+
+    fun goalLineFor(bib: Int): String = goalOf(bib)
+
+    fun benchmarkLineFor(bib: Int): String = benchmarkOf(bib)
+
+    fun markRerun(id: Long) {
+        if (console.markRerun(id)) publish()
+    }
+
+    private fun benchmarkChoices(): List<BenchmarkChoice> = choicesOf(armedBib())
+
+    private fun choicesOf(bib: Int): List<BenchmarkChoice> {
         if (bib == 0) return emptyList()
         val me = roster.athlete(bib)?.birthYear ?: 0
         val others = AthleteBenchmark.sortedOthers(me, roster.master.toList(), bib)
@@ -2788,8 +2804,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun benchmarkCaption(): String {
-        val bib = armedBib()
+    private fun benchmarkCaption(): String = benchmarkOf(armedBib())
+
+    private fun benchmarkOf(bib: Int): String {
         if (bib == 0) return ""
         val mine = dayBests(bib)
         val candidates = roster.master.map { athlete ->
@@ -2812,8 +2829,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return "Ориентир ($picked): $who$tail"
     }
 
-    private fun goalCaption(): String {
-        val bib = armedBib()
+    private fun goalCaption(): String = goalOf(armedBib())
+
+    private fun goalOf(bib: Int): String {
         if (bib == 0) return ""
         val goal = goals.goal(bib, trainingStart(), trainingOpen())
         val last = console.results.filter { it.bib == bib }.maxByOrNull { it.at }

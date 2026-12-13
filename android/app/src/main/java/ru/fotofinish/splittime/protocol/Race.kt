@@ -516,6 +516,16 @@ class JudgeConsole(
         return true
     }
 
+    /** Перезаезд в соревновании: строка остаётся в протоколе с пометкой и не считается лучшей. */
+    fun markRerun(id: Long): Boolean {
+        if (role == PhoneRole.WATCH) return false
+        val item = results.firstOrNull { it.id == id } ?: return false
+        if (item.competitionId == null) return false
+        val note = listOf(item.note, "перезаезд").filter { it.isNotEmpty() }.distinct().joinToString("; ")
+        replace(item.copy(note = note, manual = true))
+        return true
+    }
+
     /**
      * Правка с телефона на финише. Вызывается только после разрешения судьи.
      * Идентификатор строки — UUID, тот же, что в `session.json`. Числовой id принимается тоже.
