@@ -58,6 +58,8 @@ import ru.fotofinish.splittime.protocol.StableReading
 import ru.fotofinish.splittime.protocol.TrainingWorkbook
 import ru.fotofinish.splittime.protocol.GuideMenu
 import ru.fotofinish.splittime.protocol.HubMenu
+import ru.fotofinish.splittime.protocol.AthleteSearch
+import ru.fotofinish.splittime.protocol.MoreBack
 import ru.fotofinish.splittime.protocol.MoreMenu
 import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolTable
@@ -534,6 +536,24 @@ class GapCloseTest {
             ),
             JudgeTab.entries.map { it.title to it.symbol },
         )
+    }
+
+    @Test
+    fun athleteSearchUsesTheBibOnScreenAndBackLeavesParents() {
+        val list = BuiltinRoster.parse(File("src/main/assets/BuiltinRoster.csv").readText())
+        fun hits(query: String) = list.filter { AthleteSearch.matches(it.name, it.bib, query) }.map { it.bib }
+        assertEquals(listOf(1), hits("001"))
+        assertEquals("Прозорова Мирослава", list.first { it.bib == 1 }.name)
+        assertTrue(hits("0").containsAll(listOf(1, 10, 20)))
+        assertTrue(hits("прозорова").containsAll(listOf(1, 23)))
+        assertEquals(listOf(1), hits("Мирослава"))
+        assertEquals(listOf(10), hits("Новосельский"))
+        assertTrue(hits("нет такого").isEmpty())
+        assertEquals(list.map { it.bib }, hits("  "))
+        assertEquals(MoreBack.Place(null, null), MoreBack.pop("parents", null))
+        assertEquals(MoreBack.Place("settings", null), MoreBack.pop("settings", "phone"))
+        assertEquals(MoreBack.Place(null, null), MoreBack.pop("settings", null))
+        assertEquals(MoreBack.Place(null, null), MoreBack.pop(null, null))
     }
 
     @Test
