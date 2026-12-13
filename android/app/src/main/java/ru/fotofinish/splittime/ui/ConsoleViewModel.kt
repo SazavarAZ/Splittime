@@ -709,6 +709,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         saveRace()
     }
 
+    fun editResult(id: Long, bib: String, time: String): Boolean {
+        val ok = console.editResult(id, bib, time)
+        if (ok) {
+            publish()
+            saveRace()
+        }
+        return ok
+    }
+
     fun protocolCsv(): String = ProtocolTable.csv(console.results)
 
     fun sendAllSettings(lidarCm: Int?) {

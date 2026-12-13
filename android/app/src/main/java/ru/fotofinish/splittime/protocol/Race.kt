@@ -440,6 +440,25 @@ class JudgeConsole(
         results.clear()
     }
 
+    /** «Изменить»: номер и время или статус DNF / DNS / DSQ. № 999 не ставится. */
+    fun editResult(id: Long, bibText: String, timeText: String): Boolean {
+        if (role == PhoneRole.WATCH) return false
+        val item = results.firstOrNull { it.id == id } ?: return false
+        val rawBib = bibText.trim()
+        val bib = if (rawBib.isEmpty()) item.bib else rawBib.toIntOrNull()
+        if (rawBib.isNotEmpty() && bib == null) return false
+        if (bib == Cmd.TRIAL_BIB || (bib != null && bib !in 1..998)) return false
+        val text = timeText.trim()
+        if (text.isEmpty()) return false
+        val upper = text.uppercase()
+        val status = upper in setOf("DNF", "DNS", "DSQ")
+        val seconds = if (status) null else TimeFormat.seconds(text) ?: return false
+        val display = if (status) upper else TimeFormat.format(seconds!!)
+        val note = listOf(item.note, "изменено вручную").filter { it.isNotEmpty() }.distinct().joinToString("; ")
+        replace(item.copy(bib = bib, seconds = if (status) null else seconds, display = display, manual = true, note = note))
+        return true
+    }
+
     /**
      * Правка с телефона на финише. Вызывается только после разрешения судьи.
      * Идентификатор строки — UUID, тот же, что в `session.json`. Числовой id принимается тоже.

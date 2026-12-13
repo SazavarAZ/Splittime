@@ -442,6 +442,10 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
     var swapFrom by remember { mutableStateOf<Long?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
+    var editId by remember { mutableStateOf<Long?>(null) }
+    var editBib by remember { mutableStateOf("") }
+    var editTime by remember { mutableStateOf("") }
+    var editProblem by remember { mutableStateOf("") }
     val rows = ui.results.filter { it.bib != Cmd.TRIAL_BIB }
     if (confirmClear) {
         AlertDialog(
@@ -453,6 +457,27 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
                 TextButton(onClick = { vm.clearProtocol(); confirmClear = false }) { Text("Удалить", color = RaceColors.worst) }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Отмена", color = RaceColors.text) } },
+        )
+    }
+    editId?.let { id ->
+        AlertDialog(
+            onDismissRequest = { editId = null },
+            containerColor = RaceColors.card,
+            title = { Text("Изменить", color = RaceColors.text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field("Номер", editBib, number = true) { editBib = it.filter { ch -> ch.isDigit() }.take(3) }
+                    Field("Время или DNF, DNS, DSQ", editTime) { editTime = it }
+                    if (editProblem.isNotEmpty()) Text(editProblem, color = RaceColors.wait, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (vm.editResult(id, editBib, editTime)) editId = null
+                    else editProblem = "Нужны номер 1–998 и время, DNF, DNS или DSQ. № 999 не ставится."
+                }) { Text("Сохранить", color = RaceColors.accent) }
+            },
+            dismissButton = { TextButton(onClick = { editId = null }) { Text("Отмена", color = RaceColors.text) } },
         )
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
@@ -515,6 +540,12 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
                                 swapFrom = null
                             }
                         }) { Text(if (marked) "Обмен…" else "Обмен", color = RaceColors.secondary) }
+                        TextButton(onClick = {
+                            editId = row.id
+                            editBib = row.bib?.toString().orEmpty()
+                            editTime = row.display
+                            editProblem = ""
+                        }) { Text("Изменить", color = RaceColors.secondary) }
                         TextButton(onClick = { vm.deleteResult(row.id) }) { Text("Удалить", color = RaceColors.secondary) }
                     }
                 }

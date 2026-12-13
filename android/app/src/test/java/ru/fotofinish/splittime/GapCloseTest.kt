@@ -679,8 +679,13 @@ class GapCloseTest {
         race.results.add(entry(2, 2, 999, 10.0))
         assertFalse(race.setDsq(2, true))
         assertFalse(race.swapBibs(1, 2))
+        assertTrue(race.editResult(1, "14", "31.50"))
+        assertEquals(14, race.results.first { it.id == 1L }.bib)
+        assertEquals(TimeFormat.format(31.50), race.results.first { it.id == 1L }.display)
+        assertFalse(race.editResult(1, "999", "31.50"))
         race.role = PhoneRole.WATCH
         assertFalse(race.setDsq(1, true))
+        assertFalse(race.editResult(1, "15", "31.50"))
         assertEquals(VolumeStart.Action.IGNORE, VolumeStart.action(false, true, true, true))
         assertEquals(VolumeStart.Action.IGNORE, VolumeStart.action(true, false, true, true))
         assertEquals(VolumeStart.Action.IGNORE, VolumeStart.action(true, true, false, true))
