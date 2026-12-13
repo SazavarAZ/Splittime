@@ -285,12 +285,8 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
         if (ui.observer) {
             SmallAction("Стать оператором", RaceColors.wait) { vm.becomeOperator() }
         }
-        if (ui.trialText.isNotEmpty()) {
-            Text(ui.trialText, color = RaceColors.text, fontSize = 16.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Отменить пробу", RaceColors.cardHi) { vm.cancelTrial() }
-                SmallAction("Ещё раз", RaceColors.accent) { vm.armTrial() }
-            }
+        if (ui.trialText.isNotEmpty() || ui.trialCanCancel || ui.trialRunningAt != null) {
+            TrialStep(ui, vm, showArm = true)
         }
         if (ui.variant == RaceVariant.PARALLEL && ui.lanes.isNotEmpty()) {
             Text("Дорожки", color = RaceColors.secondary, fontSize = 12.sp)
@@ -690,10 +686,8 @@ private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> U
         }
         page == "trial" -> InfoPage("Пробный заезд", onBack = { goBack() }) {
             Text("Номер 999. Финиш пробного заезда в протокол не пишется.", color = RaceColors.secondary, fontSize = 13.sp)
-            if (ui.trialText.isNotEmpty()) Text(ui.trialText, color = RaceColors.text)
-            SmallAction("Калитка", RaceColors.accent, Modifier.fillMaxWidth()) { vm.armTrial() }
-            SmallAction("Отменить пробу", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.cancelTrial() }
-            SmallAction("Ещё раз", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.armTrial() }
+            ui.banner?.let { Text(it, color = RaceColors.wait, fontWeight = FontWeight.SemiBold) }
+            TrialStep(ui, vm, showArm = true)
         }
         page == "readiness" -> InfoPage("Готовность", onBack = { goBack() }) {
             TextButton(onClick = vm::refreshReadiness) { Text("Проверить всё", color = RaceColors.accent) }
@@ -1247,8 +1241,8 @@ private fun ReadinessPage(ui: UiState, vm: ConsoleViewModel) {
             TextButton(onClick = { vm.openReadiness(false) }) { Text("Закрыть", color = RaceColors.text) }
         }
         TextButton(onClick = vm::refreshReadiness) { Text("Проверить всё", color = RaceColors.accent) }
-        TextButton(onClick = vm::armTrial) { Text("Пробный заезд: калитка → финиш", color = RaceColors.accent) }
-        if (ui.trialText.isNotEmpty()) Text(ui.trialText, color = RaceColors.text)
+        Text("Пробный заезд", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+        TrialStep(ui, vm, showArm = true)
         ui.readiness.forEach { check -> CheckRow(check, vm) }
         Text(
             "Зелёное — работает, жёлтое — проверьте, красное — не будет результатов. Серое — данных нет.",
@@ -1308,6 +1302,53 @@ private fun Keypad(onKey: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TrialStep(ui: UiState, vm: ConsoleViewModel, showArm: Boolean) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ui.trialRunningAt) {
+        if (ui.trialRunningAt == null) return@LaunchedEffect
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(100)
+        }
+    }
+    if (ui.trialBlock.isNotEmpty()) {
+        Text(ui.trialBlock, color = RaceColors.wait, fontWeight = FontWeight.SemiBold)
+    }
+    if (ui.trialText.isNotEmpty()) Text(ui.trialText, color = RaceColors.text, fontSize = 16.sp)
+    val started = ui.trialRunningAt
+    if (started != null) {
+        val seconds = (now - started).coerceAtLeast(0) / 1000.0
+        Text(
+            String.format(java.util.Locale.US, "%.1f с", seconds),
+            color = RaceColors.text,
+            fontSize = 44.sp,
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+    if (showArm && ui.trialArmTitle.isNotEmpty()) {
+        Button(
+            onClick = vm::armTrial,
+            enabled = ui.trialCanArm,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = RaceColors.accent,
+                contentColor = Color.Black,
+                disabledContainerColor = RaceColors.cardHi,
+                disabledContentColor = RaceColors.secondary,
+            ),
+        ) { Text(ui.trialArmTitle, fontWeight = FontWeight.Bold) }
+    }
+    if (ui.trialDemoFinish) {
+        SmallAction("ФИНИШ (демо)", RaceColors.best, Modifier.fillMaxWidth()) { vm.finishDemoTrial() }
+    }
+    if (ui.trialCanCancel) {
+        SmallAction("Отменить", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.cancelTrial() }
     }
 }
 

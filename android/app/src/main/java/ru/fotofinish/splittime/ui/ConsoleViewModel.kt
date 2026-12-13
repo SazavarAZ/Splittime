@@ -40,6 +40,7 @@ import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.Competition
 import ru.fotofinish.splittime.protocol.CompetitionRules
 import ru.fotofinish.splittime.protocol.DEFAULT_HOST
+import ru.fotofinish.splittime.protocol.DemoSensor
 import ru.fotofinish.splittime.protocol.EditorAccess
 import ru.fotofinish.splittime.protocol.ExternalSensor
 import ru.fotofinish.splittime.protocol.FederationProtocol
@@ -165,6 +166,12 @@ data class UiState(
     val draftYear: String = "",
     val draftGender: String = "М",
     val trialText: String = "",
+    val trialBlock: String = "",
+    val trialRunningAt: Long? = null,
+    val trialArmTitle: String = "",
+    val trialCanArm: Boolean = false,
+    val trialCanCancel: Boolean = false,
+    val trialDemoFinish: Boolean = false,
     val lanes: List<String> = emptyList(),
     val competitionLine: String = "",
     val standings: String = "",
@@ -371,10 +378,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (on) {
             userDisconnected = true
             phase = "off"
+            handshakeJob?.cancel()
+            radioJob?.cancel()
+            radioBusy = false
             link.disconnect()
             ble.close()
             pingJob?.cancel()
+            retryJob?.cancel()
             console.onLinkLost()
+            console.observer = false
+            if (console.clockPhase == "sending") {
+                console.clockPhase = "notSet"
+                console.clockSync = "idle"
+            }
             console.sensorConfig = ru.fotofinish.splittime.protocol.SensorConfig(
                 group = "0001", number = 1, total = 2, version = "3.3", board = 0,
                 battery = 3.92, mode = 0, isAuto = false, external = 1,
@@ -637,7 +653,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun runClock() {
-        if (console.course.isNotEmpty() || console.pultOwnsStarts()) {
+        if (console.demo || console.course.isNotEmpty() || console.pultOwnsStarts()) {
             console.clockPhase = "notSet"
             publish()
             return
@@ -1015,17 +1031,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private fun demoRespond(cmd: String) {
         viewModelScope.launch {
             delay(250)
-            when (cmd) {
-                Cmd.sync -> {
+            if (!console.demo) return@launch
+            when (DemoSensor.kind(cmd)) {
+                DemoSensor.Kind.SYNC -> {
                     demoSerial += 1
                     val number = demoSerial
                     delay(750)
-                    val stamp = SimpleDateFormat("yy/MM/dd  HH-mm-ss", Locale.US).format(Date())
-                    console.ingest("Start $number: $stamp")
+                    if (!console.demo) return@launch
+                    console.ingest(DemoSensor.startLine(number, System.currentTimeMillis()))
                     val runMs = Random.nextLong(25_000, 45_000)
                     val id = System.nanoTime()
                     val job = viewModelScope.launch {
                         delay(runMs)
+                        if (!console.demo || demoRuns.none { it.id == id }) return@launch
                         demoRuns.removeAll { it.id == id }
                         console.ingest(TimeFormat.demoFin(runMs / 1000.0))
                         publish()
@@ -1033,18 +1051,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     demoRuns += DemoRun(id, job)
                 }
-                Cmd.reset -> {
+                DemoSensor.Kind.RESET -> {
                     cancelDemo()
                     console.ingest("Ok")
                 }
-                Cmd.dnf -> {
+                DemoSensor.Kind.DNF -> {
                     demoRuns.removeFirstOrNull()?.job?.cancel()
                     console.ingest("DNF")
                 }
-                Cmd.battery -> console.ingest("Vbat= 3.92")
-                Cmd.version -> console.ingest("ver=3.3")
-                Cmd.query -> console.ingest("z: !=0001_i=1-2_ver=3.3_b=0_Vbat=3.92_n=0_p=6_o=1_h=2_f=0_a=h")
-                else -> if (cmd.startsWith("@")) console.ingest("@err в демо-режиме моста нет") else console.ingest("Ok")
+                DemoSensor.Kind.BATTERY -> console.ingest("Vbat= 3.92")
+                DemoSensor.Kind.VERSION -> console.ingest("ver=3.3")
+                DemoSensor.Kind.QUERY -> console.ingest("z: !=0001_i=1-2_ver=3.3_b=0_Vbat=3.92_n=0_p=6_o=1_h=2_f=0_a=h")
+                DemoSensor.Kind.BRIDGE -> console.ingest("@err в демо-режиме моста нет")
+                DemoSensor.Kind.OK -> console.ingest("Ok")
             }
             publish()
             saveRace()
@@ -1091,6 +1110,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             pultSeen = true
             prefs.edit().putBoolean("pult.seen", true).apply()
         }
+        val trial = trialStep()
         state.value = UiState(
             linkTitle = screenText(
                 when {
@@ -1150,7 +1170,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             draftFirst = screenText(draftFirst),
             draftYear = screenText(draftYear),
             draftGender = screenText(draftGender),
-            trialText = screenText(trialLabel()),
+            trialText = screenText(trial.message),
+            trialBlock = screenText(trial.block),
+            trialRunningAt = (console.trial.phase as? TrialRun.Phase.Running)?.at,
+            trialArmTitle = screenText(trial.armTitle),
+            trialCanArm = trial.canArm,
+            trialCanCancel = trial.canCancel,
+            trialDemoFinish = trial.demoFinish,
             lanes = console.heat.lanes.map { lane ->
                 val mark = lane.text ?: "ждёт"
                 "${console.heat.name(lane.id)} № ${Cmd.pad(lane.bib, 3)} · $mark"
@@ -1665,10 +1691,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun armTrial() {
-        val why = TrialRun.blocked(
-            console.canSendToSensor(), console.observer || console.role == PhoneRole.WATCH,
-            console.course.isEmpty(), console.pultOwnsStarts(), radioBusy, console.clockPhase == "sending",
-        )
+        val why = trialBlocked()
         if (why != null) {
             console.banner = why
             publish()
@@ -1678,6 +1701,27 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         sendSequence(console.trial.commands())
         publish()
     }
+
+    /** Финиш пробного заезда в демо. На мост ничего не уходит: строка «Fin» только локальная. */
+    fun finishDemoTrial() {
+        if (!console.demo) return
+        val running = console.trial.phase as? TrialRun.Phase.Running ?: return
+        val seconds = ((System.currentTimeMillis() - running.at) / 1000.0).coerceAtLeast(0.0)
+        val run = demoRuns.removeFirstOrNull()
+        run?.job?.cancel()
+        console.ingest(TimeFormat.demoFin(seconds))
+        publish()
+        saveRace()
+    }
+
+    private fun trialBlocked(): String? = TrialRun.blocked(
+        console.demo, console.canSendToSensor(), console.observer || console.role == PhoneRole.WATCH,
+        console.course.isEmpty(), console.pultOwnsStarts(), radioBusy, console.clockPhase == "sending",
+    )
+
+    private fun trialStep(): TrialRun.Step = TrialRun.step(
+        console.trial.phase, System.currentTimeMillis(), trialBlocked(), console.demo,
+    )
 
     fun cancelTrial() {
         val reset = console.trial.cancelCommands()
@@ -1877,17 +1921,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCompName(name: String) {
         compName = name
-    }
-
-    private fun trialLabel(): String = when (val phase = console.trial.phase) {
-        TrialRun.Phase.Idle -> ""
-        TrialRun.Phase.Armed -> "Откройте калитку или пересеките стартовый луч"
-        is TrialRun.Phase.Running -> "Старт засчитан. Пересеките финишный луч"
-        is TrialRun.Phase.Done -> {
-            val verdict = TrialRun.verdict(phase.seconds)
-            "%.2f с. %s".format(phase.seconds, verdict.second)
-        }
-        is TrialRun.Phase.Failed -> phase.text
     }
 
     private fun standingsText(): String {
