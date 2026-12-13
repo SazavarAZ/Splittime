@@ -64,6 +64,16 @@ object HubMenu {
     val tiles = listOf(guides, settings, sensor, parents)
 }
 
+/** Системная «Назад» на вложенных экранах «Ещё»: тот же шаг, что кнопка «Назад». Пустая страница — вкладка «Ещё». */
+object MoreBack {
+    data class Place(val page: String?, val topic: String?)
+
+    fun pop(page: String?, topic: String?): Place {
+        if (page == "settings" && topic != null) return Place("settings", null)
+        return Place(null, null)
+    }
+}
+
 object GuideMenu {
     val groups = listOf(
         "Начало работы",
