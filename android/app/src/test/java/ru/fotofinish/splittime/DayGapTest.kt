@@ -9,6 +9,7 @@ import ru.fotofinish.splittime.protocol.Athlete
 import ru.fotofinish.splittime.protocol.BatteryForecast
 import ru.fotofinish.splittime.protocol.Competition
 import ru.fotofinish.splittime.protocol.CompetitionRules
+import ru.fotofinish.splittime.protocol.DemoSensor
 import ru.fotofinish.splittime.protocol.FederationProtocol
 import ru.fotofinish.splittime.protocol.FinishVideo
 import ru.fotofinish.splittime.protocol.FisTime
@@ -32,6 +33,7 @@ import ru.fotofinish.splittime.protocol.Readiness
 import ru.fotofinish.splittime.protocol.ReadinessInput
 import ru.fotofinish.splittime.protocol.SensorConfig
 import ru.fotofinish.splittime.protocol.TelegramText
+import ru.fotofinish.splittime.protocol.TimeFormat
 import ru.fotofinish.splittime.protocol.TodayRoster
 import ru.fotofinish.splittime.protocol.TrialRun
 import java.util.TimeZone
@@ -91,6 +93,47 @@ class DayGapTest {
         c.trial.armAt(5_000_000)
         c.ingest("Fin: 00-00-01-20")
         assertTrue(c.results.isEmpty())
+    }
+
+    @Test
+    fun demoTrialStartOpensTheGateWithoutABridge() {
+        assertEquals(DemoSensor.Kind.SYNC, DemoSensor.kind("#T"))
+        assertEquals(DemoSensor.Kind.OK, DemoSensor.kind("#n999"))
+        assertEquals(DemoSensor.Kind.OK, DemoSensor.kind("#t12.00.00"))
+        assertNull(TrialRun.blocked(true, false, false, true, false, false, false))
+        assertEquals("Нет связи с датчиком", TrialRun.blocked(false, false, false, true, false, false, false))
+        val blocked = "На трассе спортсмены — дождитесь финиша"
+        val held = TrialRun.step(TrialRun.Phase.Idle, 0, blocked, true)
+        assertFalse(held.canArm)
+        assertEquals("Взвести старт", held.armTitle)
+        assertEquals(blocked, held.block)
+        val c = JudgeConsole { 5_000_000 }
+        c.demo = true
+        c.linkReady = false
+        c.trial.armAt(5_000_000)
+        val line = DemoSensor.startLine(1, 5_000_000)
+        assertTrue(line.startsWith("Start 1:"))
+        c.ingest(line)
+        val running = c.trial.phase as TrialRun.Phase.Running
+        assertEquals(5_000_000L, running.at)
+        assertTrue(c.course.isEmpty())
+        assertTrue(c.results.isEmpty())
+        val step = TrialRun.step(running, 5_002_500, blocked, true)
+        assertEquals("2.5", step.clock)
+        assertEquals("Старт засчитан. Пересеките финишный луч", step.message)
+        assertTrue(step.demoFinish)
+        assertFalse(step.canArm)
+        assertEquals("", step.block)
+        c.ingest(TimeFormat.demoFin(12.34))
+        val done = c.trial.phase as TrialRun.Phase.Done
+        assertEquals(12.34, done.seconds, 0.001)
+        assertTrue(c.course.isEmpty())
+        assertTrue(c.results.isEmpty())
+        assertTrue(c.results.none { it.bib == 999 })
+        val verdict = TrialRun.step(done, 5_020_000, null, true)
+        assertTrue(verdict.message.startsWith("12.34"))
+        assertTrue(verdict.canArm)
+        assertEquals("Ещё раз", verdict.armTitle)
     }
 
     @Test

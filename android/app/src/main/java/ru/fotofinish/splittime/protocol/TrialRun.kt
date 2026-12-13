@@ -1,5 +1,7 @@
 package ru.fotofinish.splittime.protocol
 
+import java.util.Locale
+
 /**
  * Пробный заезд: № 999, строки Start и Fin в протокол не попадают.
  * Как iOS `TrialRun` в Readiness.swift.
@@ -113,13 +115,94 @@ class TrialRun {
             return true to "Цепочка работает: старт, радио и финиш. Можно начинать тренировку"
         }
 
-        fun blocked(canSend: Boolean, observer: Boolean, courseEmpty: Boolean, pultBusy: Boolean, radioBusy: Boolean, clockBusy: Boolean): String? = when {
-            !canSend -> "Нет связи с датчиком"
+        /**
+         * Как `TrialRunView.blocked` на iPhone: в демо датчик не нужен.
+         * Пульт в демо уже снят вызывающим (`ownsStarts` ложен), как «в демо пульта нет».
+         */
+        fun blocked(
+            demo: Boolean,
+            canSend: Boolean,
+            observer: Boolean,
+            courseEmpty: Boolean,
+            pultBusy: Boolean,
+            radioBusy: Boolean,
+            clockBusy: Boolean,
+        ): String? = when {
+            !demo && !canSend -> "Нет связи с датчиком"
             observer -> "Пробный заезд даёт телефон оператора"
             !courseEmpty -> "На трассе спортсмены — дождитесь финиша"
             pultBusy -> "Пульт ведёт старты"
             radioBusy || clockBusy -> "Идёт проверка радио или установка часов"
             else -> null
         }
+
+        /**
+         * Шаг экрана «Пробный заезд», как `stepView` на iPhone.
+         * Пока старт засчитан, [Step.clock] — секунды с десятой. Кнопка взвода скрыта.
+         */
+        fun step(phase: Phase, now: Long, blocked: String?, demo: Boolean): Step {
+            val waiting = phase is Phase.Idle || phase is Phase.Failed || phase is Phase.Done
+            val block = if (waiting) blocked.orEmpty() else ""
+            return when (phase) {
+                Phase.Idle -> Step(
+                    message = "",
+                    block = block,
+                    clock = null,
+                    armTitle = "Взвести старт",
+                    canArm = block.isEmpty(),
+                    canCancel = false,
+                    demoFinish = false,
+                )
+                is Phase.Failed -> Step(
+                    message = phase.text,
+                    block = block,
+                    clock = null,
+                    armTitle = "Взвести старт",
+                    canArm = block.isEmpty(),
+                    canCancel = false,
+                    demoFinish = false,
+                )
+                Phase.Armed -> Step(
+                    message = "Откройте калитку или пересеките стартовый луч",
+                    block = "",
+                    clock = null,
+                    armTitle = "",
+                    canArm = false,
+                    canCancel = true,
+                    demoFinish = false,
+                )
+                is Phase.Running -> Step(
+                    message = "Старт засчитан. Пересеките финишный луч",
+                    block = "",
+                    clock = String.format(Locale.US, "%.1f", ((now - phase.at).coerceAtLeast(0)) / 1000.0),
+                    armTitle = "",
+                    canArm = false,
+                    canCancel = true,
+                    demoFinish = demo,
+                )
+                is Phase.Done -> {
+                    val verdict = verdict(phase.seconds)
+                    Step(
+                        message = String.format(Locale.US, "%.2f с. %s", phase.seconds, verdict.second),
+                        block = block,
+                        clock = String.format(Locale.US, "%.2f", phase.seconds),
+                        armTitle = "Ещё раз",
+                        canArm = block.isEmpty(),
+                        canCancel = false,
+                        demoFinish = false,
+                    )
+                }
+            }
+        }
     }
+
+    data class Step(
+        val message: String,
+        val block: String,
+        val clock: String?,
+        val armTitle: String,
+        val canArm: Boolean,
+        val canCancel: Boolean,
+        val demoFinish: Boolean,
+    )
 }

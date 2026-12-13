@@ -68,7 +68,10 @@ import ru.fotofinish.splittime.protocol.FinishClip
 import ru.fotofinish.splittime.protocol.ResultIds
 import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
+import androidx.activity.compose.BackHandler
+import ru.fotofinish.splittime.protocol.AthleteSearch
 import ru.fotofinish.splittime.protocol.GuideMenu
+import ru.fotofinish.splittime.protocol.MoreBack
 import ru.fotofinish.splittime.protocol.HubMenu
 import ru.fotofinish.splittime.protocol.MoreMenu
 import ru.fotofinish.splittime.protocol.SettingsMenu
@@ -282,12 +285,8 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
         if (ui.observer) {
             SmallAction("Стать оператором", RaceColors.wait) { vm.becomeOperator() }
         }
-        if (ui.trialText.isNotEmpty()) {
-            Text(ui.trialText, color = RaceColors.text, fontSize = 16.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Отменить пробу", RaceColors.cardHi) { vm.cancelTrial() }
-                SmallAction("Ещё раз", RaceColors.accent) { vm.armTrial() }
-            }
+        if (ui.trialText.isNotEmpty() || ui.trialCanCancel || ui.trialRunningAt != null) {
+            TrialStep(ui, vm, showArm = true)
         }
         if (ui.variant == RaceVariant.PARALLEL && ui.lanes.isNotEmpty()) {
             Text("Дорожки", color = RaceColors.secondary, fontSize = 12.sp)
@@ -609,10 +608,7 @@ private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel) {
         var query by remember { mutableStateOf("") }
         var card by remember { mutableStateOf<Athlete?>(null) }
         Field("Фамилия или номер", query) { query = it }
-        val needle = query.trim().lowercase()
-        val shown = if (needle.isEmpty()) ui.athletes else ui.athletes.filter {
-            it.name.lowercase().contains(needle) || it.bib.toString().contains(needle)
-        }
+        val shown = ui.athletes.filter { AthleteSearch.matches(it.name, it.bib, query) }
         if (shown.isEmpty()) {
             Text(if (ui.athletes.isEmpty()) "В списке пока никого." else "Никого не нашлось.", color = RaceColors.secondary)
         }
@@ -654,19 +650,25 @@ private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel) {
 private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> Unit) {
     var page by remember { mutableStateOf<String?>(null) }
     var topic by remember { mutableStateOf<String?>(null) }
+    fun goBack() {
+        val next = MoreBack.pop(page, topic)
+        page = next.page
+        topic = next.topic
+    }
+    BackHandler(enabled = page != null) { goBack() }
     when {
         page == null -> MoreHome(ui) { id ->
             topic = null
             page = id
         }
-        page == "settings" && topic == null -> SettingsHome(ui.pultSeen, onBack = { page = null }) { id ->
+        page == "settings" && topic == null -> SettingsHome(ui.pultSeen, onBack = { goBack() }) { id ->
             if (id == "trial" || id == "readiness" || id == "pult") page = id else topic = id
         }
-        page == "guides" -> InfoPage("Инструкции", onBack = { page = null }) {
+        page == "guides" -> InfoPage("Инструкции", onBack = { goBack() }) {
             Text("Те же разделы, что «?» → «Инструкции» на iPhone.", color = RaceColors.secondary, fontSize = 13.sp)
             GuideMenu.groups.forEach { Text(it, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp) }
         }
-        page == "hub" -> InfoPage("Меню", onBack = { page = null }) {
+        page == "hub" -> InfoPage("Меню", onBack = { goBack() }) {
             HubMenu.tiles.forEach { row ->
                 MenuCard(row.title, row.subtitle) {
                     page = if (row.id == "settings") "settings" else row.id
@@ -674,27 +676,25 @@ private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> U
                 }
             }
         }
-        page == "stats" -> InfoPage("Статистика", onBack = { page = null }) { StatsBody(ui) }
-        page == "roster" -> InfoPage("Список спортсменов", onBack = { page = null }) {
+        page == "stats" -> InfoPage("Статистика", onBack = { goBack() }) { StatsBody(ui) }
+        page == "roster" -> InfoPage("Список спортсменов", onBack = { goBack() }) {
             Text("${ui.athletes.size} в эталоне", color = RaceColors.text)
             SmallAction("Кто сегодня участвует · новый спортсмен", RaceColors.accent, Modifier.fillMaxWidth(), onAthletes)
             var raw by remember { mutableStateOf("") }
             Field("номер; Фамилия; Имя; год; пол", raw) { raw = it }
             SmallAction("Загрузить список", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.importAthletes(raw) }
         }
-        page == "trial" -> InfoPage("Пробный заезд", onBack = { page = null }) {
+        page == "trial" -> InfoPage("Пробный заезд", onBack = { goBack() }) {
             Text("Номер 999. Финиш пробного заезда в протокол не пишется.", color = RaceColors.secondary, fontSize = 13.sp)
-            if (ui.trialText.isNotEmpty()) Text(ui.trialText, color = RaceColors.text)
-            SmallAction("Калитка", RaceColors.accent, Modifier.fillMaxWidth()) { vm.armTrial() }
-            SmallAction("Отменить пробу", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.cancelTrial() }
-            SmallAction("Ещё раз", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.armTrial() }
+            ui.banner?.let { Text(it, color = RaceColors.wait, fontWeight = FontWeight.SemiBold) }
+            TrialStep(ui, vm, showArm = true)
         }
-        page == "readiness" -> InfoPage("Готовность", onBack = { page = null }) {
+        page == "readiness" -> InfoPage("Готовность", onBack = { goBack() }) {
             TextButton(onClick = vm::refreshReadiness) { Text("Проверить всё", color = RaceColors.accent) }
             ui.readiness.forEach { CheckRow(it, vm) }
         }
         page == "today" -> Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { page = null }) { Text("Назад", color = RaceColors.accent) }
+            TextButton(onClick = { goBack() }) { Text("Назад", color = RaceColors.accent) }
             Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Тренировка и соревнование", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
                 SmallAction(if (ui.trainingOpen) "Закончить тренировку" else "Начать тренировку", RaceColors.accent, Modifier.fillMaxWidth()) {
@@ -706,9 +706,7 @@ private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> U
         else -> {
             val current = if (page == "settings") topic else page
             Column(Modifier.fillMaxSize()) {
-                TextButton(onClick = {
-                    if (page == "settings" && topic != null) topic = null else page = null
-                }) { Text("Назад", color = RaceColors.accent) }
+                TextButton(onClick = { goBack() }) { Text("Назад", color = RaceColors.accent) }
                 if (current != null) Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, current) }
             }
         }
@@ -1243,8 +1241,8 @@ private fun ReadinessPage(ui: UiState, vm: ConsoleViewModel) {
             TextButton(onClick = { vm.openReadiness(false) }) { Text("Закрыть", color = RaceColors.text) }
         }
         TextButton(onClick = vm::refreshReadiness) { Text("Проверить всё", color = RaceColors.accent) }
-        TextButton(onClick = vm::armTrial) { Text("Пробный заезд: калитка → финиш", color = RaceColors.accent) }
-        if (ui.trialText.isNotEmpty()) Text(ui.trialText, color = RaceColors.text)
+        Text("Пробный заезд", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+        TrialStep(ui, vm, showArm = true)
         ui.readiness.forEach { check -> CheckRow(check, vm) }
         Text(
             "Зелёное — работает, жёлтое — проверьте, красное — не будет результатов. Серое — данных нет.",
@@ -1304,6 +1302,53 @@ private fun Keypad(onKey: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TrialStep(ui: UiState, vm: ConsoleViewModel, showArm: Boolean) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ui.trialRunningAt) {
+        if (ui.trialRunningAt == null) return@LaunchedEffect
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(100)
+        }
+    }
+    if (ui.trialBlock.isNotEmpty()) {
+        Text(ui.trialBlock, color = RaceColors.wait, fontWeight = FontWeight.SemiBold)
+    }
+    if (ui.trialText.isNotEmpty()) Text(ui.trialText, color = RaceColors.text, fontSize = 16.sp)
+    val started = ui.trialRunningAt
+    if (started != null) {
+        val seconds = (now - started).coerceAtLeast(0) / 1000.0
+        Text(
+            String.format(java.util.Locale.US, "%.1f с", seconds),
+            color = RaceColors.text,
+            fontSize = 44.sp,
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+    if (showArm && ui.trialArmTitle.isNotEmpty()) {
+        Button(
+            onClick = vm::armTrial,
+            enabled = ui.trialCanArm,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = RaceColors.accent,
+                contentColor = Color.Black,
+                disabledContainerColor = RaceColors.cardHi,
+                disabledContentColor = RaceColors.secondary,
+            ),
+        ) { Text(ui.trialArmTitle, fontWeight = FontWeight.Bold) }
+    }
+    if (ui.trialDemoFinish) {
+        SmallAction("ФИНИШ (демо)", RaceColors.best, Modifier.fillMaxWidth()) { vm.finishDemoTrial() }
+    }
+    if (ui.trialCanCancel) {
+        SmallAction("Отменить", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.cancelTrial() }
     }
 }
 
