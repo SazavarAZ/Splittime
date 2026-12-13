@@ -37,6 +37,8 @@ data class Competition(
     val ranksByBest: Boolean = attempts == 1,
     val joined: Map<Int, Int> = emptyMap(),
     val group: String? = null,
+    /** Интервал старта, секунды. null или 0 — без отсчёта на телефоне. */
+    val interval: Int? = null,
 ) {
     val rankingTitle: String
         get() = when {

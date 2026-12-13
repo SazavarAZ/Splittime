@@ -1,6 +1,9 @@
 package ru.fotofinish.splittime.ui
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -27,6 +30,12 @@ import ru.fotofinish.splittime.protocol.TeamLogo
 import ru.fotofinish.splittime.protocol.TrainingBounds
 import ru.fotofinish.splittime.protocol.TrainingLog
 import ru.fotofinish.splittime.protocol.Announcer
+import ru.fotofinish.splittime.protocol.CrashReports
+import ru.fotofinish.splittime.protocol.HandFinish
+import ru.fotofinish.splittime.protocol.LiveBoard
+import ru.fotofinish.splittime.protocol.ReceiptRibbon
+import ru.fotofinish.splittime.protocol.StartInterval
+import ru.fotofinish.splittime.protocol.YandexDiskApi
 import ru.fotofinish.splittime.protocol.BleLink
 import ru.fotofinish.splittime.protocol.Bracket
 import ru.fotofinish.splittime.protocol.KnockoutFormat
@@ -198,6 +207,16 @@ data class UiState(
     val volumeKeys: Boolean = false,
     val finishSound: Boolean = true,
     val finishVibration: Boolean = true,
+    val intervalLine: String = "",
+    val intervalTone: String = "",
+    val diskSignedIn: Boolean = false,
+    val diskMessage: String = "",
+    val diskClient: String = "",
+    val crashReports: Boolean = true,
+    val crashTestSent: Boolean = false,
+    val voiceCall: Boolean = true,
+    val intervalBeeps: Boolean = true,
+    val liveBoard: Boolean = true,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -291,6 +310,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var volumeKeysOn = false
     private var finishSoundOn = true
     private var finishVibrationOn = true
+    private var voiceCallOn = true
+    private var intervalBeepsOn = true
+    private var crashReportsOn = true
+    private var liveBoardOn = true
+    private var crashTestSent = false
+    private var diskMessage = ""
+    private var intervalLine = ""
+    private var intervalTone = ""
+    private val crashGate = CrashReports.Gate()
+    private var liveShown: String? = null
+    private var intervalSecond: Int? = null
+    private var intervalCalledFor: Long? = null
+    private var tones: ToneGenerator? = null
     private var spokenId = 0L
     private var tts: TextToSpeech? = null
     private var federation: String? = null
@@ -319,6 +351,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             getApplication<Application>().startForegroundService(Intent(getApplication(), BridgeKeepAlive::class.java))
         }
         publish()
+        watchInterval()
     }
 
     fun connect() {
@@ -512,16 +545,16 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun manualFinish(bib: Int) {
-        if (console.role == PhoneRole.WATCH) return
-        if (finishEditsRemotely()) {
-            console.banner = "Время финиша пишет стартовый телефон по лучу. С этого телефона после разрешения можно поставить DNF."
-            publish()
-            return
-        }
+        if (HandFinish.commands(console.role, console.observer, emptyList()) == null) return
         if (console.demo) cancelDemoAt(bib)
-        val cmds = console.manualFinish(bib)
-        if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
-        scheduleIdleReset()
+        val recorded = console.manualFinish(bib)
+        val cmds = HandFinish.commands(console.role, console.observer, recorded) ?: return
+        if (console.observer) {
+            console.banner = "Финиш записан на этом телефоне. В обмене телефонов отдельного финиша нет, на датчик команда не уходит."
+        } else {
+            if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
+            scheduleIdleReset()
+        }
         publish()
         saveRace()
     }
@@ -677,6 +710,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (console.clockPhase == "refused") {
+            noteQuiet(CrashReports.Problem.CLOCK_REFUSED)
             publish()
             return
         }
@@ -886,6 +920,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                     publish()
                     return
                 }
+                if (!transportWifi) noteQuiet(CrashReports.Problem.SENSOR_LOST)
                 phase = "connecting"
                 console.banner = "Мост по Wi-Fi недоступен (${event.reason}). Подключите телефон к сети «SplitTimeSBL»: Настройки → Wi-Fi."
                 console.onLinkLost()
@@ -897,6 +932,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                     phase = "connecting"
                     console.banner = "Связь с мостом по Wi-Fi потеряна — переподключаюсь"
                     console.onLinkLost()
+                    noteQuiet(if (transportWifi) CrashReports.Problem.BRIDGE_LOST else CrashReports.Problem.SENSOR_LOST)
                     publish()
                     scheduleRetry(2_000)
                 }
@@ -1206,8 +1242,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             volumeKeys = volumeKeysOn,
             finishSound = finishSoundOn,
             finishVibration = finishVibrationOn,
+            intervalLine = screenText(intervalLine),
+            intervalTone = screenText(intervalTone),
+            diskSignedIn = !prefs.getString(YandexDiskApi.TOKEN_KEY, null).isNullOrBlank(),
+            diskMessage = screenText(diskMessage),
+            diskClient = screenText(prefs.getString(YandexDiskApi.CLIENT_KEY, "").orEmpty()),
+            crashReports = crashReportsOn,
+            crashTestSent = crashTestSent,
+            voiceCall = voiceCallOn,
+            intervalBeeps = intervalBeepsOn,
+            liveBoard = liveBoardOn,
         )
         speakLatest()
+        refreshLiveBoard()
     }
 
     private fun armedBib(): Int {
@@ -1321,6 +1368,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         volumeKeysOn = prefs.getBoolean("s.volumeKeys", false)
         finishSoundOn = prefs.getBoolean("r.finishSound", true)
         finishVibrationOn = prefs.getBoolean("r.finishVibration", true)
+        voiceOn = prefs.getBoolean("voice", false)
+        voiceCallOn = prefs.getBoolean(StartInterval.CALL_KEY, true)
+        intervalBeepsOn = prefs.getBoolean(StartInterval.BEEPS_KEY, true)
+        crashReportsOn = prefs.getBoolean(CrashReports.ENABLED_KEY, true)
+        liveBoardOn = prefs.getBoolean(LiveBoard.ENABLED_KEY, true)
+        if (voiceOn && tts == null) openVoice()
         RaceColors.appearance = ConsoleAppearance.fromStored(prefs.getString("s.appearance", null))
         console.role = PhoneRole.fromStored(prefs.getString("s.role", null))
         console.startMac = prefs.getString("bridge.startMac", null)
@@ -1854,7 +1907,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun startCompetition(name: String, attempts: Int, reverseTop: Int, byBest: Boolean) {
+    fun startCompetition(name: String, attempts: Int, reverseTop: Int, byBest: Boolean, interval: Int = 0) {
         val list = roster.queue().map { it.bib }.ifEmpty { roster.today.map { it.bib } }
         if (list.isEmpty()) {
             console.banner = "Сначала отметьте спортсменов на сегодня"
@@ -1868,6 +1921,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             reverseTop = reverseTop.coerceAtLeast(0),
             startList = list,
             ranksByBest = byBest || attempts <= 1,
+            interval = interval.takeIf { it > 0 },
         )
         compName = console.competition?.name ?: compName
         publish()
@@ -1901,13 +1955,103 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun setVoice(on: Boolean) {
         voiceOn = on
         prefs.edit().putBoolean("voice", on).apply()
-        if (on && tts == null) {
-            tts = TextToSpeech(getApplication()) { status ->
-                if (status == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU")
-            }
-        }
+        if (on && tts == null) openVoice()
         publish()
     }
+
+    fun setVoiceCall(on: Boolean) {
+        voiceCallOn = on
+        prefs.edit().putBoolean(StartInterval.CALL_KEY, on).apply()
+        publish()
+    }
+
+    fun setIntervalBeeps(on: Boolean) {
+        intervalBeepsOn = on
+        prefs.edit().putBoolean(StartInterval.BEEPS_KEY, on).apply()
+        publish()
+    }
+
+    fun setLiveBoard(on: Boolean) {
+        liveBoardOn = on
+        prefs.edit().putBoolean(LiveBoard.ENABLED_KEY, on).apply()
+        if (!on) liveShown = null
+        publish()
+    }
+
+    fun setCrashReports(on: Boolean) {
+        crashReportsOn = on
+        crashTestSent = false
+        prefs.edit().putBoolean(CrashReports.ENABLED_KEY, on).apply()
+        publish()
+    }
+
+    fun sendCrashTest() {
+        if (!crashReportsOn) return
+        crashTestSent = true
+        queueCrash(CrashReports.test())
+        publish()
+    }
+
+    fun setDiskClient(id: String) {
+        prefs.edit().putString(YandexDiskApi.CLIENT_KEY, id.trim()).apply()
+        publish()
+    }
+
+    fun diskAuthorizeUrl(): String? =
+        YandexDiskApi.authorizeUrl(prefs.getString(YandexDiskApi.CLIENT_KEY, "").orEmpty())
+
+    fun signInDisk(token: String) {
+        val saved = token.trim()
+        if (saved.isEmpty()) return
+        prefs.edit().putString(YandexDiskApi.TOKEN_KEY, saved).apply()
+        diskMessage = "Вход в Яндекс Диск выполнен."
+        publish()
+    }
+
+    fun signOutDisk() {
+        prefs.edit().remove(YandexDiskApi.TOKEN_KEY).apply()
+        diskMessage = ""
+        publish()
+    }
+
+    /** Выгрузка архива тренировки на Диск. Запрос уходит только с этой кнопки. */
+    fun uploadToDisk() {
+        val token = prefs.getString(YandexDiskApi.TOKEN_KEY, null)?.trim().orEmpty()
+        if (token.isEmpty()) {
+            diskMessage = YandexDiskApi.NOT_SIGNED_IN
+            publish()
+            return
+        }
+        val at = trainingStart() ?: System.currentTimeMillis()
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH-mm", Locale.US).format(Date(at))
+        val day = stamp.substringBefore(' ')
+        val time = stamp.substringAfter(' ')
+        val folder = YandexDiskApi.folderName(day, time)
+        val title = (console.competition?.name ?: console.variant.title).replace("/", "-")
+        val who = { bib: Int -> roster.athlete(bib) }
+        val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
+        val files = listOf(
+            "$title.csv" to protocolCsv().toByteArray(Charsets.UTF_8),
+            "$title.xlsx" to TrainingWorkbook.xlsx(console.results, who, stamp, title),
+            "$title.pdf" to ProtocolPdf.colored(title, rows, stamp, logoBytes()),
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val message = runCatching { putOnDisk(token, folder, files) }.getOrElse {
+                "Не удалось отправить. Проверьте интернет."
+            }
+            withContext(Dispatchers.Main) {
+                if (message == YandexDiskApi.UNAUTHORIZED) {
+                    prefs.edit().remove(YandexDiskApi.TOKEN_KEY).apply()
+                }
+                diskMessage = message
+                publish()
+            }
+        }
+    }
+
+    fun ribbonLines(): List<String> = ReceiptRibbon.lines(console.results) { roster.athlete(it) }
+
+    fun ribbonTitle(): String = console.competition?.name ?: console.variant.title
 
     fun setLaneBib(lane: Int, bib: Int) {
         console.heat.setBib(bib, lane)
@@ -2407,12 +2551,188 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    private fun openVoice() {
+        tts = TextToSpeech(getApplication()) { status ->
+            if (status == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU")
+        }
+    }
+
+    private fun watchInterval() {
+        viewModelScope.launch {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                val comp = console.competition
+                val interval = comp?.interval?.takeIf { it > 0 }
+                val next = comp?.let {
+                    CompetitionRules.waiting(it, console.results, console.course.map { starter -> starter.bib }).firstOrNull()
+                }
+                val step = StartInterval.tick(
+                    interval, console.lastIntervalStart, now, next, intervalSecond, intervalCalledFor,
+                )
+                intervalSecond = step.second
+                intervalCalledFor = step.calledFor
+                if (step.call && next != null && voiceOn && voiceCallOn) {
+                    val phrase = Announcer.callText(next, roster.athlete(next)?.name)
+                    tts?.speak(phrase, TextToSpeech.QUEUE_ADD, null, "call-$next")
+                }
+                if ((step.beep || step.final) && intervalBeepsOn) tone(step.final)
+                val caption = StartInterval.caption(interval, console.lastIntervalStart, now)
+                val changed = caption.text != intervalLine || caption.tone != intervalTone
+                intervalLine = caption.text
+                intervalTone = caption.tone
+                if (changed) publish() else refreshLiveBoard(now)
+                delay(250)
+            }
+        }
+    }
+
+    private fun tone(final: Boolean) {
+        runCatching {
+            if (tones == null) tones = ToneGenerator(AudioManager.STREAM_ALARM, 80)
+            tones?.startTone(if (final) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP, if (final) 280 else 90)
+        }
+        runCatching {
+            val vibrator = getApplication<Application>().getSystemService(Vibrator::class.java) ?: return
+            vibrator.vibrate(VibrationEffect.createOneShot(if (final) 45 else 18, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
+    private fun refreshLiveBoard(now: Long = System.currentTimeMillis()) {
+        runCatching {
+            val app = getApplication<Application>()
+            val manager = app.getSystemService(NotificationManager::class.java) ?: return
+            if (!liveBoardOn) {
+                if (liveShown != null) manager.cancel(LiveBoard.NOTIFICATION_ID)
+                liveShown = null
+                return
+            }
+            val card = LiveBoard.make(
+                console.results.toList(),
+                console.competition,
+                console.course.toList(),
+                console.variant.title,
+                { bib -> roster.athlete(bib)?.name },
+                now,
+            )
+            if (card == null) {
+                if (liveShown != null) manager.cancel(LiveBoard.NOTIFICATION_ID)
+                liveShown = null
+                return
+            }
+            val text = LiveBoard.lines(card, now).joinToString("\n")
+            if (text == liveShown) return
+            liveShown = text
+            if (Build.VERSION.SDK_INT >= 26) {
+                val channel = NotificationChannel(LiveBoard.CHANNEL_ID, "Экран блокировки", NotificationManager.IMPORTANCE_DEFAULT)
+                channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                manager.createNotificationChannel(channel)
+            }
+            val notification = Notification.Builder(app, LiveBoard.CHANNEL_ID)
+                .setContentTitle(card.title)
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setSmallIcon(android.R.drawable.stat_notify_more)
+                .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build()
+            manager.notify(LiveBoard.NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun noteQuiet(problem: CrashReports.Problem, code: String? = null) {
+        val run = {
+            if (crashReportsOn && crashGate.allow(problem, System.currentTimeMillis())) {
+                queueCrash(CrashReports.quiet(problem, code))
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else Handler(Looper.getMainLooper()).post(run)
+    }
+
+    private fun queueCrash(event: CrashReports.Event) {
+        val dir = File(getApplication<Application>().filesDir, "crash-queue")
+        CrashReports.write(dir, event)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (postCrash(event)) File(dir, "${event.id}.json").delete()
+        }
+    }
+
+    private fun postCrash(event: CrashReports.Event): Boolean = runCatching {
+        val conn = URL(event.url).openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.setRequestProperty("X-Sentry-Auth", event.auth)
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 8_000
+        conn.doOutput = true
+        conn.outputStream.use { it.write(event.body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        conn.disconnect()
+        code in 200..299
+    }.getOrDefault(false)
+
+    private fun putOnDisk(token: String, folder: String, files: List<Pair<String, ByteArray>>): String {
+        val made = YandexDiskApi.folderPut(folder)
+        val folderReply = diskExchange(made.method, made.url, token, null)
+        if (folderReply.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
+        val hasFolder = folderReply.first is YandexDiskApi.Reply.Ok
+        for ((name, bytes) in files) {
+            val path = YandexDiskApi.filePath(folder, name, hasFolder)
+            val ask = YandexDiskApi.uploadGet(path)
+            val upload = diskExchange(ask.method, ask.url, token, null)
+            if (upload.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
+            if (upload.first !is YandexDiskApi.Reply.Ok) return diskFailure(upload.first)
+            val href = YandexDiskApi.href(upload.second) ?: return diskFailure(YandexDiskApi.Reply.Bad)
+            val sent = diskExchange("PUT", href, null, bytes)
+            if (sent.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
+            if (sent.first !is YandexDiskApi.Reply.Ok) return diskFailure(sent.first)
+        }
+        return if (hasFolder) {
+            "Отправлено на Яндекс Диск: ${files.size} файла в папку «$folder»."
+        } else {
+            "Отправлено на Яндекс Диск: ${files.size} файла в папку приложения."
+        }
+    }
+
+    private fun diskFailure(reply: YandexDiskApi.Reply): String = when (reply) {
+        is YandexDiskApi.Reply.Http -> {
+            noteQuiet(CrashReports.Problem.DISK_UPLOAD, "HTTP ${reply.code}")
+            YandexDiskApi.httpError(reply.code, reply.message)
+        }
+        YandexDiskApi.Reply.Bad -> {
+            noteQuiet(CrashReports.Problem.DISK_UPLOAD, "bad response")
+            YandexDiskApi.BAD_RESPONSE
+        }
+        else -> YandexDiskApi.BAD_RESPONSE
+    }
+
+    private fun diskExchange(method: String, url: String, token: String?, body: ByteArray?): Pair<YandexDiskApi.Reply, String> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = 30_000
+        conn.readTimeout = 30_000
+        if (token != null) {
+            conn.setRequestProperty("Authorization", YandexDiskApi.authorization(token))
+            conn.setRequestProperty("Accept", "application/json")
+        }
+        if (body != null) {
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body) }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        val allow = if (method == "PUT" && url.contains("/resources?") && body == null) setOf(409) else emptySet()
+        return YandexDiskApi.interpret(code, text, allow) to text
+    }
+
     override fun onCleared() {
         finder.stop()
         link.disconnect()
         ble.close()
         editServer.stop()
         tts?.shutdown()
+        tones?.release()
         runCatching { getApplication<Application>().stopService(Intent(getApplication(), BridgeKeepAlive::class.java)) }
         super.onCleared()
     }

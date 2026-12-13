@@ -70,7 +70,10 @@ import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
 import androidx.activity.compose.BackHandler
 import ru.fotofinish.splittime.protocol.AthleteSearch
-import ru.fotofinish.splittime.protocol.GuideMenu
+import ru.fotofinish.splittime.protocol.CrashReports
+import ru.fotofinish.splittime.protocol.GuideBook
+import ru.fotofinish.splittime.protocol.ReceiptRibbon
+import ru.fotofinish.splittime.protocol.YandexDiskApi
 import ru.fotofinish.splittime.protocol.MoreBack
 import ru.fotofinish.splittime.protocol.HubMenu
 import ru.fotofinish.splittime.protocol.MoreMenu
@@ -267,6 +270,18 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
             now = System.currentTimeMillis()
         }
     }
+    val notesPermit = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(ui.liveBoard) {
+        if (ui.liveBoard && android.os.Build.VERSION.SDK_INT >= 33) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                cameraContext,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) notesPermit.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     if (ui.readinessOpen) {
         ReadinessPage(ui, vm)
         return
@@ -297,6 +312,14 @@ private fun TrainingScreen(ui: UiState, vm: ConsoleViewModel) {
         }
         if (ui.competitionLine.isNotEmpty()) {
             Text(ui.competitionLine, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+            if (ui.intervalLine.isNotEmpty()) {
+                val tone = when (ui.intervalTone) {
+                    "urgent" -> RaceColors.worst
+                    "go" -> RaceColors.best
+                    else -> RaceColors.accent
+                }
+                Text(ui.intervalLine, color = tone, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            }
             if (ui.standings.isNotEmpty()) Text(ui.standings, color = RaceColors.secondary, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallAction("Следующая попытка", RaceColors.accent) { vm.nextAttempt() }
@@ -521,9 +544,12 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel) {
                     Spacer(Modifier.weight(1f))
                     Text(row.display, color = if (row.display == "DNF" || row.display == "DSQ") RaceColors.worst else RaceColors.text, fontWeight = FontWeight.Black, fontSize = 22.sp, fontFamily = FontFamily.Monospace)
                 }
-                val meta = listOfNotNull(place?.let { "$it место" }, if (row.manual && row.display != "DNF" && row.display != "DSQ") "ручное" else null).joinToString(" · ")
+                val hand = if (row.manual && row.display != "DNF" && row.display != "DSQ") {
+                    if (row.note == "ручной финиш с телефона") row.note else "ручное"
+                } else null
+                val meta = listOfNotNull(place?.let { "$it место" }, hand).joinToString(" · ")
                 if (meta.isNotEmpty()) Text(meta, color = RaceColors.secondary, fontSize = 13.sp)
-                if (row.note.isNotEmpty() && row.note != "ручное") {
+                if (row.note.isNotEmpty() && row.note != "ручное" && row.note != "ручной финиш с телефона") {
                     Text(row.note, color = if (row.note.contains("Проверить")) RaceColors.wait else RaceColors.secondary, fontSize = 13.sp)
                 }
                 if (ui.role != PhoneRole.WATCH) {
@@ -647,6 +673,36 @@ private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel) {
 }
 
 @Composable
+private fun GuidesPage(onBack: () -> Unit) {
+    var opened by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = opened != null) { opened = null }
+    val guide = opened?.let { GuideBook.find(it) }
+    if (guide == null) {
+        InfoPage("Инструкции", onBack = onBack) {
+            Text("Те же разделы и те же шаги, что «?» → «Инструкции» на iPhone.", color = RaceColors.secondary, fontSize = 13.sp)
+            GuideBook.groups.forEach { (name, guides) ->
+                Text(name, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                guides.forEach { item ->
+                    MenuCard(item.title, item.subtitle) { opened = item.id }
+                }
+            }
+        }
+    } else {
+        InfoPage(guide.title, onBack = { opened = null }) {
+            Text(guide.subtitle, color = RaceColors.secondary, fontSize = 14.sp)
+            guide.steps.forEach { step ->
+                Text(step.title, color = RaceColors.text, fontWeight = FontWeight.Bold)
+                Text(step.text, color = RaceColors.text, fontSize = 15.sp)
+            }
+            if (guide.tips.isNotEmpty()) {
+                Text("Заметки", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
+                guide.tips.forEach { tip -> Text(tip, color = RaceColors.secondary, fontSize = 14.sp) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> Unit) {
     var page by remember { mutableStateOf<String?>(null) }
     var topic by remember { mutableStateOf<String?>(null) }
@@ -664,10 +720,7 @@ private fun MoreTabScreen(ui: UiState, vm: ConsoleViewModel, onAthletes: () -> U
         page == "settings" && topic == null -> SettingsHome(ui.pultSeen, onBack = { goBack() }) { id ->
             if (id == "trial" || id == "readiness" || id == "pult") page = id else topic = id
         }
-        page == "guides" -> InfoPage("Инструкции", onBack = { goBack() }) {
-            Text("Те же разделы, что «?» → «Инструкции» на iPhone.", color = RaceColors.secondary, fontSize = 13.sp)
-            GuideMenu.groups.forEach { Text(it, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp) }
-        }
+        page == "guides" -> GuidesPage(onBack = { goBack() })
         page == "hub" -> InfoPage("Меню", onBack = { goBack() }) {
             HubMenu.tiles.forEach { row ->
                 MenuCard(row.title, row.subtitle) {
@@ -845,7 +898,12 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
                 if (ui.volumeKeys) "Громкость: «+» СТАРТ, «−» сошёл" else "Кнопки громкости: «+» СТАРТ, «−» сошёл",
                 if (ui.volumeKeys) RaceColors.accent else RaceColors.cardHi,
             ) { vm.setVolumeKeys(!ui.volumeKeys) }
-            Text("Работает на «Тренировке», пока этот телефон на старте и тренировка идёт. Громкость при этом не меняется. Экран блокировки с бегущим временем есть только на iPhone.", color = RaceColors.secondary, fontSize = 12.sp)
+            Text("Работает на «Тренировке», пока этот телефон на старте и тренировка идёт. Громкость при этом не меняется.", color = RaceColors.secondary, fontSize = 12.sp)
+            SmallAction(
+                if (ui.liveBoard) "На экране блокировки: включено" else "На экране блокировки",
+                if (ui.liveBoard) RaceColors.accent else RaceColors.cardHi,
+            ) { vm.setLiveBoard(!ui.liveBoard) }
+            Text("Кто на трассе с бегущим временем и последний финиш с местом — на экране блокировки. Исчезает через 20 минут без стартов и финишей. Остров Dynamic Island есть только на iPhone.", color = RaceColors.secondary, fontSize = 12.sp)
         }
         if (topic == "link" || topic == "connect") Section("Связь") {
             Text(ui.linkTitle, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
@@ -925,10 +983,18 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
         }
         if (topic == "today") Section("Соревнование") {
             Text(if (ui.competitionLine.isEmpty()) "Нет идущего соревнования" else ui.competitionLine, color = RaceColors.text)
+            if (ui.intervalLine.isNotEmpty()) Text(ui.intervalLine, color = RaceColors.accent, fontWeight = FontWeight.Bold)
             if (ui.standings.isNotEmpty()) Text(ui.standings, color = RaceColors.secondary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            var interval by remember { mutableIntStateOf(0) }
+            Text(if (interval == 0) "Без интервала" else "Интервал старта $interval с", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("2 попытки, 5 лучших наоборот", RaceColors.accent) { vm.startCompetition("Слалом", 2, 5, false) }
-                SmallAction("Лучшая из 2", RaceColors.cardHi) { vm.startCompetition("Слалом", 2, 0, true) }
+                SmallAction("−5 с", RaceColors.cardHi) { interval = (interval - 5).coerceIn(0, 180) }
+                SmallAction("+5 с", RaceColors.accent) { interval = (interval + 5).coerceIn(0, 180) }
+            }
+            Text("Отсчёт на этом телефоне: вызов следующего номера и сигналы последних 5 секунд. Пульт по-прежнему получает свой интервал командой @pult.", color = RaceColors.secondary, fontSize = 12.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("2 попытки, 5 лучших наоборот", RaceColors.accent) { vm.startCompetition("Слалом", 2, 5, false, interval) }
+                SmallAction("Лучшая из 2", RaceColors.cardHi) { vm.startCompetition("Слалом", 2, 0, true, interval) }
             }
             SmallAction("Протокол FIS", RaceColors.accent) { vm.showFederation() }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -940,6 +1006,16 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
             }
             ui.heat?.let { HeatForm(it, vm) }
             SmallAction("Файлы: txt, xlsx, pdf", RaceColors.accent) { vm.exportReports() }
+            val printContext = androidx.compose.ui.platform.LocalContext.current
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("Лента 58 мм", RaceColors.cardHi) {
+                    printRibbon(printContext, vm.ribbonTitle(), vm.ribbonLines(), ReceiptRibbon.Width.MM58)
+                }
+                SmallAction("Лента 80 мм", RaceColors.accent) {
+                    printRibbon(printContext, vm.ribbonTitle(), vm.ribbonLines(), ReceiptRibbon.Width.MM80)
+                }
+            }
+            Text("Та же лента, что AirPrint на iPhone: место, номер, имя и результат. Принтер выбирает окно печати Android.", color = RaceColors.secondary, fontSize = 12.sp)
         }
         if (topic == "sound" || topic == "data" || topic == "parents") Section("Голос, страница, облако") {
             Text(
@@ -948,18 +1024,54 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
                 fontSize = 14.sp,
             )
             SmallAction(if (ui.voiceOn) "Голос выключить" else "Объявлять результат", RaceColors.accent) { vm.setVoice(!ui.voiceOn) }
+            if (ui.voiceOn) {
+                SmallAction(
+                    if (ui.voiceCall) "Вызывать на старт (интервал): включено" else "Вызывать на старт (интервал)",
+                    if (ui.voiceCall) RaceColors.accent else RaceColors.cardHi,
+                ) { vm.setVoiceCall(!ui.voiceCall) }
+            }
             SmallAction("Проверить голос", RaceColors.cardHi) { vm.checkVoice() }
+            SmallAction(
+                if (ui.intervalBeeps) "Сигналы последних 5 секунд: включены" else "Сигналы последних 5 секунд интервала",
+                if (ui.intervalBeeps) RaceColors.accent else RaceColors.cardHi,
+            ) { vm.setIntervalBeeps(!ui.intervalBeeps) }
             SmallAction(if (ui.finishSound) "Звук на финише: включён" else "Звук на финише", if (ui.finishSound) RaceColors.accent else RaceColors.cardHi) {
                 vm.setFinishSound(!ui.finishSound)
             }
             SmallAction(if (ui.finishVibration) "Вибрация на финише: включена" else "Вибрация на финише", if (ui.finishVibration) RaceColors.accent else RaceColors.cardHi) {
                 vm.setFinishVibration(!ui.finishVibration)
             }
-            Text("Вызов на старт и сигналы последних 5 секунд на iPhone идут от отсчёта интервала на телефоне. Здесь интервал задаёт пульт, отдельного отсчёта нет.", color = RaceColors.secondary, fontSize = 12.sp)
-            Text("Голос говорит номер, время и место. Страница для родителей и session.json — тот же адрес, что @share, ключ k в ссылке.", color = RaceColors.secondary, fontSize = 12.sp)
+            Text("На финише телефон говорит номер, время до сотых и место. В соревновании с интервалом старта — «На старт номер 7» и короткие сигналы 5…1, длинный на ноль. Страница для родителей и session.json — тот же адрес, что @share, ключ k в ссылке.", color = RaceColors.secondary, fontSize = 12.sp)
             Text("Яндекс Облако и Telegram — те же ключи, что на iPhone. Пустые поля ничего не отправляют.", color = RaceColors.secondary, fontSize = 12.sp)
             if (topic == "data") {
-                Text("Яндекс Диск на iPhone — отдельная выгрузка архива. Живая страница здесь идёт в Яндекс Облако.", color = RaceColors.secondary, fontSize = 12.sp)
+                Text("Яндекс Диск", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+                if (ui.diskSignedIn) {
+                    Text("Вход выполнен", color = RaceColors.best, fontWeight = FontWeight.SemiBold)
+                    SmallAction("Отправить на Яндекс Диск", RaceColors.accent) { vm.uploadToDisk() }
+                    SmallAction("Выйти из Яндекс Диска", RaceColors.worst) { vm.signOutDisk() }
+                } else {
+                    var diskClient by remember { mutableStateOf(ui.diskClient) }
+                    var diskToken by remember { mutableStateOf("") }
+                    Field("ClientID приложения с oauth.yandex.ru", diskClient) {
+                        diskClient = it
+                        vm.setDiskClient(it)
+                    }
+                    val login = vm.diskAuthorizeUrl()
+                    val web = androidx.compose.ui.platform.LocalContext.current
+                    SmallAction("Войти в Яндекс Диск", if (login == null) RaceColors.cardHi else RaceColors.accent) {
+                        if (login != null) {
+                            web.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(login)))
+                        }
+                    }
+                    Field("OAuth-токен", diskToken, password = true) { diskToken = it }
+                    SmallAction("Сохранить токен", RaceColors.cardHi) {
+                        val pasted = YandexDiskApi.token(diskToken) ?: diskToken
+                        vm.signInDisk(pasted)
+                        diskToken = ""
+                    }
+                }
+                if (ui.diskMessage.isNotEmpty()) Text(ui.diskMessage, color = RaceColors.secondary, fontSize = 13.sp)
+                Text(YandexDiskApi.FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
                 val context = androidx.compose.ui.platform.LocalContext.current
                 SmallAction("Копия протокола и списка", RaceColors.cardHi) {
                     val people = ui.athletes.joinToString("\n") { a ->
@@ -1057,6 +1169,18 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String) {
                 SmallAction("Радио", RaceColors.cardHi) { vm.sendCommand(Cmd.radio) }
             }
             ui.radio?.let { Text(it, color = RaceColors.text, fontSize = 13.sp) }
+        }
+        if (topic == "service") Section("Отчёты о сбоях") {
+            SmallAction(
+                if (ui.crashReports) "Отправлять отчёты о сбоях: включено" else "Отправлять отчёты о сбоях",
+                if (ui.crashReports) RaceColors.accent else RaceColors.cardHi,
+            ) { vm.setCrashReports(!ui.crashReports) }
+            SmallAction(
+                if (ui.crashTestSent) "Тестовый отчёт отправлен" else "Отправить тестовый отчёт",
+                if (ui.crashReports) RaceColors.cardHi else RaceColors.card,
+            ) { vm.sendCrashTest() }
+            Text(CrashReports.FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
+            Text("Отчёт уходит в тот же проект, что на iPhone. Фамилии, номера, результаты и адреса запросов в него не попадают. Без интернета он лежит на телефоне.", color = RaceColors.secondary, fontSize = 12.sp)
         }
         if (topic == "link" || topic == "connect") Section("Мост") {
             Text("Команды @scan, @connect, @status, @ver, @wifi, @diag, @bat — как в приложении на iPhone.", color = RaceColors.secondary, fontSize = 12.sp)

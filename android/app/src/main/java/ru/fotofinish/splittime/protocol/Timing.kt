@@ -129,6 +129,10 @@ object Announcer {
         }
         return parts.joinToString(". ") + if (parts.isEmpty()) "" else "."
     }
+
+    /** «На старт номер 7, Иванов Пётр». Голос и флаг вызова проверяет экран, как `Announcer.call`. */
+    fun callText(bib: Int, name: String?): String =
+        "На старт номер $bib" + if (name.isNullOrEmpty()) "" else ", $name"
 }
 
 /**

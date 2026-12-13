@@ -135,6 +135,8 @@ class JudgeConsole(
     val trial = TrialRun()
     val heat = ParallelHeat()
     var competition: Competition? = null
+    /** Момент последнего старта для отсчёта интервала. Как `RaceSession.lastStartAt`: кнопка «СТАРТ» и строка `Start`. */
+    var lastIntervalStart: Long? = null
     var operatorRequest: String? = null
     var bridgePhones: Int = 1
     var logLast: Int = 0
@@ -298,6 +300,7 @@ class JudgeConsole(
         lastStartTap = now
         course.removeAll { it.bib == bib }
         course.add(Starter(bib, now, null))
+        lastIntervalStart = now
         gateArmedForNobody = false
         if (disownedArm == bib) disownedArm = null
         if (variant == RaceVariant.PARALLEL) heat.markStart(now)
@@ -317,7 +320,7 @@ class JudgeConsole(
             display = TimeFormat.format(seconds),
             raw = "ручное $bib $now",
             manual = true,
-            note = "ручное",
+            note = "ручной финиш с телефона",
             bridgeSeq = null,
         )
         undo = undo?.copy(resultId = id)
@@ -950,6 +953,7 @@ class JudgeConsole(
         if (i < 0) i = course.indexOfLast(waiting)
         if (i < 0) return
         markCrossed(i, arrived)
+        lastIntervalStart = arrived
     }
 
     private fun markCrossed(i: Int, at: Long) {
