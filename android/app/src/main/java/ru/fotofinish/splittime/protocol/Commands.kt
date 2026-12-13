@@ -108,6 +108,16 @@ object ExternalSensor {
     )
 }
 
+/**
+ * Заводской пароль моста, как `BLEManager.defaultBridgePassword` на iPhone.
+ * Пустая сохранённая строка — то же, что ничего не сохранено: снова заводской.
+ */
+object BridgePassword {
+    const val FACTORY = "skiliberty"
+
+    fun load(saved: String?): String = saved?.takeIf { it.isNotEmpty() } ?: FACTORY
+}
+
 fun maskSecrets(text: String, password: String = ""): String {
     var s = text.trim()
     if (password.length >= 4) s = s.replace(password, "•••••")

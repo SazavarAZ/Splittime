@@ -42,6 +42,7 @@ import ru.fotofinish.splittime.protocol.KnockoutFormat
 import ru.fotofinish.splittime.protocol.Athlete
 import ru.fotofinish.splittime.protocol.AthleteForm
 import ru.fotofinish.splittime.protocol.BatteryForecast
+import ru.fotofinish.splittime.protocol.BridgePassword
 import ru.fotofinish.splittime.protocol.BuiltinRoster
 import ru.fotofinish.splittime.protocol.BRIDGE_NAME
 import ru.fotofinish.splittime.protocol.CheckState
@@ -1461,7 +1462,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun load() {
         console.variant = RaceVariant.fromStored(prefs.getString("variant", null))
-        console.password = prefs.getString("password", "").orEmpty()
+        console.password = BridgePassword.load(prefs.getString("password", null))
         passwordDraft = console.password
         console.rejectedPassword = prefs.getString("rejected", null)
         console.settings = SensorSettings(

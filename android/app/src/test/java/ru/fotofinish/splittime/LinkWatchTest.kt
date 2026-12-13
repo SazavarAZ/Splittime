@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.fotofinish.splittime.protocol.BridgePassword
+import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LinkWatch
 
 class LinkWatchTest {
@@ -28,6 +30,16 @@ class LinkWatchTest {
         assertFalse(LinkWatch.restartIfDown(ready = false, connectAgeMs = 2_000))
         assertTrue(LinkWatch.restartIfDown(ready = false, connectAgeMs = 3_001))
         assertFalse(LinkWatch.restartIfDown(ready = true, connectAgeMs = 10_000))
+    }
+
+    @Test
+    fun factoryPasswordIsWhatTheAppSends() {
+        assertEquals(BridgePassword.FACTORY, BridgePassword.load(null))
+        assertEquals(BridgePassword.FACTORY, BridgePassword.load(""))
+        assertEquals("otherpass", BridgePassword.load("otherpass"))
+        val c = JudgeConsole()
+        c.password = BridgePassword.load(null)
+        assertEquals("@auth skiliberty", c.readyCommands().first().second)
     }
 
     @Test
