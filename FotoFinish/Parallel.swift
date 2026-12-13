@@ -262,12 +262,17 @@ final class ParallelHeat: ObservableObject {
         lanes[i].text = result.text
     }
 
+    /// Дорожка этого номера, если финиша на ней в этом заезде ещё нет.
+    func waitingLane(bib: Int) -> Int? {
+        lanes.first { $0.bib == bib && $0.resultID == nil }?.id
+    }
+
     /// Финиш отметил DNF спортсмену с номером `bib`: его дорожка получает DNF и больше не «ждёт финиша».
     /// Иначе следующий финиш без номера датчика лёг бы на эту (первую свободную) дорожку — с чужим номером.
     /// Возвращает дорожку, если она была.
     @discardableResult
     func recordDNF(_ result: RaceResult, bib: Int) -> Int? {
-        guard let lane = lanes.first(where: { $0.bib == bib && $0.resultID == nil })?.id else { return nil }
+        guard let lane = waitingLane(bib: bib) else { return nil }
         record(result, lane: lane)
         return lane
     }

@@ -351,6 +351,28 @@ final class RaceSessionTests: XCTestCase {
         XCTAssertEqual(s.onCourse.map(\.bib), [17, 18])
     }
 
+    /// Живая «Start» в последовательном старте не переставляет очередь и не затирает номер в блоке.
+    /// Строка более позднего старта пришла первой — финиш без совпадения по времени всё равно первому, кто ушёл.
+    func testLiveTurnStartStaysInPlace() {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        s.variant = .turn
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        s.started(17, at: t0)
+        s.started(18, at: t0.addingTimeInterval(55))
+        s.nextBib = 25
+        s.liveTurnStart(18, at: t0.addingTimeInterval(56))
+        s.liveTurnStart(17, at: t0.addingTimeInterval(1))
+        XCTAssertEqual(s.onCourse.map(\.bib), [17, 18])
+        XCTAssertEqual(s.onCourse[0].crossedAt, t0.addingTimeInterval(1))
+        XCTAssertEqual(s.onCourse[1].crossedAt, t0.addingTimeInterval(56))
+        XCTAssertEqual(s.nextBib, 25)
+        XCTAssertEqual(s.lastStartAt, t0.addingTimeInterval(56))
+        XCTAssertEqual(s.finisher(runTime: nil, at: t0.addingTimeInterval(80)), 17)
+        s.liveTurnStart(40, at: t0.addingTimeInterval(90))
+        XCTAssertEqual(s.onCourse.map(\.bib), [17, 18])
+        XCTAssertEqual(s.nextBib, 25)
+    }
+
     func testLateJournalStartMarksArmedBeforeIt() {
         let s = RaceSession(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
         s.variant = .ski
@@ -430,6 +452,29 @@ final class RaceSessionTests: XCTestCase {
         h.record(r2, lane: 2)
         XCTAssertEqual(h.setBib(21, lane: 2), r2.id)
         XCTAssertNil(h.setBib(22, lane: 3))
+    }
+
+    /// Финиш пульта садится на дорожку своего номера. Строка датчика с тем же временем потом отбрасывается,
+    /// а следующий финиш без номера датчика берёт уже следующую свободную дорожку.
+    func testPultFinishFillsWaitingLane() {
+        let d = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let h = ParallelHeat(defaults: d)
+        h.setBib(12, lane: 1); h.setBib(15, lane: 2)
+        let store = ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"),
+                                 defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        let now = Date()
+        let saved = store.addFromPult("31.48", athlete: 12, mode: RaceVariant.parallel.title, now: now)!
+        let lane = h.waitingLane(bib: 12)
+        XCTAssertEqual(lane, 1)
+        h.record(saved, lane: lane!)
+        store.setLane(lane, name: h.name(lane!), for: saved.id)
+        XCTAssertEqual(h.lanes[0].resultID, saved.id)
+        XCTAssertEqual(h.lanes[0].seconds ?? 0, 31.48, accuracy: 0.001)
+        XCTAssertNil(h.waitingLane(bib: 12))
+        XCTAssertNil(store.consider("Fin: 00-00-31-48", athlete: 12, mode: RaceVariant.parallel.title, lastCommand: nil, now: now))
+        XCTAssertEqual(h.laneFor(line: "Fin: 00-00-32-10"), 2)
+        XCTAssertEqual(store.items.first?.lane, 1)
+        XCTAssertEqual(store.items.first?.laneName, "Дорожка 1")
     }
 
     func testFinishWithSensorNumber() {
@@ -1592,6 +1637,21 @@ final class RosterTests: XCTestCase {
         XCTAssertEqual(rows.map(\.place), [1, 2, 3])
         XCTAssertEqual(rows.last?.runs.last??.isManual, true)
         XCTAssertEqual(c.rankingTitle, "по лучшей из двух попыток")
+    }
+
+    /// DNS и ручная попытка соревнования вне лыж остаются на табло текущего вида, а не в «Лыжи / сноуборд».
+    func testCompetitionMarksStayOnCurrentMode() {
+        let store = tempStore()
+        let now = Date()
+        store.startNewTraining(deletePrevious: false, now: now.addingTimeInterval(-600))
+        let mode = RaceVariant.timeTrial.title
+        let comp = UUID()
+        store.addManual("DNS", athlete: 4, mode: mode, now: now.addingTimeInterval(-80))
+        store.addCompetitionManual("31.50", athlete: 5, competition: comp, run: 1, mode: mode, now: now.addingTimeInterval(-70))
+        XCTAssertEqual(store.items(for: mode).map(\.athlete), [5, 4])
+        XCTAssertTrue(store.items(for: RaceVariant.ski.title).isEmpty)
+        XCTAssertEqual(store.items.first?.competition, comp)
+        XCTAssertEqual(store.items.first?.mode, mode)
     }
 
     func testCompetitionForOneGroupAndTies() {
@@ -5317,6 +5377,13 @@ final class SensorReleaseTests: XCTestCase {
         XCTAssertEqual(o.onCourse.map(\.bib), [1])
         XCTAssertNil(o.onCourse.first?.slotAt)
         XCTAssertEqual(o.sensorGhostsToDrop(canSend: true, now: t0 + 61), 0)
+        // «Изменить» без времени заезда слот датчика не переносит — время ушло бы следующему.
+        let plain = session(.turn)
+        plain.started(1, at: t0, crossed: true); plain.started(2, at: t0 + 10, crossed: true)
+        plain.finished(1, at: t0 + 60)
+        plain.bibEdited(from: 1, to: 2, finishAt: t0 + 60) { _, _ in false }
+        XCTAssertEqual(plain.onCourse.map(\.bib), [1])
+        XCTAssertNil(plain.onCourse.first?.slotAt)
     }
 
     // Обгон, а вернуть некого (у него уже есть результат): старт финишировавшего у датчика — снять «#u».

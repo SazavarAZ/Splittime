@@ -671,7 +671,7 @@ struct CompetitionCard: View {
 
     private func markDNS(_ bib: Int, _ c: Competition) {
         guard !SessionRole.isWatching else { return }
-        results.addManual("DNS", athlete: bib, mode: RaceVariant.ski.title)
+        results.addManual("DNS", athlete: bib, mode: session.variant.title)
     }
 
     private func nextRun() {

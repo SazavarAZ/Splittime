@@ -222,14 +222,11 @@ final class RaceSession: ObservableObject {
             // Последовательный старт: номер — из строки датчика; спортсмена взвели раньше, он на своём месте.
             // Номера нет на трассе — заводим, только если и запись журнала говорит тот же номер: одной строке
             // датчика без взведённого не верим (случайное пересечение калитки, прогон 26–27.11).
-            if let i = onCourse.firstIndex(where: { $0.bib == number && $0.crossedAt == nil }) {
-                onCourse[i].crossedAt = date
-            } else if let jb = journalBib {
+            if !stampWaitingTurn(number, at: date), let jb = journalBib {
                 // Номер записи журнала — тот, кого взвёл мост («#n»): ему и верим, даже если номер в строке датчика
                 // другой (находка 10.12.2026: старт из журнала номер не заводил). Одной строке датчика без записи —
                 // нет (случайное пересечение калитки, прогон 26–27.11).
-                if let i = onCourse.firstIndex(where: { $0.bib == jb && $0.crossedAt == nil }) { onCourse[i].crossedAt = date }
-                else { addMissedStart(jb, at: date) }
+                if !stampWaitingTurn(jb, at: date) { addMissedStart(jb, at: date) }
             }
             return
         }
@@ -257,6 +254,25 @@ final class RaceSession: ObservableObject {
             if onCourse.count > before { added += 1 }
         }
         return added
+    }
+
+    /// Живая строка «Start n» в последовательном старте. Номер уже в очереди — его взвели «СТАРТ».
+    /// Ставим время пересечения на его месте, как журнал моста. В конец очереди не переносим и номер
+    /// в стартовом блоке не меняем: иначе финиш без совпадения по времени достаётся другому, а номер
+    /// из старт-листа затирается. Номера нет в очереди — не заводим (одной строке без взведённого не верим).
+    func liveTurnStart(_ number: Int, at date: Date) {
+        guard stampWaitingTurn(number, at: date) else { return }
+        // Интервал старта — от настоящего пересечения, но опоздавшая строка более раннего старта его не откатывает.
+        if date > (lastStartAt ?? .distantPast) { lastStartAt = date }
+        gateArmedForNobody = false
+        if disownedArm != number { disownedArm = nil }
+    }
+
+    /// Последовательный старт: пересечение у того, кто уже ждёт в очереди. Место в очереди не меняется.
+    private func stampWaitingTurn(_ number: Int, at date: Date) -> Bool {
+        guard variant == .turn, let i = onCourse.firstIndex(where: { $0.bib == number && $0.crossedAt == nil }) else { return false }
+        onCourse[i].crossedAt = date
+        return true
     }
 
     /// Старт, о котором телефон не знал, — на трассу по порядку пересечения. «Следующий номер» не меняем.
