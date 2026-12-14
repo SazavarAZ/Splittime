@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,7 +84,17 @@ fun WizardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onTrial: (
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         when (index) {
                             0 -> SmallAction("Включил, дальше", RaceColors.accent) { passed = passed + 0 }
-                            1 -> SmallAction("Подключиться", RaceColors.accent) { vm.connect() }
+                            1 -> {
+                                SmallAction("Подключиться", RaceColors.accent) { vm.connect() }
+                                val wifi = androidx.compose.ui.platform.LocalContext.current
+                                SmallAction("Настройки Wi-Fi", RaceColors.cardHi) {
+                                    wifi.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                                SmallAction("Выбрать датчик", RaceColors.cardHi) { vm.connectBle() }
+                            }
                             2 -> SmallAction("Переподключить", RaceColors.accent) { vm.connect() }
                             3 -> SmallAction("Поставить время", RaceColors.accent) { vm.sendClock() }
                             else -> SmallAction("Проверить радио", RaceColors.accent) { vm.runRadioCheck() }
@@ -206,6 +217,76 @@ fun AttemptChart(times: List<Double>, modifier: Modifier = Modifier) {
     }
 }
 
+private val chartPalette = listOf(
+    Color(0xFF3DDC97),
+    Color(0xFFFF7A18),
+    Color(0xFF5B8DEF),
+    Color(0xFFE35D6A),
+    Color(0xFFC9A227),
+    Color(0xFF9B7BFF),
+)
+
+/** Несколько линий «время по попыткам». Ниже на графике — быстрее. */
+@Composable
+fun MultiAttemptChart(series: List<List<Double>>, modifier: Modifier = Modifier) {
+    val usable = series.filter { it.size >= 2 }
+    if (usable.isEmpty()) return
+    val lo = usable.flatten().min()
+    val hi = usable.flatten().max().coerceAtLeast(lo + 0.01)
+    Canvas(modifier.fillMaxWidth().height(140.dp)) {
+        val pad = 8.dp.toPx()
+        val span = (hi - lo).toFloat()
+        usable.forEachIndexed { seriesIndex, times ->
+            val step = if (times.size == 1) 0f else (size.width - pad * 2) / (times.size - 1)
+            val color = chartPalette[seriesIndex % chartPalette.size]
+            val points = times.mapIndexed { index, value ->
+                Offset(
+                    pad + step * index,
+                    size.height - pad - ((value - lo) / span).toFloat() * (size.height - pad * 2),
+                )
+            }
+            for (i in 0 until points.lastIndex) {
+                drawLine(color, points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
+            }
+            points.forEach { drawCircle(color, 5f, it) }
+        }
+    }
+}
+
+/** Сглаженный ход трассы: проценты к личному лучшему, не сырые секунды. */
+@Composable
+fun TrackTrendChart(results: List<ProtocolEntry>, modifier: Modifier = Modifier) {
+    val points = remember(results) { ru.fotofinish.splittime.protocol.TrackTrend.points(results) }
+    val line = remember(points) { ru.fotofinish.splittime.protocol.TrackTrend.smooth(points) }
+    val verdict = remember(points) { ru.fotofinish.splittime.protocol.TrackTrend.verdict(points) }
+    if (points.size < 4) {
+        Text(
+            "Нужно хотя бы по две попытки у нескольких спортсменов — тогда будет виден ход трассы.",
+            color = RaceColors.secondary,
+            fontSize = 13.sp,
+        )
+        return
+    }
+    val lo = line.minOf { it.second }
+    val hi = line.maxOf { it.second }.coerceAtLeast(lo + 0.01)
+    Canvas(modifier.fillMaxWidth().height(140.dp)) {
+        val pad = 8.dp.toPx()
+        val span = (hi - lo).toFloat()
+        val step = if (line.size == 1) 0f else (size.width - pad * 2) / (line.size - 1)
+        val drawn = line.mapIndexed { index, (_, percent) ->
+            Offset(
+                pad + step * index,
+                pad + ((percent - lo) / span).toFloat() * (size.height - pad * 2),
+            )
+        }
+        for (i in 0 until drawn.lastIndex) {
+            drawLine(Color(0xFFFF7A18), drawn[i], drawn[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
+        }
+    }
+    verdict?.let { Text(it, color = RaceColors.text, fontSize = 13.sp) }
+    Text("Выше — медленнее своего лучшего.", color = RaceColors.secondary, fontSize = 12.sp)
+}
+
 @Composable
 fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> Unit) {
     var bib by remember { mutableStateOf(athlete.bib.toString()) }
@@ -283,6 +364,12 @@ fun EditResultDialog(
         row.backup?.let { DigitText("Резерв ${TimeFormat.format(it)}", 17.sp, RaceColors.secondary) }
         if (row.note.isNotBlank()) Text(row.note, color = RaceColors.secondary, fontSize = 13.sp)
         if (row.dsqFrom != null) Text("До DSQ: ${row.dsqFrom}", color = RaceColors.secondary, fontSize = 13.sp)
+        if (row.backup != null && row.seconds != null && kotlin.math.abs(row.backup - row.seconds) > 0.05) {
+            Text("Резервное время не сходится с показанием датчика.", color = RaceColors.wait, fontSize = 13.sp)
+        }
+        if (row.note.contains("сомнен", ignoreCase = true) || row.note.contains("Проверить номер")) {
+            Text("Номер под сомнением", color = RaceColors.wait, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        }
         Text("Номер", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Field("1–998", bib, number = true, digits = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
         if (clash) Text("Такой номер уже есть в этой попытке.", color = RaceColors.wait, fontSize = 13.sp)
@@ -291,7 +378,13 @@ fun EditResultDialog(
         if (status == "Время") {
             Field("31.47 или 1:02.31", time, digits = true) { time = it }
         }
-        Text("Изменение попадёт в протокол с пометкой «изменено вручную». Отдельной истории правок на телефоне нет: видны пометка, сырое время и резерв.", color = RaceColors.secondary, fontSize = 12.sp)
+        Text("История правок", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (row.manual) "Пометка «изменено вручную». Отдельным списком правки не копятся: видны пометка, сырое время и резерв."
+            else "Правок ещё не было. Если время поправить, останутся пометка, сырое время датчика и резерв.",
+            color = RaceColors.secondary,
+            fontSize = 12.sp,
+        )
         if (onRerun != null) {
             TextButton(onClick = onRerun) { Text("Перезаезд — не засчитывать", color = RaceColors.wait, fontSize = 17.sp) }
         }
@@ -431,13 +524,26 @@ fun StartListPreview(name: String, preview: StartListBook.Preview, onAdd: () -> 
 }
 
 @Composable
-fun CompetitionForm(onStart: (String, Int, Int, Boolean) -> Unit) {
+fun CompetitionForm(onStart: (String, Int, Int, Boolean, String, Boolean) -> Unit) {
     var name by remember { mutableStateOf("Слалом") }
     var attempts by remember { mutableIntStateOf(2) }
     var reverse by remember { mutableIntStateOf(0) }
     var best by remember { mutableStateOf(false) }
+    var group by remember { mutableStateOf("") }
+    var dnfContinue by remember { mutableStateOf(false) }
+    var format by remember { mutableStateOf("Индивидуальная") }
     Text("Новое соревнование", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
     Field("Название", name) { name = it }
+    Field("Группа", group) { group = it }
+    Text("Формат", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("Индивидуальная", "Параллель на вылет", "Сноуборд-кросс").forEach { item ->
+            SmallAction(item, if (format == item) RaceColors.accent else RaceColors.cardHi) { format = item }
+        }
+    }
+    if (format != "Индивидуальная") {
+        Text("Сетка на вылет открывается отдельным экраном после старта.", color = RaceColors.secondary, fontSize = 12.sp)
+    }
     Text("Попыток: $attempts", color = RaceColors.text)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SmallAction("1", if (attempts == 1) RaceColors.accent else RaceColors.cardHi) { attempts = 1 }
@@ -446,11 +552,17 @@ fun CompetitionForm(onStart: (String, Int, Int, Boolean) -> Unit) {
     }
     Text(if (reverse == 0) "Без переворота" else "Лучших наоборот: $reverse", color = RaceColors.text)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallAction("0", RaceColors.cardHi) { reverse = 0 }
-        SmallAction("5", RaceColors.accent) { reverse = 5 }
+        listOf(0, 5, 8, 16, 32).forEach { value ->
+            SmallAction(value.toString(), if (reverse == value) RaceColors.accent else RaceColors.cardHi) { reverse = value }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SmallAction(if (best) "По лучшему" else "По сумме", if (best) RaceColors.accent else RaceColors.cardHi) { best = !best }
+        SmallAction(if (dnfContinue) "DNF: продолжать" else "DNF: стоп", if (dnfContinue) RaceColors.accent else RaceColors.cardHi) {
+            dnfContinue = !dnfContinue
+        }
     }
     SmallAction("Начать соревнование", RaceColors.accent, Modifier.fillMaxWidth()) {
-        onStart(name, attempts, reverse, best)
+        onStart(name, attempts, reverse, best, group, dnfContinue)
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -163,8 +164,8 @@ fun ModeTile(title: String, subtitle: String, selected: Boolean, onClick: () -> 
     Column(
         Modifier
             .fillMaxWidth()
-            .background(RaceColors.card, RaceShape.card)
-            .border(if (selected) 2.dp else 0.dp, if (selected) RaceColors.best.copy(alpha = 0.7f) else Color.Transparent, RaceShape.card)
+            .background(RaceColors.card, RoundedCornerShape(20.dp))
+            .border(if (selected) 2.dp else 0.dp, if (selected) RaceColors.best.copy(alpha = 0.7f) else Color.Transparent, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .padding(16.dp),
     ) {
@@ -206,7 +207,7 @@ fun WideTile(title: String, subtitle: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(RaceColors.card, RaceShape.card)
+            .background(RaceColors.card, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -226,7 +227,7 @@ fun GridTile(title: String, subtitle: String, onClick: () -> Unit, modifier: Mod
     Column(
         modifier
             .heightIn(min = 112.dp)
-            .background(RaceColors.card, RaceShape.card)
+            .background(RaceColors.card, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -244,7 +245,7 @@ fun HubTile(title: String, subtitle: String, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .heightIn(min = 104.dp)
-            .background(RaceColors.card, RaceShape.card)
+            .background(RaceColors.card, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .padding(18.dp),
         verticalAlignment = Alignment.CenterVertically,

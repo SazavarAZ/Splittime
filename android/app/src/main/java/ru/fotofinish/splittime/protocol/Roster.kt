@@ -29,6 +29,10 @@ data class Athlete(
     val club: String = "",
 ) {
     val name: String get() = listOf(lastName, firstName).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** Группа протокола, как `Athlete.group` на iPhone: «М, 2014 г.р.». */
+    val group: String get() = "${gender.mark}, $birthYear г.р."
+
     val details: String
         get() = listOf(gender.mark, birthYear.toString(), rank, club).filter { it.isNotEmpty() }.joinToString(" · ")
 

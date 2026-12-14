@@ -335,6 +335,26 @@ object ProtocolPdf {
         }
     }
 
+    /** Те же строки, с заголовками групп. «По номерам» и «По попыткам» — другой порядок. */
+    fun grouped(items: List<ProtocolEntry>, mode: String, name: (Int) -> String, groupOf: (Int) -> String): List<Row> {
+        val real = items.filter { it.bib != null && it.bib != Cmd.TRIAL_BIB }
+        return when (mode) {
+            "По номерам" -> real.filter { it.seconds != null && !it.demo }
+                .groupBy { it.bib!! }
+                .map { (bib, rows) -> bib to rows.minOf { it.seconds!! } }
+                .sortedBy { it.first }
+                .map { (bib, seconds) ->
+                    Row(listOf("", "%03d".format(bib), name(bib), TimeFormat.format(seconds), ""))
+                }
+            "По попыткам" -> real.sortedBy { it.at }.map { row ->
+                Row(listOf(row.run?.toString() ?: "", "%03d".format(row.bib ?: 0), name(row.bib ?: 0), row.display, ""))
+            }
+            else -> real.groupBy { groupOf(it.bib!!) }.toSortedMap().flatMap { (key, rows) ->
+                listOf(Row(listOf(key.ifBlank { "Без группы" }, "", "", "", ""))) + standings(rows, name)
+            }
+        }
+    }
+
     fun pages(lines: List<String>): List<List<String>> {
         val room = (PAGE_H - MARGIN - FOOTER) / LINE
         if (lines.isEmpty()) return listOf(emptyList())

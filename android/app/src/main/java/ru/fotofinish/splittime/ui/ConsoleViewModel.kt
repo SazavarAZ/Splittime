@@ -232,6 +232,19 @@ data class UiState(
     val pultInterval: Int = 10,
     val clockPhase: String = "notSet",
     val clockBusy: Boolean = false,
+    val journalPending: Int = 0,
+    val journalSyncing: Boolean = false,
+    val bridgePhones: Int = 1,
+    val gateArmed: Boolean = false,
+    val strayBibs: List<Int> = emptyList(),
+    val sensorSwitching: Boolean = false,
+    val protocolSaveFailed: Boolean = false,
+    val sensorIdMissing: Boolean = false,
+    val pultFirmware: String? = null,
+    val pultBattery: String? = null,
+    val autoReconnect: Boolean = true,
+    val trainingStarted: Long? = null,
+    val competitionNext: Int? = null,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -338,6 +351,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var intervalBeepsOn = true
     private var crashReportsOn = true
     private var liveBoardOn = true
+    private var autoReconnect = true
+    private var protocolSaveFailed = false
+    private var modeBusyUntil = 0L
     private var crashTestSent = false
     private var diskMessage = ""
     private var intervalLine = ""
@@ -673,6 +689,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return
         }
+        modeBusyUntil = System.currentTimeMillis() + 4_000
         sendSequence(cmds)
         viewModelScope.launch {
             delay(400L * cmds.size + 400)
@@ -702,13 +719,42 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         prefs.getString("cond.wax", "").orEmpty(),
     )
 
-    fun saveConditions(track: String, weather: String, temperature: String, wax: String) {
+    fun conditionsNote(): String = prefs.getString("cond.note", "").orEmpty()
+
+    fun saveConditions(track: String, weather: String, temperature: String, wax: String, note: String = conditionsNote()) {
         prefs.edit()
             .putString("cond.track", track)
             .putString("cond.weather", weather)
             .putString("cond.temperature", temperature)
             .putString("cond.wax", wax)
+            .putString("cond.note", note)
             .apply()
+    }
+
+    fun setAutoReconnect(on: Boolean) {
+        autoReconnect = on
+        prefs.edit().putBoolean("link.auto", on).apply()
+        publish()
+    }
+
+    fun addSampleTraining() {
+        console.addSampleTraining(System.currentTimeMillis())
+        saveRace()
+        publish()
+    }
+
+    /** «DNS» следующего по старт-листу. */
+    fun markCompetitionDns() {
+        val next = state.value.competitionNext ?: return
+        console.markDidNotStart(next)
+        saveRace()
+        publish()
+    }
+
+    /** «В блок»: следующий по старт-листу становится номером стартового блока. */
+    fun armCompetitionBib() {
+        val next = state.value.competitionNext ?: return
+        pickBib(next)
     }
 
     fun updateSettings(settings: SensorSettings) {
@@ -1111,7 +1157,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun scheduleRetry(ms: Long) {
-        if (userDisconnected || console.demo) return
+        if (userDisconnected || console.demo || !autoReconnect) return
         pingJob?.cancel()
         retryJob?.cancel()
         retryJob = viewModelScope.launch {
@@ -1370,6 +1416,28 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             voiceCall = voiceCallOn,
             intervalBeeps = intervalBeepsOn,
             liveBoard = liveBoardOn,
+            journalPending = if (console.logKnown) maxOf(0, console.logLast - console.syncedSeq) else 0,
+            journalSyncing = console.logSyncing,
+            bridgePhones = console.bridgePhones,
+            gateArmed = console.gateWaiting(),
+            strayBibs = console.strayBibs(),
+            sensorSwitching = System.currentTimeMillis() < modeBusyUntil || console.commandsInFlight(System.currentTimeMillis()),
+            protocolSaveFailed = protocolSaveFailed,
+            sensorIdMissing = console.sensorConfig != null && console.sensorConfig?.idText == null && (transportReady() || console.demo),
+            pultFirmware = console.pult.firmware,
+            pultBattery = console.pult.millivolts?.let { mv ->
+                ru.fotofinish.splittime.protocol.BridgeBattery(mv, console.pult.charging).text
+            },
+            autoReconnect = autoReconnect,
+            trainingStarted = trainingStart(),
+            competitionNext = console.competition?.let { race ->
+                if (race.ended) null
+                else ru.fotofinish.splittime.protocol.CompetitionRules.waiting(
+                    race,
+                    console.results,
+                    console.course.map { it.bib },
+                ).firstOrNull()
+            },
         )
         speakLatest()
         refreshLiveBoard()
@@ -1491,6 +1559,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         intervalBeepsOn = prefs.getBoolean(StartInterval.BEEPS_KEY, true)
         crashReportsOn = prefs.getBoolean(CrashReports.ENABLED_KEY, true)
         liveBoardOn = prefs.getBoolean(LiveBoard.ENABLED_KEY, true)
+        autoReconnect = prefs.getBoolean("link.auto", true)
         if (voiceOn && tts == null) openVoice()
         RaceColors.appearance = ConsoleAppearance.fromStored(prefs.getString("s.appearance", null))
         console.role = PhoneRole.fromStored(prefs.getString("s.role", null))
@@ -1578,8 +1647,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun saveRace() {
-        runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }
-        keepDayCopy()
+        protocolSaveFailed = runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }.isFailure
+        if (!protocolSaveFailed) keepDayCopy()
     }
 
     private fun backupDir() = File(getApplication<Application>().filesDir, "backups").apply { mkdirs() }
@@ -2256,7 +2325,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun startCompetition(name: String, attempts: Int, reverseTop: Int, byBest: Boolean, interval: Int = 0) {
+    fun startCompetition(
+        name: String,
+        attempts: Int,
+        reverseTop: Int,
+        byBest: Boolean,
+        interval: Int = 0,
+        group: String? = null,
+        dnfContinue: Boolean = false,
+    ) {
         val list = roster.queue().map { it.bib }.ifEmpty { roster.today.map { it.bib } }
         if (list.isEmpty()) {
             console.banner = "Сначала отметьте спортсменов на сегодня"
@@ -2271,6 +2348,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             startList = list,
             ranksByBest = byBest || attempts <= 1,
             interval = interval.takeIf { it > 0 },
+            group = group?.trim()?.ifBlank { null },
+            dnfContinue = dnfContinue,
         )
         compName = console.competition?.name ?: compName
         publish()
@@ -2924,7 +3003,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл пишется на телефон, в сеть ничего не уходит. */
-    fun exportShare(kind: String) {
+    fun exportShare(kind: String, grouping: String = "") {
         val title = console.competition?.name ?: console.variant.title
         val who = { bib: Int -> roster.athlete(bib) }
         val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
@@ -2934,7 +3013,18 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 it.writeBytes(TrainingWorkbook.xlsx(console.results, who, stamp, title))
             }
             "pdf" -> {
-                val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
+                val who = { bib: Int -> roster.athlete(bib)?.name.orEmpty() }
+                val rows = if (grouping.isBlank() || grouping == "Все вместе") {
+                    ProtocolPdf.standings(console.results, who)
+                } else {
+                    ProtocolPdf.grouped(console.results, grouping, who) { bib ->
+                        val athlete = roster.athlete(bib)
+                        when (grouping) {
+                            "По возрасту" -> athlete?.birthYear?.toString() ?: "без года"
+                            else -> athlete?.group ?: "Без группы"
+                        }
+                    }
+                }
                 File(dir, "Протокол_$stamp.pdf").also {
                     it.writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))
                 }

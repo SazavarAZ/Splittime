@@ -1453,6 +1453,39 @@ class JudgeConsole(
         }
     }
 
+    fun gateWaiting(): Boolean = gateArmedForNobody
+
+    fun strayBibs(): List<Int> = stray?.second?.sorted() ?: emptyList()
+
+    fun commandsInFlight(now: Long): Boolean = now < startSendingUntil
+
+    /** DNS в протоколе соревнования: попытка есть, времени нет. */
+    fun markDidNotStart(bib: Int) {
+        if (bib <= 0 || bib >= Cmd.TRIAL_BIB) return
+        addResult(clock(), bib, null, "DNS", "DNS", true, "не стартовал", null)
+    }
+
+    /** Пример тренировки, пока своих финишей нет. Помечается как демо и не смешивается с живым протоколом. */
+    fun addSampleTraining(now: Long) {
+        if (results.any { !it.demo && it.bib != Cmd.TRIAL_BIB }) return
+        val saved = demo
+        demo = true
+        val rows = listOf(12 to 42.18, 7 to 44.80, 21 to 39.91, 12 to 41.40, 7 to 43.22, 21 to 40.55)
+        rows.forEachIndexed { index, (bib, seconds) ->
+            addResult(
+                now - (rows.size - index) * 90_000L,
+                bib,
+                seconds,
+                TimeFormat.format(seconds),
+                "sample",
+                false,
+                "",
+                null,
+            )
+        }
+        demo = saved
+    }
+
     private fun takeStray(bib: Int?): Boolean {
         val b = bib ?: return false
         val s = stray ?: return false

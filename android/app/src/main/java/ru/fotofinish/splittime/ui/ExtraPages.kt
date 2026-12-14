@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
@@ -83,6 +85,13 @@ fun SplashCover() {
             fontSize = 15.sp,
             letterSpacing = 4.sp,
         )
+        Spacer(Modifier.height(16.dp))
+        Image(
+            painter = androidx.compose.ui.res.painterResource(ru.fotofinish.splittime.R.drawable.splash_logo),
+            contentDescription = "Логотип",
+            modifier = Modifier.size(width = 180.dp, height = 200.dp),
+            contentScale = ContentScale.Fit,
+        )
         Spacer(Modifier.height(24.dp))
         CircularProgressIndicator(color = RaceColors.accent)
     }
@@ -101,7 +110,12 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
         }
         Spacer(Modifier.height(8.dp))
         Text(item.first, color = RaceColors.text, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp)
-        Text(item.second, color = RaceColors.text, fontSize = 20.sp)
+        item.second.split('\n').forEachIndexed { index, line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("${index + 1}", color = RaceColors.accent, fontSize = 20.sp, fontFamily = RaceType.face, fontWeight = RaceType.weight, modifier = Modifier.width(24.dp))
+                Text(line, color = RaceColors.text, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FirstRun.pages.indices.forEach { index ->
                 Box(Modifier.size(8.dp).background(if (index == page) RaceColors.accent else RaceColors.cardHi, CircleShape))
@@ -168,7 +182,7 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
             Text(TerminalBook.EMPTY, color = RaceColors.secondary)
         } else {
             ui.log.take(80).forEach { line ->
-                Text(line, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                Text(line, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
             }
         }
         Field(TerminalBook.PLACEHOLDER, command) { command = it }
@@ -285,6 +299,7 @@ fun ComparePage(ui: UiState, onBack: () -> Unit) {
         }
         if (rows.any { (selected[it.bib]?.count { attempt -> attempt.seconds != null } ?: 0) > 1 }) {
             Text("Время по попыткам", color = RaceColors.text, fontWeight = FontWeight.Bold)
+            MultiAttemptChart(rows.map { row -> selected[row.bib].orEmpty().mapNotNull { it.seconds } })
             rows.forEach { row ->
                 val line = selected[row.bib].orEmpty().mapNotNull { it.seconds }.joinToString("  ") { TimeFormat.format(it) }
                 if (line.isNotEmpty()) Text("№${Cmd.pad(row.bib, 3)}  $line", color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
@@ -319,7 +334,7 @@ fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Un
             }
             SmallAction("Сравнить ролики", RaceColors.cardHi, Modifier.fillMaxWidth()) { compare = true }
         }
-        SmallAction("Камера финиша", RaceColors.accent, Modifier.fillMaxWidth(), onCamera)
+        SmallAction("Снять заезд", RaceColors.accent, Modifier.fillMaxWidth(), onCamera)
     }
 }
 
