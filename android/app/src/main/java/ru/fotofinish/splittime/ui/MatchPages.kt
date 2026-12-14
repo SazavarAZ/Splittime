@@ -111,7 +111,7 @@ fun WizardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onTrial: (
         if (current == null) {
             Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Всё готово к старту", color = RaceColors.best, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                SmallAction("Пробный заезд", RaceColors.accent, Modifier.fillMaxWidth(), onTrial)
+                SmallAction("Пробный заезд", RaceColors.accent, Modifier.fillMaxWidth(), onClick = onTrial)
             }
         }
     }
@@ -404,7 +404,7 @@ fun TrackTrendChart(results: List<ProtocolEntry>, modifier: Modifier = Modifier)
 }
 
 @Composable
-fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> Unit) {
+fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> Unit, title: String = "Спортсмен") {
     var bib by remember { mutableStateOf(athlete.bib.toString()) }
     var last by remember { mutableStateOf(athlete.lastName) }
     var first by remember { mutableStateOf(athlete.firstName) }
@@ -415,7 +415,7 @@ fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> U
     var problem by remember { mutableStateOf("") }
     val ranks = listOf("", "МСМК", "МС", "КМС", "I", "II", "III", "I юн.", "II юн.", "III юн.")
     val rankOptions = if (rank.isNotBlank() && rank !in ranks) ranks + rank else ranks
-    RaceSheet(onDismiss = onCancel, title = "Спортсмен") {
+    RaceSheet(onDismiss = onCancel, title = title) {
         Text("Обязательно", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Field("Номер", bib, number = true, digits = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
         Field("Фамилия", last) { last = it }
@@ -440,15 +440,9 @@ fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> U
         Row {
             TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary, fontSize = 17.sp) }
             TextButton(onClick = {
+                problem = ru.fotofinish.splittime.protocol.AthleteForm.problem(bib, last, first, year).orEmpty()
                 val number = bib.toIntOrNull()
                 val born = year.toIntOrNull()
-                val years = ru.fotofinish.splittime.protocol.Athlete.validYears()
-                problem = when {
-                    number == null || number !in 1..998 -> "Номер от 1 до 998"
-                    last.isBlank() || first.isBlank() -> "Нужны фамилия и имя"
-                    born == null || born !in years -> "Год рождения ${years.first}–${years.last}"
-                    else -> ""
-                }
                 if (problem.isEmpty() && number != null && born != null) {
                     onSave(athlete.copy(bib = number, lastName = last.trim(), firstName = first.trim(), birthYear = born, gender = gender, rank = rank.trim(), club = club.trim()))
                 }
@@ -536,7 +530,7 @@ fun ClipPlayer(path: String) {
             player = view
         },
     )
-    SmallAction("Смотреть", RaceColors.accent) { player?.start() }
+    SmallAction("Смотреть", RaceColors.accent, mark = "play.fill") { player?.start() }
 }
 
 @Composable
@@ -546,7 +540,7 @@ fun CourseClipPage(name: String, path: String?, onBack: () -> Unit) {
             Text("Файл ролика не найден.", color = RaceColors.secondary)
         } else {
             var play by remember { mutableStateOf(false) }
-            SmallAction(if (play) "Ролик открыт" else "Смотреть", RaceColors.accent, Modifier.fillMaxWidth()) { play = true }
+            SmallAction(if (play) "Ролик открыт" else "Смотреть", RaceColors.accent, Modifier.fillMaxWidth(), mark = if (play) "pause.fill" else "play.fill") { play = true }
             if (play) ClipPlayer(path)
         }
     }
@@ -635,8 +629,8 @@ fun StartListPreview(name: String, preview: StartListBook.Preview, onAdd: () -> 
             Text(athlete.name, color = RaceColors.text)
         }
     }
-    SmallAction("Добавить к сегодняшним", RaceColors.accent, Modifier.fillMaxWidth(), onAdd)
-    SmallAction("Заменить сегодняшний список", RaceColors.cardHi, Modifier.fillMaxWidth(), onReplace)
+    SmallAction("Добавить к сегодняшним", RaceColors.accent, Modifier.fillMaxWidth(), onClick = onAdd)
+    SmallAction("Заменить сегодняшний список", RaceColors.cardHi, Modifier.fillMaxWidth(), onClick = onReplace)
 }
 
 @Composable
@@ -659,7 +653,7 @@ fun CompetitionForm(onStart: (String, Int, Int, Boolean, String, Boolean) -> Uni
     }
     if (format == "Слалом / гигант") {
         Text(
-            if (best) "Слалом / гигант: места по лучшей попытке." else "Слалом / гигант: места по сумме попыток.",
+            if (best) "Слалом / гигант: места по лучшей попытке." else ru.fotofinish.splittime.protocol.ScreenCopy.FIS_SUM,
             color = RaceColors.secondary,
             fontSize = 12.sp,
         )
