@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,6 +82,13 @@ fun SplashCover() {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Image(
+            painter = androidx.compose.ui.res.painterResource(ru.fotofinish.splittime.R.drawable.splash_logo),
+            contentDescription = "Логотип",
+            modifier = Modifier.widthIn(max = 220.dp).heightIn(max = 255.dp),
+            contentScale = ContentScale.Fit,
+        )
+        Spacer(Modifier.height(16.dp))
         Text(
             FirstRun.TITLE,
             color = Color(0.36f, 0.16f, 0.55f),
@@ -85,15 +96,8 @@ fun SplashCover() {
             fontSize = 15.sp,
             letterSpacing = 4.sp,
         )
-        Spacer(Modifier.height(16.dp))
-        Image(
-            painter = androidx.compose.ui.res.painterResource(ru.fotofinish.splittime.R.drawable.splash_logo),
-            contentDescription = "Логотип",
-            modifier = Modifier.size(width = 180.dp, height = 200.dp),
-            contentScale = ContentScale.Fit,
-        )
         Spacer(Modifier.height(24.dp))
-        CircularProgressIndicator(color = RaceColors.accent)
+        CircularProgressIndicator(color = Color(0.36f, 0.16f, 0.55f))
     }
 }
 
@@ -105,8 +109,11 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
         Modifier.fillMaxSize().background(RaceColors.background).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Box(Modifier.size(96.dp).background(RaceColors.card, RaceShape.card), contentAlignment = Alignment.Center) {
-            Text("${page + 1}", color = RaceColors.accent, fontSize = 20.sp, fontFamily = RaceType.face, fontWeight = RaceType.weight)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onSkip, modifier = Modifier.height(44.dp)) { Text("Пропустить", color = RaceColors.secondary) }
+        }
+        Box(Modifier.size(96.dp).background(RaceColors.accent, RaceShape.card), contentAlignment = Alignment.Center) {
+            Text(listOf("⏱", "📶", "☎")[page], color = Color.White, fontSize = 36.sp)
         }
         Spacer(Modifier.height(8.dp))
         Text(item.first, color = RaceColors.text, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp)
@@ -122,11 +129,12 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
             }
         }
         Spacer(Modifier.weight(1f))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = onSkip) { Text("Пропустить", color = RaceColors.secondary) }
-            if (page < FirstRun.pages.lastIndex) {
-                SmallAction("Дальше", RaceColors.accent) { page += 1 }
-            }
+        if (page < FirstRun.pages.lastIndex) {
+            Button(
+                onClick = { page += 1 },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.White),
+            ) { Text("Дальше", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) }
         }
         if (page == FirstRun.pages.lastIndex) {
             SmallAction("Подключить по шагам", RaceColors.accent, Modifier.fillMaxWidth(), onConnect)

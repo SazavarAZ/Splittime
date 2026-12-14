@@ -2624,7 +2624,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             .putString("cloud.key", key.trim()).putString("cloud.secret", secret.trim()).apply()
         if (on) publishCloud()
         console.banner = if (bucket.isBlank() || key.isBlank() || secret.isBlank()) {
-            "Яндекс Облако: нужны бакет и ключи, те же, что на iPhone. Без них ничего не отправляется."
+            "Яндекс Облако: нужны бакет и ключи. Без них ничего не отправляется."
         } else "Снимок отправлен в бакет, если ключи верные"
         publish()
     }

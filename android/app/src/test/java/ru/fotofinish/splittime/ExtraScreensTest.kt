@@ -27,7 +27,7 @@ class ExtraScreensTest {
         assertEquals("Хронометраж тренировок", FirstRun.pages[0].first)
         assertEquals("Как подключить", FirstRun.pages[1].first)
         assertTrue(FirstRun.pages[1].second.contains("SplitTimeSBL"))
-        assertEquals("Второй телефон или iPad", FirstRun.pages[2].first)
+        assertEquals("Второй телефон", FirstRun.pages[2].first)
     }
 
     @Test

@@ -152,28 +152,62 @@ fun ResultsBoardPage(ui: UiState, onBack: () -> Unit) {
 @Composable
 fun HelpPage(onBack: () -> Unit) {
     InfoPage("Справка", onBack) {
-        Text("Команды датчика", color = RaceColors.text, fontWeight = FontWeight.Bold)
+        Text("Установка системы", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("1. Установите датчик напротив отражателя.", color = RaceColors.text, fontSize = 15.sp)
+        Text("2. Настройте ворота: удерживайте Sync 4 секунды (или «Лазер» / #l) и наведите лазер на отражатель до постоянного сигнала.", color = RaceColors.text, fontSize = 15.sp)
+        Text("3. Готовность старта: короткое нажатие Sync или «Старт готов» (#T).", color = RaceColors.text, fontSize = 15.sp)
+        Text("Лыжи / сноуборд", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Выберите номер в «Дальше по списку» или наберите его. «СТАРТ» отправляет номер и готовность. Новый старт, пока предыдущий на трассе, сбрасывает его время. Сошедшему — DNF.", color = RaceColors.text, fontSize = 15.sp)
+        Text("Подключение", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Включите датчик клавишей 1/0. На телефоне откройте «?» → «Датчик» и выберите его. Когда статус станет «Подключено», параметры — в «?» → «Настройки» → «Датчик». Сеть моста: Настройки Android → Wi‑Fi → «SplitTimeSBL», пароль skiliberty.", color = RaceColors.text, fontSize = 15.sp)
+        Text("Индикация при включении", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        listOf(
+            "0012    b0" to "Номер группы датчиков и наличие табло",
+            "id  1-2" to "Номер датчика — всего датчиков в группе",
+            "2022 07 12" to "Текущая дата: год, месяц, число",
+            "12-15-33" to "Текущее время: часы, минуты, секунды",
+        ).forEach { (mark, text) ->
+            Text(mark, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+            Text(text, color = RaceColors.secondary, fontSize = 13.sp)
+        }
+        Text("Индикатор заряда", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Красный — нужна зарядка. Синий — половина. Зелёный — заряжен.", color = RaceColors.text, fontSize = 15.sp)
+        Text("Индикатор сигнала", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Не светится — нет сигнала. Красный — слабый. Синий — достаточный. Зелёный — высокий.", color = RaceColors.text, fontSize = 15.sp)
+        Text("Индикатор Bluetooth", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Не светится — выключен. Синий часто мигает — нет подключения. Постоянно или две короткие вспышки — подключён.", color = RaceColors.text, fontSize = 15.sp)
+        Text("Зарядка", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Красный — заряжается. Синий — заряжен.", color = RaceColors.text, fontSize = 15.sp)
+        Text("Клавиши датчика", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        listOf(
+            "F1" to "Переключение режимов (#f)",
+            "Sync" to "Коротко — старт готов (#T), 4 с — лазер (#l)",
+            "Esc" to "Сброс (#c)",
+            "1/0" to "Питание",
+        ).forEach { (mark, text) ->
+            Text(mark, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+            Text(text, color = RaceColors.secondary, fontSize = 13.sp)
+        }
+        Text("Все команды", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
         CommandHelp.sensor.forEach { item ->
-            Text(item.cmd, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-            Text(item.text, color = RaceColors.secondary, fontSize = 13.sp)
+            Text(item.cmd, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
+            Text(item.text, color = RaceColors.secondary, fontSize = 15.sp)
         }
-        Text("Коды ошибок", color = RaceColors.text, fontWeight = FontWeight.Bold)
-        Text("Err1 — недопустимый символ. Err2 — неверное количество символов. Invalid action — команду принимает только стартовый датчик.", color = RaceColors.secondary, fontSize = 13.sp)
-        Text("Индикаторы", color = RaceColors.text, fontWeight = FontWeight.Bold)
-        CommandHelp.leds.forEach { item ->
-            Text("${item.cmd}: ${item.text}", color = RaceColors.secondary, fontSize = 13.sp)
-        }
-        Text("Команды моста", color = RaceColors.text, fontWeight = FontWeight.Bold)
+        Text("Команды моста", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
         CommandHelp.bridge.forEach { item ->
-            Text(item.cmd, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-            Text(item.text, color = RaceColors.secondary, fontSize = 13.sp)
+            Text(item.cmd, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
+            Text(item.text, color = RaceColors.secondary, fontSize = 15.sp)
         }
+        Text("Вводятся в «Терминале» («?» → «Датчик»). Начинаются с @ и на датчик не пересылаются.", color = RaceColors.secondary, fontSize = 13.sp)
+        Text("Результаты", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Ответы датчика, похожие на время, пишутся в протокол открытой гонки вместе с номером. Лучший выделен зелёным, худший — красным. Протокол выгружается в CSV. Ответы на #e, #v, #r и установка даты и времени в протокол не попадают.", color = RaceColors.text, fontSize = 15.sp)
     }
 }
 
 @Composable
 fun SettingHint(step: String) {
     var open by remember { mutableStateOf(false) }
+    var whole by remember { mutableStateOf(false) }
     Box(Modifier.size(44.dp).clickable { open = true }, contentAlignment = Alignment.Center) {
         Box(Modifier.size(20.dp).background(RaceColors.accent, CircleShape), contentAlignment = Alignment.Center) {
             Text("?", color = RaceColors.background, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -189,7 +223,19 @@ fun SettingHint(step: String) {
                 fontSize = 17.sp,
             )
             found?.let { (guide, _) ->
-                Text("Вся инструкция «${guide.title}»", color = RaceColors.accent, fontSize = 15.sp)
+                Text(
+                    "Вся инструкция «${guide.title}»",
+                    color = RaceColors.accent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { whole = !whole },
+                )
+                if (whole) {
+                    guide.steps.forEachIndexed { index, step ->
+                        Text("${index + 1}. ${step.title}", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+                        Text(step.text, color = RaceColors.text, fontSize = 15.sp)
+                    }
+                }
             }
             TextButton(onClick = { open = false }) { Text("Закрыть", color = RaceColors.accent) }
         }
@@ -269,22 +315,33 @@ fun TrackTrendChart(results: List<ProtocolEntry>, modifier: Modifier = Modifier)
     }
     val lo = line.minOf { it.second }
     val hi = line.maxOf { it.second }.coerceAtLeast(lo + 0.01)
-    Canvas(modifier.fillMaxWidth().height(140.dp)) {
+    Canvas(modifier.fillMaxWidth().height(160.dp)) {
         val pad = 8.dp.toPx()
         val span = (hi - lo).toFloat()
-        val step = if (line.size == 1) 0f else (size.width - pad * 2) / (line.size - 1)
-        val drawn = line.mapIndexed { index, (_, percent) ->
-            Offset(
-                pad + step * index,
-                pad + ((percent - lo) / span).toFloat() * (size.height - pad * 2),
+        val t0 = line.first().first
+        val t1 = line.last().first.coerceAtLeast(t0 + 1L)
+        fun point(at: Long, percent: Double) = Offset(
+            pad + ((at - t0).toFloat() / (t1 - t0).toFloat()) * (size.width - pad * 2),
+            pad + ((percent - lo) / span).toFloat() * (size.height - pad * 2),
+        )
+        if (lo <= 0.0 && hi >= 0.0) {
+            val y = pad + ((0.0 - lo) / span).toFloat() * (size.height - pad * 2)
+            drawLine(
+                Color.White.copy(alpha = 0.35f),
+                Offset(pad, y),
+                Offset(size.width - pad, y),
+                strokeWidth = 2f,
+                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 8f)),
             )
         }
+        val drawn = line.map { (at, percent) -> point(at, percent) }
         for (i in 0 until drawn.lastIndex) {
             drawLine(Color(0xFFFF7A18), drawn[i], drawn[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
         }
+        points.forEach { drawCircle(Color(0xFFFF7A18), 5f, point(it.at, it.percent)) }
     }
     verdict?.let { Text(it, color = RaceColors.text, fontSize = 13.sp) }
-    Text("Выше — медленнее своего лучшего.", color = RaceColors.secondary, fontSize = 12.sp)
+    Text("Ось — время дня. Выше — медленнее своего лучшего. Пунктир — личный лучший.", color = RaceColors.secondary, fontSize = 12.sp)
 }
 
 @Composable
