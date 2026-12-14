@@ -306,10 +306,10 @@ fun PasteRosterPage(vm: ConsoleViewModel, onBack: () -> Unit) {
         Text("номер; Фамилия; Имя; год; пол; разряд; клуб", color = RaceColors.secondary, fontSize = 13.sp)
         Field("Список", raw) { raw = it }
         SmallAction("Вставить списком (из Excel или заметок)", RaceColors.accent, Modifier.fillMaxWidth()) {
-            vm.importAthletes(raw)
-            note = "Список записан в эталон и на сегодня"
+            val count = vm.importAthletes(raw)
+            note = if (count == 0) "Разобрано строк: 0" else "Список записан в эталон и на сегодня"
         }
-        if (note.isNotEmpty()) Text(note, color = RaceColors.best)
+        if (note.isNotEmpty()) Text(note, color = if (note.startsWith("Разобрано")) RaceColors.secondary else RaceColors.best)
     }
 }
 
@@ -355,9 +355,21 @@ fun ComparePage(ui: UiState, onBack: () -> Unit) {
 
 @Composable
 fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Unit) {
-    val files = remember { vm.courseVideos() }
+    val ui = vm.state.value
+    val files = vm.courseVideos()
+    val clips = vm.courseClips()
     var clip by remember { mutableStateOf<String?>(null) }
     var compare by remember { mutableStateOf(false) }
+    var record by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf(setOf<String>()) }
+    var note by remember { mutableStateOf("") }
+    if (record) {
+        CourseRunCamera(
+            onSaved = { file, bib, start, end -> vm.saveRun(file, bib, start, end) },
+            onClose = { record = false },
+        )
+        return
+    }
     if (compare) {
         CourseComparePage(files, { vm.courseVideoPath(it) }) { compare = false }
         return
@@ -367,18 +379,39 @@ fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Un
         return
     }
     InfoPage("Видео трассы", onBack) {
-        if (files.isEmpty()) {
-            Text(
-                "Роликов финиша ещё нет. Камера пишет их во время заезда, когда включено «Видео финиша».",
-                color = RaceColors.secondary,
-            )
+        val names = (clips.map { it.file } + files).distinct()
+        if (names.isEmpty()) {
+            Text("Роликов ещё нет. «Снять заезд» пишет один заезд целиком.", color = RaceColors.secondary)
         } else {
-            files.forEach { name ->
-                TextButton(onClick = { clip = name }) { Text(name, color = RaceColors.text, fontFamily = FontFamily.Monospace) }
+            names.forEach { name ->
+                val on = name in picked
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { clip = name }, modifier = Modifier.weight(1f)) {
+                        Text(name, color = RaceColors.text, fontFamily = FontFamily.Monospace, maxLines = 1)
+                    }
+                    TextButton(onClick = {
+                        picked = if (on) picked - name else if (picked.size < 2) picked + name else picked
+                    }) { Text(if (on) "выбран" else "пара", color = if (on) RaceColors.accent else RaceColors.secondary) }
+                }
             }
             SmallAction("Сравнить ролики", RaceColors.cardHi, Modifier.fillMaxWidth()) { compare = true }
+            SmallAction("Зафиксировать два заезда", RaceColors.accent, Modifier.fillMaxWidth()) {
+                val pair = picked.toList()
+                note = if (pair.size == 2 && vm.lockRuns(pair[0], pair[1])) {
+                    "Пара зафиксирована"
+                } else {
+                    "Выберите два разных ролика"
+                }
+            }
         }
-        SmallAction("Снять заезд", RaceColors.accent, Modifier.fillMaxWidth(), onCamera)
+        vm.lockedRunNames()?.let { (first, second) ->
+            Text("Зафиксированы $first и $second", color = RaceColors.best, fontSize = 13.sp)
+        }
+        if (note.isNotEmpty()) Text(note, color = RaceColors.secondary, fontSize = 13.sp)
+        SmallAction("Снять заезд", RaceColors.accent, Modifier.fillMaxWidth()) { record = true }
+        if (ui.course.isNotEmpty()) {
+            TextButton(onClick = onCamera) { Text("К тренировке", color = RaceColors.secondary) }
+        }
     }
 }
 

@@ -1,0 +1,248 @@
+package ru.fotofinish.splittime.protocol
+
+import com.google.gson.JsonParser
+import kotlin.math.floor
+
+/** Подпись строки «Спортсмены»: год, время сегодня, место и цель. */
+object TodayCaption {
+    fun line(year: Int, best: Double?, place: Int?, goal: Double?): String {
+        val parts = ArrayList<String>()
+        if (year > 0) parts += year.toString()
+        parts += if (best != null) {
+            var text = "сегодня " + TimeFormat.format(best)
+            if (place != null) text += " · $place место"
+            text
+        } else {
+            "сегодня ещё не ехал"
+        }
+        if (goal != null && goal > 0.0) parts += "цель " + TimeFormat.format(goal)
+        return parts.joinToString(" · ")
+    }
+
+    /**
+     * Лучшее сегодня и место в том же виде.
+     * Вид — по последнему заезду со временем. Журнал моста в место не входит.
+     */
+    fun marks(bibs: List<Int>, results: List<ProtocolEntry>, now: Long): Map<Int, Mark> {
+        val today = results.filter { row ->
+            val bib = row.bib
+            bib != null && bib in bibs && !row.demo && bib != Cmd.TRIAL_BIB &&
+                row.mode !in ShownProtocol.SERVICE &&
+                TrainingBounds.sameDay(row.at, now)
+        }
+        val modeOf = HashMap<Int, String>()
+        val bestOf = HashMap<Int, Double>()
+        for (bib in bibs) {
+            val mine = today.filter { it.bib == bib }
+            val timed = mine.filter { it.seconds != null }
+            val mode = (timed.maxByOrNull { it.at } ?: mine.maxByOrNull { it.at })?.mode ?: continue
+            modeOf[bib] = mode
+            timed.filter { it.mode == mode }.mapNotNull { it.seconds }.minOrNull()?.let { bestOf[bib] = it }
+        }
+        val placeOf = HashMap<Int, Int>()
+        for ((_, group) in modeOf.entries.groupBy({ it.value }, { it.key })) {
+            group.filter { it in bestOf }.sortedBy { bestOf[it] }.forEachIndexed { index, bib ->
+                placeOf[bib] = index + 1
+            }
+        }
+        return bibs.associateWith { bib -> Mark(bestOf[bib], placeOf[bib]) }
+    }
+
+    data class Mark(val best: Double?, val place: Int?)
+}
+
+/** Протокол на экране: один день тренировки, один вид, без журнала моста в общем зачёте. */
+object ShownProtocol {
+    val SERVICE = setOf("Журнал моста", "Копия · протокол на старте")
+
+    fun lastDay(rows: List<ProtocolEntry>): List<ProtocolEntry> {
+        if (rows.isEmpty()) return rows
+        val last = rows.maxOf { TrainingBounds.startOfDay(it.at) }
+        return rows.filter { TrainingBounds.sameDay(it.at, last) }
+    }
+
+    fun dropService(rows: List<ProtocolEntry>): List<ProtocolEntry> {
+        val real = rows.filter { it.mode !in SERVICE }
+        return if (real.isEmpty()) rows else real
+    }
+
+    fun modes(rows: List<ProtocolEntry>): List<String> =
+        rows.map { it.mode }.filter { it.isNotBlank() && it !in SERVICE }.distinct()
+
+    /** Несколько видов не складываются в один зачёт: остаётся вид последнего финиша. */
+    fun discipline(rows: List<ProtocolEntry>, chosen: String): String {
+        val modes = modes(rows)
+        if (modes.size > 1) {
+            if (chosen in modes) return chosen
+            return rows.filter { it.mode !in SERVICE }.maxByOrNull { it.at }?.mode ?: modes.first()
+        }
+        return "Все"
+    }
+
+    fun ranked(rows: List<ProtocolEntry>, discipline: String): List<ProtocolEntry> {
+        val pool = dropService(rows)
+        return if (discipline == "Все") pool else pool.filter { it.mode == discipline }
+    }
+}
+
+/** «Invalid action» после #T или #n пульта — карточка на две минуты. */
+object PultRefusal {
+    const val CARD_MS = 120_000L
+
+    fun isPult(pultText: String?, pultAt: Long?, phoneAt: Long, now: Long): Boolean {
+        if (pultText == null || pultAt == null) return false
+        if (now - pultAt >= 4_000) return false
+        val text = pultText.trim().lowercase()
+        if (text != "#t" && !text.startsWith("#n")) return false
+        return phoneAt < pultAt
+    }
+
+    fun visible(refusedAt: Long?, now: Long): Boolean =
+        refusedAt != null && now - refusedAt in 0 until CARD_MS
+}
+
+/**
+ * Повторный выбор того же режима трассу не чистит.
+ * Пока датчик переключается, «СТАРТ» остаётся закрыт — и в три секунды после сброса.
+ */
+object ModeChoice {
+    data class Step(val applyVariant: Boolean, val clearCourse: Boolean, val holdMs: Long, val send: Boolean)
+
+    fun step(
+        same: Boolean,
+        sensorMode: Int?,
+        want: Int,
+        courseEmpty: Boolean,
+        watching: Boolean,
+        switching: Boolean,
+    ): Step {
+        if (switching) return Step(false, false, 0, false)
+        val sensorDiffers = sensorMode != null && sensorMode != want
+        if (same && !sensorDiffers) return Step(false, false, 0, false)
+        if (watching) return Step(!same, false, 0, false)
+        val clear = !same && !courseEmpty
+        val send = !same || sensorDiffers
+        if (send && !courseEmpty && same) return Step(false, false, 0, false)
+        val hold = when {
+            clear -> 7_000L
+            send -> 4_000L
+            else -> 0L
+        }
+        return Step(!same, clear, hold, send && (courseEmpty || clear))
+    }
+}
+
+/** Ролик трассы: снять заезд, зафиксировать пару, открыть со строки протокола и показать скорость. */
+object CourseRuns {
+    const val METERS = 30.0
+    private const val SLACK_MS = 15_000L
+
+    data class Clip(val file: String, val bib: Int?, val start: Long, val end: Long)
+
+    fun overlaps(clip: Clip, row: ProtocolEntry): Boolean {
+        val bib = row.bib
+        if (clip.bib != null && bib != null && clip.bib != bib) return false
+        val finish = row.at
+        val began = row.seconds?.let { finish - (it * 1000.0).toLong() } ?: finish
+        val left = maxOf(clip.start - SLACK_MS, began)
+        val right = minOf(clip.end + SLACK_MS, finish)
+        return right > left
+    }
+
+    fun match(clips: List<Clip>, row: ProtocolEntry): Clip? =
+        clips.filter { overlaps(it, row) }.maxByOrNull { it.end - it.start }
+
+    fun lock(first: String, second: String): Pair<String, String>? =
+        if (first.isBlank() || second.isBlank() || first == second) null else first to second
+
+    fun kmh(seconds: Double?, meters: Double = METERS): Double? {
+        if (seconds == null || seconds <= 0.0 || !seconds.isFinite() || meters <= 0.0) return null
+        val speed = meters / seconds * 3.6
+        return speed.takeIf { it.isFinite() }
+    }
+
+    fun speedLine(seconds: Double?, meters: Double = METERS): String? {
+        val speed = kmh(seconds, meters) ?: return null
+        return "%.2f км/ч".format(speed)
+    }
+}
+
+/** Короткий текст сессии с другого телефона: кто на трассе и последние финиши. */
+object SessionGlance {
+    fun lines(json: String): String {
+        val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
+            ?: return "Сессия ещё не открылась"
+        val title = root.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty().ifBlank { "Тренировка" }
+        val course = root.getAsJsonArray("onCourse")?.mapNotNull { item ->
+            item.asJsonObject.get("bib")?.asInt
+        }.orEmpty()
+        val results = root.getAsJsonArray("results")?.map { it.asJsonObject }.orEmpty()
+        val riding = if (course.isEmpty()) "На трассе никого" else "На трассе: " + course.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" }
+        val finishes = results.take(12).joinToString("\n") { row ->
+            val bib = row.get("athlete")?.takeIf { !it.isJsonNull }?.asInt
+            val text = row.get("text")?.asString.orEmpty()
+            "${bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—"}  $text"
+        }
+        return listOf(title, riding, finishes).filter { it.isNotBlank() }.joinToString("\n")
+    }
+}
+
+/** CSV попыток показанной тренировки: номер, имя, попытки, лучшее и худшее. */
+object AttemptCsv {
+    fun text(
+        rows: List<ProtocolEntry>,
+        athlete: (Int) -> Athlete?,
+        date: String,
+        discipline: String,
+        conditions: String,
+    ): String {
+        val usable = rows.filter { it.bib != Cmd.TRIAL_BIB }
+        val board = TrainingBoard.of(usable) { bib -> athlete(bib)?.name }
+        val byBib = LinkedHashMap<Int?, MutableList<ProtocolEntry>>()
+        usable.sortedBy { it.at }.forEach { row -> byBib.getOrPut(row.bib) { ArrayList() }.add(row) }
+        val attempts = byBib.values.maxOfOrNull { it.size } ?: 0
+        val out = ArrayList<String>()
+        out += "Тренировка;$date;$discipline"
+        if (conditions.isNotBlank()) out += "Условия;" + conditions.replace(';', ',')
+        out += "Спортсменов;${board.athleteCount};Попыток;${board.attempts};Финишей;${board.times.size};Сходов (DNF);${board.dnf}"
+        out += ""
+        val head = listOf("Номер", "Фамилия Имя", "Год рождения", "Пол", "Разряд", "Клуб") +
+            (1..attempts).map { "Попытка $it, с" } +
+            listOf("Лучшее, с", "Худшее, с", "Среднее, с", "Сумма 2 лучших, с", "Финишей", "DNF")
+        out += head.joinToString(";")
+        for (person in board.people) {
+            val who = person.bib?.let(athlete)
+            val list = byBib[person.bib].orEmpty()
+            val cells = ArrayList<String>()
+            cells += person.bib?.let { Cmd.pad(it, 3) } ?: "без номера"
+            cells += (who?.name ?: person.name.orEmpty()).replace(';', ',')
+            cells += who?.birthYear?.takeIf { it > 0 }?.toString().orEmpty()
+            cells += who?.gender?.mark.orEmpty()
+            cells += who?.rank.orEmpty().replace(';', ',')
+            cells += who?.club.orEmpty().replace(';', ',')
+            for (index in 0 until attempts) {
+                val row = list.getOrNull(index)
+                cells += when {
+                    row == null -> ""
+                    row.seconds != null -> ru(row.seconds)
+                    else -> row.display.replace(';', ',')
+                }
+            }
+            val worst = person.times.maxOrNull()
+            cells += ru(person.best)
+            cells += ru(worst)
+            cells += ru(person.average)
+            cells += ru(person.twoRunSum)
+            cells += person.times.size.toString()
+            cells += person.dnf.toString()
+            out += cells.joinToString(";")
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun ru(seconds: Double?): String {
+        if (seconds == null || !seconds.isFinite()) return ""
+        val cs = floor(seconds.coerceAtLeast(0.0) * 100 + 0.00001).toInt()
+        return "%d,%02d".format(cs / 100, cs % 100)
+    }
+}

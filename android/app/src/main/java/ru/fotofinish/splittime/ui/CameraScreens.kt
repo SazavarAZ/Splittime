@@ -171,5 +171,59 @@ fun FinishCamera(latestId: Long?, latestAt: Long?, total: Double?, fileName: Str
     }
 }
 
+/** Один ролик заезда целиком: старт записи, стоп, номер и границы времени. */
+@Composable
+fun CourseRunCamera(
+    onSaved: (file: String, bib: Int?, start: Long, end: Long) -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    var status by remember { mutableStateOf("Камера трассы") }
+    var bibText by remember { mutableStateOf("") }
+    var active by remember { mutableStateOf<androidx.camera.video.Recording?>(null) }
+    val capture = remember { VideoCapture.withOutput(Recorder.Builder().build()) }
+    val preview = remember { PreviewView(context) }
+    LaunchedEffect(Unit) {
+        val provider = ProcessCameraProvider.getInstance(context).get()
+        val previewUse = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+        runCatching {
+            provider.unbindAll()
+            provider.bindToLifecycle(owner, androidx.camera.core.CameraSelector.DEFAULT_BACK_CAMERA, previewUse, capture)
+            status = "Камера готова"
+        }.onFailure { status = "Камеры нет" }
+    }
+    Column {
+        AndroidView(factory = { preview }, modifier = Modifier.fillMaxWidth().height(220.dp))
+        Text(status, color = RaceColors.secondary, fontSize = 13.sp)
+        Field("Номер", bibText, number = true) { bibText = it.filter { ch -> ch.isDigit() }.take(3) }
+        SmallAction(if (active == null) "Снять заезд" else "Стоп", RaceColors.accent) {
+            if (active == null) {
+                val dir = File(context.filesDir, "FinishVideos").apply { mkdirs() }
+                val name = "course-${System.currentTimeMillis()}.mp4"
+                val file = File(dir, name)
+                val began = System.currentTimeMillis()
+                active = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
+                    .start(ContextCompat.getMainExecutor(context)) { event ->
+                        if (event is VideoRecordEvent.Finalize) {
+                            val bib = bibText.toIntOrNull()?.takeIf { it in 1..998 }
+                            onSaved(name, bib, began, System.currentTimeMillis())
+                            status = "Ролик $name"
+                        }
+                    }
+                status = "Запись"
+            } else {
+                active?.stop()
+                active = null
+            }
+        }
+        SmallAction("Закрыть", RaceColors.cardHi) {
+            active?.stop()
+            active = null
+            onClose()
+        }
+    }
+}
+
 private data class Piece(val file: File, val start: Long, val end: Long)
 private data class ClipJob(val id: Long, val at: Long, val name: String, val total: Double?)
