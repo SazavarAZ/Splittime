@@ -63,7 +63,7 @@ object TerminalBook {
 
 /** Сравнение: место по лучшему времени, разрыв от лидера, без времени — в конце. */
 object AthleteCompare {
-    data class Attempt(val seconds: Double?, val dnf: Boolean)
+    data class Attempt(val seconds: Double?, val dnf: Boolean, val dns: Boolean = false)
 
     data class Row(
         val bib: Int,
@@ -80,14 +80,15 @@ object AthleteCompare {
         val built = selected.map { (bib, attempts) ->
             val times = attempts.mapNotNull { it.seconds }
             val best = times.minOrNull()
+            val average = if (times.isEmpty()) null else times.average()
             Row(
                 bib = bib,
                 place = null,
                 best = best,
                 gap = null,
-                tries = attempts.size,
-                average = if (times.isEmpty()) null else times.average(),
-                spread = if (times.size < 2) null else (times.max() - times.min()) / 2.0,
+                tries = attempts.count { !it.dns },
+                average = average,
+                spread = deviation(times, average),
                 dnf = attempts.count { it.dnf },
             )
         }
@@ -109,6 +110,35 @@ object AthleteCompare {
 
     /** График «Время по попыткам» есть, если хотя бы у одного выбранного больше одной попытки со временем. */
     fun showsGraph(times: Iterable<List<Double>>): Boolean = times.any { it.size > 1 }
+
+    /**
+     * Линии графика: каждая попытка со временем, в том числе единственная точка.
+     * Серия без времени не рисуется.
+     */
+    fun chartSeries(lines: List<Pair<String, List<Double>>>): List<Pair<String, List<Double>>> =
+        lines.map { (label, times) -> label to times.filter { it.isFinite() } }.filter { it.second.isNotEmpty() }
+
+    /** Номера попыток на оси, как автоматические метки: все, пока их не больше восьми. */
+    fun attemptAxis(count: Int): List<Int> {
+        if (count <= 0) return emptyList()
+        if (count == 1) return listOf(1)
+        if (count <= 8) return (1..count).toList()
+        val step = ((count - 1) / 7).coerceAtLeast(1)
+        val ticks = ArrayList<Int>()
+        var mark = 1
+        while (mark < count) {
+            ticks += mark
+            mark += step
+        }
+        if (ticks.last() != count) ticks += count
+        return ticks
+    }
+
+    /** Выборочное стандартное отклонение, как `AthleteStats.spread`. */
+    fun deviation(times: List<Double>, average: Double?): Double? {
+        if (times.size < 2 || average == null) return null
+        return kotlin.math.sqrt(times.sumOf { (it - average) * (it - average) } / (times.size - 1))
+    }
 }
 
 /** Две трассы: оба списка, без демо, новые сверху, не больше 60. */

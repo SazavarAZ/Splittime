@@ -160,6 +160,38 @@ object ProtocolMenu {
     const val CHART = "Время по попыткам"
     const val CHART_AXIS = "попытка"
     const val CHART_NOTE = "Ниже — быстрее."
+    const val TRACK_TOUCH = "Коснитесь точки, чтобы увидеть заезд"
+    const val TRACK_READ =
+        "Как читать: каждая точка — финиш, высота — насколько он медленнее личного лучшего этого спортсмена за выбранный день (0 % — его лучший). Линия — среднее по соседним финишам: растёт — трасса к этому времени стала медленнее у всех, падает — быстрее. Спортсмены с одной попыткой не учитываются: им не с чем сравнить."
+    const val TRACK_HINT = "Трасса, например «Склон 2, гигант, 18 ворот»"
+    const val WEATHER_HINT = "Погода и снег, например «солнце, жёсткий»"
+    const val TEMP_HINT = "Температура, например «−8 °C, снег −10 °C»"
+    const val WAX_HINT = "Мазь, подготовка лыж"
+    const val WEATHER_BUTTON = "Погода сейчас — подставить автоматически"
+    const val WEATHER_BUSY = "Узнаю погоду…"
+    const val WEATHER_FOOTER = "Кнопка подставит погоду по месту телефона (нужен интернет). Состояние снега и мазь — вручную."
+    const val WEATHER_FILLED =
+        "Погода подставлена автоматически по месту телефона (Open-Meteo). Поправьте, если на склоне иначе — сохранится ваш текст."
+    const val WEATHER_NO_PLACE = "Не удалось определить место — попробуйте на улице или позже."
+    const val WEATHER_OFFLINE = "Нет интернета — погоду можно вписать вручную."
+    const val WEATHER_BAD = "Сервис погоды ответил непонятно — попробуйте позже."
+    const val PUBLISH_TITLE = "Протокол опубликован"
+    const val DISK_ALERT = "Яндекс Диск"
+    const val COPY_LINK = "Скопировать ссылку"
+    const val SHARE_LINK = "Поделиться"
+    val exportIcon = listOf(
+        "tablecells",
+        "doc.richtext",
+        "doc.plaintext",
+        "chevron.left.forwardslash.chevron.right",
+    )
+    val exportCloudIcon = listOf("icloud.and.arrow.up", "link")
+
+    fun publishBody(url: String) =
+        "Ссылка на протокол: $url\nПри повторной публикации файл обновится, ссылка останется той же."
+
+    fun trackPoint(label: String, time: String, percent: Double): String =
+        label + " · " + time + if (percent < 0.005) " · личный лучший" else " · +${"%.1f".format(java.util.Locale.US, percent)} % к лучшему"
     const val DELETE_PROTOCOL = "Удалить этот протокол"
     const val DELETE_DEMO = "Удалить демо-результаты"
     const val CONDITIONS = "Условия тренировки"

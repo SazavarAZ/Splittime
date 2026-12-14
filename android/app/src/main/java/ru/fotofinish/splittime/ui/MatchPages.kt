@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -293,16 +294,19 @@ fun AttemptChart(times: List<Double>, modifier: Modifier = Modifier, average: Do
     val low = lo - padValue
     val high = hi + padValue
     Column(modifier) {
-        Text(
-            selected?.let { index -> "Попытка ${index + 1}: ${TimeFormat.format(times[index])}" }
-                ?: "Коснитесь графика, чтобы увидеть время",
-            color = RaceColors.secondary,
-            fontSize = 12.sp,
-            fontFamily = RaceType.face,
-        )
-        average?.let { Text("среднее ${TimeFormat.format(it)}", color = RaceColors.secondary, fontSize = 12.sp) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                selected?.let { index -> "Попытка ${index + 1}: ${TimeFormat.format(times[index])}" }
+                    ?: "Коснитесь графика, чтобы увидеть время",
+                color = RaceColors.secondary,
+                fontSize = 12.sp,
+                fontFamily = RaceType.face,
+                modifier = Modifier.weight(1f),
+            )
+            average?.let { Text("среднее ${TimeFormat.format(it)}", color = RaceColors.secondary, fontSize = 12.sp) }
+        }
         Canvas(
-            Modifier.fillMaxWidth().height(160.dp).pointerInput(times) {
+            Modifier.fillMaxWidth().height(200.dp).pointerInput(times) {
                 detectTapGestures { offset ->
                     val span = size.width.toFloat().coerceAtLeast(1f)
                     val index = ((offset.x / span) * (times.size - 1)).toInt().coerceIn(0, times.lastIndex)
@@ -350,7 +354,7 @@ private val chartPalette = listOf(
 /** Несколько линий «время по попыткам». Ниже на графике — быстрее. Подпись оси — «попытка». */
 @Composable
 fun MultiAttemptChart(series: List<Pair<String, List<Double>>>, modifier: Modifier = Modifier) {
-    val drawn = series.map { (label, times) -> label to times.filter { it.isFinite() } }.filter { it.second.isNotEmpty() }
+    val drawn = AthleteCompare.chartSeries(series)
     if (drawn.isEmpty()) return
     val values = drawn.flatMap { it.second }
     val lo0 = values.min()
@@ -359,6 +363,8 @@ fun MultiAttemptChart(series: List<Pair<String, List<Double>>>, modifier: Modifi
     val lo = lo0 - padValue
     val hi = hi0 + padValue
     val maxN = drawn.maxOf { it.second.size }
+    val yTicks = (0 until 4).map { index -> lo + (hi - lo) * index / 3.0 }
+    val xTicks = AthleteCompare.attemptAxis(maxN)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         drawn.forEachIndexed { index, (label, _) ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -366,42 +372,70 @@ fun MultiAttemptChart(series: List<Pair<String, List<Double>>>, modifier: Modifi
                 Text(label, color = RaceColors.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column(Modifier.height(240.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Text(TimeFormat.format(hi0), color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
-                Text(TimeFormat.format(lo0), color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
+        Canvas(Modifier.fillMaxWidth().height(240.dp)) {
+            val left = 52.dp.toPx()
+            val right = 8.dp.toPx()
+            val top = 8.dp.toPx()
+            val bottom = 22.dp.toPx()
+            val plotLeft = left
+            val plotRight = size.width - right
+            val plotTop = top
+            val plotBottom = size.height - bottom
+            val span = (hi - lo).toFloat().coerceAtLeast(0.01f)
+            fun yOf(value: Double) = plotBottom - ((value - lo) / span).toFloat() * (plotBottom - plotTop)
+            fun xOf(attempt: Int): Float {
+                if (maxN <= 1) return (plotLeft + plotRight) / 2f
+                val t = (attempt - 1).toFloat() / (maxN - 1).toFloat()
+                return plotLeft + t * (plotRight - plotLeft)
             }
-            Canvas(Modifier.weight(1f).height(240.dp)) {
-                val pad = 8.dp.toPx()
-                val span = (hi - lo).toFloat()
-                drawn.forEachIndexed { seriesIndex, (_, times) ->
-                    val step = if (times.size <= 1) 0f else (size.width - pad * 2) / (maxN - 1).coerceAtLeast(1)
-                    val color = chartPalette[seriesIndex % chartPalette.size]
-                    val points = times.mapIndexed { index, value ->
-                        Offset(
-                            pad + step * index,
-                            size.height - pad - ((value - lo) / span).toFloat() * (size.height - pad * 2),
-                        )
-                    }
-                    for (i in 0 until points.lastIndex) {
-                        drawLine(color, points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
-                    }
-                    points.forEach { drawCircle(color, 6f, it) }
+            val grid = RaceColors.secondary.copy(alpha = 0.28f)
+            yTicks.forEach { tick ->
+                val y = yOf(tick)
+                drawLine(grid, Offset(plotLeft, y), Offset(plotRight, y), strokeWidth = 1f)
+                axisLabel(TimeFormat.format(tick), plotLeft - 6.dp.toPx(), y + 4.dp.toPx(), alignRight = true)
+            }
+            xTicks.forEach { attempt ->
+                val x = xOf(attempt)
+                drawLine(grid, Offset(x, plotTop), Offset(x, plotBottom), strokeWidth = 1f)
+                axisLabel(attempt.toString(), x, plotBottom + 14.dp.toPx(), center = true)
+            }
+            drawn.forEachIndexed { seriesIndex, (_, times) ->
+                val color = chartPalette[seriesIndex % chartPalette.size]
+                val points = times.mapIndexed { index, value -> Offset(xOf(index + 1), yOf(value)) }
+                for (i in 0 until points.lastIndex) {
+                    drawLine(color, points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
                 }
+                points.forEach { drawCircle(color, 6f, it) }
             }
-        }
-        Row(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("1", color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
-            if (maxN > 1) Text("$maxN", color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
         }
         Text(
             ProtocolMenu.CHART_AXIS,
             color = RaceColors.secondary,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.axisLabel(
+    text: String,
+    x: Float,
+    y: Float,
+    alignRight: Boolean = false,
+    center: Boolean = false,
+) {
+    val paint = android.graphics.Paint().apply {
+        isAntiAlias = true
+        color = android.graphics.Color.argb(210, 168, 174, 182)
+        textSize = 11.sp.toPx()
+        textAlign = when {
+            center -> android.graphics.Paint.Align.CENTER
+            alignRight -> android.graphics.Paint.Align.RIGHT
+            else -> android.graphics.Paint.Align.LEFT
+        }
+    }
+    drawContext.canvas.nativeCanvas.drawText(text, x, y, paint)
 }
 
 /** Таблица сравнения и график времени по попыткам — как `AthleteCompareView`. */
@@ -426,6 +460,7 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
                     color = if (row.place == 1) RaceColors.best else RaceColors.text,
                     fontFamily = RaceType.face,
                     fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
                     modifier = Modifier.width(44.dp),
                 )
                 Text(
@@ -433,6 +468,7 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
                     color = RaceColors.text,
                     fontFamily = RaceType.face,
                     fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -442,18 +478,16 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
                     color = RaceColors.text,
                     fontFamily = RaceType.face,
                     fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
                     modifier = Modifier.width(70.dp),
                     textAlign = TextAlign.End,
                     maxLines = 1,
                 )
                 Text(
-                    when {
-                        row.gap == null -> ""
-                        row.gap < 0.0005 -> "—"
-                        else -> TimeFormat.formatGap(row.gap)
-                    },
+                    row.gap?.let { TimeFormat.formatGap(it) }.orEmpty(),
                     color = RaceColors.secondary,
                     fontFamily = RaceType.face,
+                    fontSize = 15.sp,
                     modifier = Modifier.width(64.dp),
                     textAlign = TextAlign.End,
                     maxLines = 1,
@@ -477,38 +511,66 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
         ) {
             SectionLabel(ProtocolMenu.CHART)
             MultiAttemptChart(lines)
-            Text(ProtocolMenu.CHART_NOTE, color = RaceColors.secondary, fontSize = 12.sp)
+            Text(ProtocolMenu.CHART_NOTE, color = RaceColors.secondary, fontSize = 11.sp)
         }
     }
 }
 
 /** Сглаженный ход трассы: проценты к личному лучшему, не сырые секунды. */
 @Composable
-fun TrackTrendChart(results: List<ProtocolEntry>, modifier: Modifier = Modifier) {
+fun TrackTrendChart(
+    results: List<ProtocolEntry>,
+    modifier: Modifier = Modifier,
+    name: (Int) -> String? = { null },
+) {
     val points = remember(results) { ru.fotofinish.splittime.protocol.TrackTrend.points(results) }
     val line = remember(points) { ru.fotofinish.splittime.protocol.TrackTrend.smooth(points) }
     val verdict = remember(points) { ru.fotofinish.splittime.protocol.TrackTrend.verdict(points) }
+    var selected by remember(points) { mutableStateOf<ru.fotofinish.splittime.protocol.TrackTrend.Point?>(null) }
     if (points.size < 4) {
         Text(
             "Нужно хотя бы по две попытки у нескольких спортсменов — тогда будет виден ход трассы.",
             color = RaceColors.secondary,
             fontSize = 13.sp,
         )
+        Text(ProtocolMenu.TRACK_READ, color = RaceColors.secondary, fontSize = 11.sp)
         return
     }
+    val picked = selected
+    Text(
+        if (picked == null) ProtocolMenu.TRACK_TOUCH
+        else ProtocolMenu.trackPoint(
+            ProtocolMenu.athleteLabel(picked.bib, name(picked.bib)),
+            TimeFormat.format(picked.seconds),
+            picked.percent,
+        ),
+        color = RaceColors.secondary,
+        fontSize = 12.sp,
+        fontFamily = RaceType.face,
+    )
     val lo = line.minOf { it.second }
     val hi = line.maxOf { it.second }.coerceAtLeast(lo + 0.01)
-    Canvas(modifier.fillMaxWidth().height(160.dp)) {
+    Canvas(
+        modifier.fillMaxWidth().height(200.dp).pointerInput(points) {
+            detectTapGestures { offset ->
+                val pad = 8.dp.toPx()
+                val t0 = line.first().first
+                val t1 = line.last().first.coerceAtLeast(t0 + 1L)
+                val at = t0 + ((offset.x - pad) / (size.width - pad * 2).coerceAtLeast(1f) * (t1 - t0)).toLong()
+                selected = points.minByOrNull { kotlin.math.abs(it.at - at) }
+            }
+        },
+    ) {
         val pad = 8.dp.toPx()
         val span = (hi - lo).toFloat()
         val t0 = line.first().first
         val t1 = line.last().first.coerceAtLeast(t0 + 1L)
         fun point(at: Long, percent: Double) = Offset(
             pad + ((at - t0).toFloat() / (t1 - t0).toFloat()) * (size.width - pad * 2),
-            pad + ((percent - lo) / span).toFloat() * (size.height - pad * 2),
+            pad + ((hi - percent) / span).toFloat() * (size.height - pad * 2),
         )
         if (lo <= 0.0 && hi >= 0.0) {
-            val y = pad + ((0.0 - lo) / span).toFloat() * (size.height - pad * 2)
+            val y = pad + ((hi - 0.0) / span).toFloat() * (size.height - pad * 2)
             drawLine(
                 Color.White.copy(alpha = 0.35f),
                 Offset(pad, y),
@@ -523,8 +585,8 @@ fun TrackTrendChart(results: List<ProtocolEntry>, modifier: Modifier = Modifier)
         }
         points.forEach { drawCircle(Color(0xFFFF7A18), 5f, point(it.at, it.percent)) }
     }
-    verdict?.let { Text(it, color = RaceColors.text, fontSize = 13.sp) }
-    Text("Ось — время дня. Выше — медленнее своего лучшего. Пунктир — личный лучший.", color = RaceColors.secondary, fontSize = 12.sp)
+    verdict?.let { Text(it, color = RaceColors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+    Text(ProtocolMenu.TRACK_READ, color = RaceColors.secondary, fontSize = 11.sp)
 }
 
 @Composable

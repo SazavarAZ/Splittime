@@ -405,7 +405,11 @@ fun ComparePage(ui: UiState, onBack: () -> Unit) {
         }
         val selected = picked.associateWith { bib ->
             ui.results.filter { it.bib == bib && !it.demo }.map { row ->
-                AthleteCompare.Attempt(row.seconds, row.display == "DNF")
+                AthleteCompare.Attempt(
+                    row.seconds,
+                    row.display.equals("DNF", ignoreCase = true),
+                    row.seconds == null && row.display.equals("DNS", ignoreCase = true),
+                )
             }
         }
         val rows = AthleteCompare.rows(selected)
