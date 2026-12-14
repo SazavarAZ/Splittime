@@ -29,6 +29,10 @@ data class Athlete(
     val club: String = "",
 ) {
     val name: String get() = listOf(lastName, firstName).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** Группа протокола, как `Athlete.group` на iPhone: «М, 2014 г.р.». */
+    val group: String get() = "${gender.mark}, $birthYear г.р."
+
     val details: String
         get() = listOf(gender.mark, birthYear.toString(), rank, club).filter { it.isNotEmpty() }.joinToString(" · ")
 
@@ -95,6 +99,12 @@ class TodayRoster {
         return true
     }
 
+    fun remove(bib: Int) {
+        master.removeAll { it.bib == bib }
+        today.removeAll { it.bib == bib }
+        order = order.filter { it != bib }
+    }
+
     fun rememberOrder(bibs: List<Int>) {
         order = bibs
     }
@@ -157,6 +167,20 @@ class TodayRoster {
             }
             return out.sortedBy { it.bib } to skipped
         }
+    }
+}
+
+/**
+ * Поиск на «Спортсмены». Номер на экране — три цифры («001»), а в памяти это 1.
+ * «001» и «0» ищут по этой записи, «Прозорова» — по фамилии и имени.
+ */
+object AthleteSearch {
+    fun matches(name: String, bib: Int, query: String): Boolean {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return true
+        if (name.lowercase().contains(needle)) return true
+        if (needle.any { !it.isDigit() }) return false
+        return Cmd.pad(bib, 3).contains(needle) || bib.toString().contains(needle)
     }
 }
 

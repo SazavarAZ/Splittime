@@ -37,6 +37,8 @@ data class Competition(
     val ranksByBest: Boolean = attempts == 1,
     val joined: Map<Int, Int> = emptyMap(),
     val group: String? = null,
+    /** Интервал старта, секунды. null или 0 — без отсчёта на телефоне. */
+    val interval: Int? = null,
 ) {
     val rankingTitle: String
         get() = when {
@@ -67,7 +69,9 @@ object CompetitionRules {
     fun sum(results: List<ProtocolEntry>, bib: Int, upTo: Int, competitionId: String): Double? {
         var total = 0.0
         for (run in 1..maxOf(1, upTo)) {
-            val seconds = result(results, bib, run, competitionId)?.seconds ?: return null
+            val row = result(results, bib, run, competitionId) ?: return null
+            val seconds = if (row.countsOnBoard()) row.seconds else null
+            if (seconds == null) return null
             total += FisTime.hundredths(seconds)
         }
         return total
@@ -103,7 +107,7 @@ object CompetitionRules {
         }
 
     fun total(c: Competition, runs: List<ProtocolEntry?>): Double? {
-        val times = runs.mapNotNull { it?.seconds }.map { FisTime.hundredths(it) }
+        val times = runs.mapNotNull { row -> row?.takeIf { it.countsOnBoard() }?.seconds }.map { FisTime.hundredths(it) }
         if (c.ranksByBest) return times.minOrNull()
         val need = minOf(2, c.attempts)
         if (times.size < need) return null

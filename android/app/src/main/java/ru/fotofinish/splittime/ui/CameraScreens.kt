@@ -97,7 +97,7 @@ fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
  * склеиваются в файл `<id>.mp4`, и в кадры впечатывается время заезда.
  */
 @Composable
-fun FinishCamera(latestId: Long?, latestAt: Long?, total: Double?, fileName: String?, onClose: () -> Unit) {
+fun FinishCamera(latestId: Long?, latestAt: Long?, total: Double?, fileName: String?, previewHeight: androidx.compose.ui.unit.Dp = 180.dp, onClose: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf("Камера финиша") }
@@ -161,7 +161,7 @@ fun FinishCamera(latestId: Long?, latestAt: Long?, total: Double?, fileName: Str
         }
     }
     Column {
-        AndroidView(factory = { preview }, modifier = Modifier.fillMaxWidth().height(180.dp))
+        AndroidView(factory = { preview }, modifier = Modifier.fillMaxWidth().height(previewHeight))
         Text(status, color = RaceColors.secondary, fontSize = 13.sp)
         SmallAction(if (armed) "Стоп" else "Писать кусками", RaceColors.accent) { armed = !armed }
         SmallAction("Закрыть", RaceColors.cardHi) {

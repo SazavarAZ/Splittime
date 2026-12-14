@@ -119,6 +119,24 @@ class ParallelHeat {
         return lane
     }
 
+    /** Дорожка прошлого заезда: финиш, стартовавший до «Старт готов» нового, ей и остаётся. */
+    fun previousLane(line: String): Lane? {
+        if (previous.isEmpty()) return null
+        val sensor = sensorNumber(line)
+        if (sensor != null) {
+            val lane = if (allOnFinish) sensor else sensor - 1
+            previous.firstOrNull { it.id == lane }?.let { return it }
+        }
+        return previous.firstOrNull { it.resultId == null }
+    }
+
+    fun recordPrevious(resultId: Long, seconds: Double?, text: String, lane: Int) {
+        val row = previous.firstOrNull { it.id == lane } ?: return
+        row.resultId = resultId
+        row.seconds = seconds
+        row.text = text
+    }
+
     private fun resize() {
         if (lanes.size > laneCount) {
             while (lanes.size > laneCount) lanes.removeAt(lanes.lastIndex)
