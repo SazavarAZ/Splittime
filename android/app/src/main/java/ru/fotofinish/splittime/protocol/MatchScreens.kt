@@ -75,6 +75,99 @@ object ResultsBoard {
     }
 }
 
+/**
+ * Табло этой тренировки и этого режима, как `ResultsStore.items(for:)`.
+ * Тренировку не начинали — только сегодня, и только последняя тренировка дня.
+ * Демо не смешивается с настоящими: на табло тот вид, каким был последний финиш.
+ */
+object BoardPool {
+    enum class Metric { TIME, SPEED }
+
+    fun of(
+        items: List<ProtocolEntry>,
+        mode: String?,
+        trainingStart: Long?,
+        trainingEnd: Long?,
+        bounds: TrainingBounds,
+        now: Long,
+    ): List<ProtocolEntry> {
+        val mine = items.filter { row ->
+            row.bib != Cmd.TRIAL_BIB && inTraining(row.at, trainingStart, trainingEnd)
+        }
+        val day = if (trainingStart == null) now else (mine.maxOfOrNull { it.at } ?: trainingEnd ?: now)
+        var today = mine.filter { TrainingBounds.sameDay(it.at, day) }
+        if (trainingStart == null) {
+            latestKey(today, bounds)?.let { key ->
+                today = today.filter { bounds.key(it.at) == key }
+            }
+        }
+        val modeRows = if (mode.isNullOrBlank()) today else today.filter { it.mode == mode }
+        return LiveBoard.sameKind(modeRows)
+    }
+
+    fun inTraining(at: Long, start: Long?, end: Long?): Boolean {
+        if (start == null) return true
+        if (at < start) return false
+        if (end != null && at > end) return false
+        return true
+    }
+
+    /** Часть дня последнего результата внутри тренировки. Финиш вне тренировок её не заменяет. */
+    fun latestKey(list: List<ProtocolEntry>, bounds: TrainingBounds): TrainingBounds.Key? {
+        val inside = list.filter { bounds.key(it.at).trainingStart != null }
+        val pool = if (inside.isEmpty()) list else inside
+        val at = pool.maxOfOrNull { it.at } ?: return null
+        return bounds.key(at)
+    }
+
+    fun shown(row: ProtocolEntry, metric: Metric): String {
+        if (metric == Metric.TIME || row.seconds == null) return row.display
+        val speed = CourseRuns.kmh(row.seconds) ?: return row.display
+        return "%.2f".format(java.util.Locale.US, speed)
+    }
+}
+
+/** Очередь старта соревнования: весь список или одна группа, по номерам. */
+object StartQueue {
+    const val LIST_TITLE = "Все спортсмены"
+
+    fun button(group: String?): String =
+        if (group.isNullOrBlank()) "Весь список «$LIST_TITLE»" else "Вся группа «$group»"
+
+    fun fill(athletes: List<Athlete>, group: String?): List<Int> =
+        athletes.filter { group.isNullOrBlank() || it.group == group }.map { it.bib }.distinct().sorted()
+
+    fun pool(athletes: List<Athlete>, group: String?, already: List<Int>): List<Athlete> =
+        athletes.filter { (group.isNullOrBlank() || it.group == group) && it.bib !in already }.sortedBy { it.bib }
+}
+
+/** Страница для родителей: публичная ссылка облака, без адреса локальной сети. */
+object ParentsLink {
+    fun url(bucket: String, folder: String): String? {
+        val name = bucket.trim()
+        if (name.isEmpty()) return null
+        val ok = folder.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+        return "https://${S3Signer.HOST}/$name/${ok.ifBlank { "live" }}/index.html"
+    }
+}
+
+/** Подпись карточки ролика трассы: номер и имя, не имя файла. */
+object ClipCard {
+    fun title(bib: Int?, name: String?): String {
+        val number = bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "без номера"
+        val who = name?.trim().orEmpty()
+        return if (who.isEmpty()) number else "$number · $who"
+    }
+
+    fun clock(startMs: Long): String =
+        java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(startMs))
+
+    fun length(startMs: Long, endMs: Long): String {
+        val seconds = ((endMs - startMs).coerceAtLeast(0L) / 1000.0)
+        return "${clock(startMs)} · ${"%.0f".format(java.util.Locale.US, seconds)} с"
+    }
+}
+
 /** Точки графика попыток: времена по порядку, без демо и без № 999. */
 object AttemptSeries {
     fun times(items: List<ProtocolEntry>, bib: Int? = null): List<Double> =

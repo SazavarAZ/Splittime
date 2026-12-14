@@ -39,7 +39,15 @@ data class Competition(
     val group: String? = null,
     /** Интервал старта, секунды. null или 0 — без отсчёта на телефоне. */
     val interval: Int? = null,
+    /** null — слалом по времени. «parallel» и «cross» — сетка на вылет. */
+    val format: String? = null,
 ) {
+    val knockoutTitle: String?
+        get() = when (format) {
+            "parallel" -> "Параллель на вылет"
+            "cross" -> "Сноуборд-кросс"
+            else -> null
+        }
     val rankingTitle: String
         get() = when {
             attempts == 1 -> "одна попытка"
