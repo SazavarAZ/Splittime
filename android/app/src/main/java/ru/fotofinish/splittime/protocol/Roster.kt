@@ -61,6 +61,11 @@ data class SavedList(
     val athletes: List<Athlete> = emptyList(),
 )
 
+/** Пустой файл списка: те же столбцы, что шаблон iPhone. */
+object RosterTemplate {
+    const val CSV = "\uFEFF№;Фамилия;Имя;Год;Пол;Разряд;Клуб;Группа\r\n"
+}
+
 /**
  * Список на сегодня и очередь старта. Как на iPhone: открытый список — «На сегодня» или
  * предварительный — идёт по сохранённому порядку, новые — в конце по номерам.
@@ -201,8 +206,10 @@ class TodayRoster {
         val id = java.util.UUID.randomUUID().toString()
         val name = title.trim().ifBlank { "Список ${saved.size + 1}" }
         saved += SavedList(id, name, emptyList())
-        selectedSaved = id
-        source = RosterSource.SAVED
+        if (selectedSaved == null) {
+            selectedSaved = id
+            source = RosterSource.SAVED
+        }
         return id
     }
 
@@ -216,21 +223,24 @@ class TodayRoster {
         source = RosterSource.TODAY
     }
 
-    /** «Группа целиком»: открытый список — выбранный предварительный, даже если его ещё нет. */
+    /** «Группа целиком» не выбирает первый сохранённый список сама. */
     fun useSaved() {
         source = RosterSource.SAVED
-        if (selectedSaved == null || saved.none { it.id == selectedSaved }) {
-            selectedSaved = saved.firstOrNull()?.id
-        }
     }
 
     fun removeSaved(id: String) {
         saved.removeAll { it.id == id }
-        if (selectedSaved == id) selectedSaved = saved.firstOrNull()?.id
+        if (selectedSaved == id) selectedSaved = null
+    }
+
+    fun clearMaster() {
+        val bibs = master.map { it.bib }.toSet()
+        master.clear()
+        today.removeAll { it.bib in bibs }
     }
 
     private fun acceptable(clean: Athlete): Boolean =
-        clean.complete && clean.bib != Cmd.TRIAL_BIB && clean.bib in 1..998
+        clean.complete && clean.bib != Cmd.TRIAL_BIB && clean.bib in 0..998
 
     fun setToday(bib: Int, on: Boolean) {
         if (!on) {
@@ -246,7 +256,7 @@ class TodayRoster {
     /** Новый или исправленный спортсмен попадает и в общий список, и на сегодня. */
     fun upsert(athlete: Athlete): Boolean {
         val clean = athlete.trimmed()
-        if (!clean.complete || clean.bib == Cmd.TRIAL_BIB || clean.bib !in 1..998) return false
+        if (!acceptable(clean)) return false
         master.removeAll { it.bib == clean.bib }
         master += clean
         master.sortBy { it.bib }

@@ -268,9 +268,10 @@ class GapCloseTest {
         assertTrue(xml.contains(title))
         val tied = ProtocolPdf.standings(
             listOf(entry(1, at, 1, 30.0), entry(2, at + 1, 2, 30.0), entry(3, at + 2, 3, 31.0)),
-        ) { "" }
+            { "" },
+        )
         assertEquals(listOf("1", "1", "3"), tied.map { it.cells[0] })
-        val rows = ProtocolPdf.standings(items) { "Иванов" }
+        val rows = ProtocolPdf.standings(items, { "Иванов" })
         assertTrue(rows.first().green)
         val pdf = ProtocolPdf.colored("Кубок", rows, "11.12.2026")
         val text = String(pdf, Charsets.ISO_8859_1)
@@ -612,7 +613,7 @@ class GapCloseTest {
         assertEquals("Цель № 007 снята", GoalSave.message(7, " "))
         assertTrue(GoalSave.keeps("1:01.50"))
         assertFalse(GoalSave.keeps("1:60"))
-        assertEquals("Номер — от 1 до 998.", AthleteForm.problem("", "А", "Б", "2014"))
+        assertEquals("Номер — от 0 до 999", AthleteForm.problem("", "А", "Б", "2014"))
         assertEquals("Заполните фамилию", AthleteForm.problem("1", " ", "Б", "2014"))
         assertEquals("Заполните имя", AthleteForm.problem("1", "А", "", "2014"))
         assertEquals("Год рождения — четыре цифры, например 2014", AthleteForm.problem("1", "А", "Б", ""))

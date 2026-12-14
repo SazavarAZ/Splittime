@@ -6,10 +6,18 @@ package ru.fotofinish.splittime.protocol
  */
 object AthleteForm {
     /** Первая ошибка карточки спортсмена. Пусто — строку можно сохранить. № 999 остаётся пробным заездом. */
-    fun problem(bib: String, last: String, first: String, year: String, nowYear: Int = java.time.LocalDate.now().year): String? {
+    fun problem(
+        bib: String,
+        last: String,
+        first: String,
+        year: String,
+        taken: Set<Int> = emptySet(),
+        nowYear: Int = java.time.LocalDate.now().year,
+    ): String? {
         val number = bib.trim().toIntOrNull()
         if (number == Cmd.TRIAL_BIB) return "Номер 999 — пробный заезд, в список не ставится."
-        if (number == null || number !in 1..998) return "Номер — от 1 до 998."
+        if (number == null || number !in 0..998) return "Номер — от 0 до 999"
+        if (number in taken) return "Номер %03d уже есть в списке".format(number)
         if (last.isBlank()) return "Заполните фамилию"
         if (first.isBlank()) return "Заполните имя"
         val born = year.trim().toIntOrNull()

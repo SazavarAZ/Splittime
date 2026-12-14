@@ -101,11 +101,12 @@ object TrainingWorkbook {
     val PALETTE = listOf("2A78D6", "EB6834", "1BAF7A", "EDA100", "E87BA4", "008300", "6250D6", "E34948")
 
     fun xlsx(items: List<ProtocolEntry>, athlete: (Int) -> Athlete?, period: String, discipline: String): ByteArray {
-        val timed = items.filter { it.seconds != null && it.bib != null && !it.demo }
-        val athletes = timed.groupBy { it.bib }
-        val progress = progressRows(athletes, athlete)
-        val attempts = attemptRows(timed, athlete)
-        val charts = charts(attempts, progress, timed.mapNotNull { it.seconds })
+        val pool = items.filter { !it.demo && it.bib != Cmd.TRIAL_BIB }
+        val timed = pool.filter { TrainingBoard.countingSeconds(it) != null && it.bib != null }
+        val athletes = pool.groupBy { it.bib }
+        val progress = progressRows(timed.groupBy { it.bib }, athlete)
+        val attempts = attemptRows(pool, athlete)
+        val charts = charts(attempts, progress, timed.mapNotNull { TrainingBoard.countingSeconds(it) })
         val zip = StoredZip()
         zip.add("[Content_Types].xml", contentTypes(charts.size))
         zip.add("_rels/.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -114,7 +115,18 @@ object TrainingWorkbook {
 </Relationships>""")
         zip.add("xl/workbook.xml", workbook())
         zip.add("xl/_rels/workbook.xml.rels", rels())
-        zip.add("xl/worksheets/sheet1.xml", sheet(summaryRows(athletes.size, timed.size, items.count { it.seconds == null && !it.demo }, period, discipline)))
+        zip.add(
+            "xl/worksheets/sheet1.xml",
+            sheet(
+                summaryRows(
+                    pool.mapNotNull { it.bib }.distinct().size,
+                    timed.size,
+                    pool.count { it.display.equals("DNF", ignoreCase = true) },
+                    period,
+                    discipline,
+                ),
+            ),
+        )
         zip.add("xl/worksheets/sheet2.xml", sheet(athleteRows(athletes, athlete)))
         zip.add("xl/worksheets/sheet3.xml", sheet(attempts, drawing = charts.any { it.sheet == 3 }))
         zip.add("xl/worksheets/sheet4.xml", sheet(progress, drawing = charts.any { it.sheet == 4 }))
@@ -140,9 +152,11 @@ object TrainingWorkbook {
     private fun athleteRows(groups: Map<Int?, List<ProtocolEntry>>, athlete: (Int) -> Athlete?) = buildList {
         add(listOf("Спортсмены — по лучшему времени"))
         add(listOf("№", "Фамилия Имя", "Попыток", "Лучшее, с"))
-        groups.entries.sortedBy { it.value.minOf { row -> row.seconds ?: Double.MAX_VALUE } }.forEach { (bib, rows) ->
+        groups.entries.sortedBy { it.value.mapNotNull { row -> TrainingBoard.countingSeconds(row) }.minOrNull() ?: Double.MAX_VALUE }.forEach { (bib, rows) ->
             val who = bib?.let(athlete)
-            add(listOf(bib?.toString().orEmpty(), who?.name.orEmpty(), rows.size.toString(), rows.minOf { it.seconds ?: 0.0 }.toString()))
+            val best = rows.mapNotNull { TrainingBoard.countingSeconds(it) }.minOrNull()
+            val tries = rows.count { it.display.uppercase() != "DNS" }
+            add(listOf(bib?.toString().orEmpty(), who?.name.orEmpty().ifBlank { if (bib == null) "без номера" else "" }, tries.toString(), best?.toString().orEmpty()))
         }
     }
 
@@ -151,7 +165,7 @@ object TrainingWorkbook {
         add(listOf("№", "Фамилия Имя", "Время, с", "Текст"))
         rows.sortedBy { it.at }.forEach { row ->
             val who = row.bib?.let(athlete)
-            add(listOf(row.bib?.toString().orEmpty(), who?.name.orEmpty(), row.seconds?.toString().orEmpty(), row.display))
+            add(listOf(row.bib?.toString().orEmpty().ifBlank { "без номера" }, who?.name.orEmpty().ifBlank { if (row.bib == null) "без номера" else "" }, TrainingBoard.countingSeconds(row)?.toString().orEmpty(), row.display))
         }
     }
 
@@ -321,36 +335,61 @@ object ProtocolPdf {
      * Места протокола: одинаковое время делит место, следующее пропускается.
      * Колонки: место, номер, имя, лучшее, отставание.
      */
-    fun standings(items: List<ProtocolEntry>, name: (Int) -> String): List<Row> {
-        val bests = items.filter { it.bib != null && it.seconds != null && !it.demo }
-            .groupBy { it.bib!! }
-            .map { (bib, rows) -> bib to rows.minOf { it.seconds!! } }
-            .sortedWith(compareBy<Pair<Int, Double>> { it.second }.thenBy { it.first })
-        val leader = bests.firstOrNull()?.second
-        var place = 1
-        return bests.mapIndexed { index, (bib, seconds) ->
-            if (index > 0 && kotlin.math.abs(seconds - bests[index - 1].second) > 0.0005) place = index + 1
-            val gap = if (leader == null || seconds - leader < 0.0005) "—" else "+${"%.2f".format(seconds - leader)}"
-            Row(listOf(place.toString(), "%03d".format(bib), name(bib), TimeFormat.format(seconds), gap), green = place == 1)
+    fun standings(items: List<ProtocolEntry>, name: (Int) -> String, bySum: Boolean = false): List<Row> {
+        data class Person(val bib: Int?, val key: Double?, val shown: String)
+        val real = items.filter { !it.demo && it.bib != Cmd.TRIAL_BIB }
+        val people = ArrayList<Person>()
+        for ((bib, rows) in real.filter { it.bib != null }.groupBy { it.bib }) {
+            val times = rows.mapNotNull { TrainingBoard.countingSeconds(it) }
+            val key = when {
+                times.isEmpty() -> null
+                !bySum -> times.min()
+                else -> times.sorted().take(2).takeIf { it.size >= 2 }?.sum()
+            }
+            val shown = if (key != null) TimeFormat.format(key) else rows.lastOrNull()?.display.orEmpty()
+            people += Person(bib, key, shown)
         }
+        for (row in real.filter { it.bib == null }) {
+            val seconds = TrainingBoard.countingSeconds(row)
+            people += Person(null, seconds, if (seconds != null) TimeFormat.format(seconds) else row.display)
+        }
+        val ranked = people.filter { it.key != null }.sortedWith(compareBy<Person> { it.key!! }.thenBy { it.bib ?: Int.MAX_VALUE })
+        val leader = ranked.firstOrNull()?.key
+        var place = 1
+        val timed = ranked.mapIndexed { index, person ->
+            if (index > 0 && kotlin.math.abs(person.key!! - ranked[index - 1].key!!) > 0.0005) place = index + 1
+            val gap = if (leader == null || person.key!! - leader < 0.0005) "—" else "+${"%.2f".format(person.key - leader)}"
+            val bibText = person.bib?.let { "%03d".format(it) } ?: "—"
+            val who = person.bib?.let(name).orEmpty().ifBlank { if (person.bib == null) "без номера" else "" }
+            Row(listOf(place.toString(), bibText, who, person.shown, gap), green = place == 1)
+        }
+        val rest = people.filter { it.key == null }.map { person ->
+            val bibText = person.bib?.let { "%03d".format(it) } ?: "—"
+            val who = person.bib?.let(name).orEmpty().ifBlank { if (person.bib == null) "без номера" else "" }
+            Row(listOf("—", bibText, who, person.shown, ""), green = false)
+        }
+        return timed + rest
     }
 
     /** Те же строки, с заголовками групп. «По номерам» и «По попыткам» — другой порядок. */
-    fun grouped(items: List<ProtocolEntry>, mode: String, name: (Int) -> String, groupOf: (Int) -> String): List<Row> {
-        val real = items.filter { it.bib != null && it.bib != Cmd.TRIAL_BIB }
+    fun grouped(
+        items: List<ProtocolEntry>,
+        mode: String,
+        name: (Int) -> String,
+        groupOf: (Int) -> String,
+        bySum: Boolean = false,
+    ): List<Row> {
+        val real = items.filter { it.bib != Cmd.TRIAL_BIB && !it.demo }
         return when (mode) {
-            "По номерам" -> real.filter { it.seconds != null && !it.demo }
-                .groupBy { it.bib!! }
-                .map { (bib, rows) -> bib to rows.minOf { it.seconds!! } }
-                .sortedBy { it.first }
-                .map { (bib, seconds) ->
-                    Row(listOf("", "%03d".format(bib), name(bib), TimeFormat.format(seconds), ""))
-                }
+            "По номерам" -> standings(real, name, bySum).sortedBy { it.cells.getOrNull(1) ?: "" }
             "По попыткам" -> real.sortedBy { it.at }.map { row ->
-                Row(listOf(row.run?.toString() ?: "", "%03d".format(row.bib ?: 0), name(row.bib ?: 0), row.display, ""))
+                val who = if (row.bib == null) "без номера" else name(row.bib)
+                Row(listOf(row.run?.toString() ?: "", row.bib?.let { "%03d".format(it) } ?: "—", who, row.display, ""))
             }
-            else -> real.groupBy { groupOf(it.bib!!) }.toSortedMap().flatMap { (key, rows) ->
-                listOf(Row(listOf(key.ifBlank { "Без группы" }, "", "", "", ""))) + standings(rows, name)
+            else -> real.groupBy { row ->
+                if (row.bib == null) "Без номера" else groupOf(row.bib).ifBlank { "Без группы" }
+            }.toSortedMap().flatMap { (key, rows) ->
+                listOf(Row(listOf(key, "", "", "", ""))) + standings(rows, name, bySum)
             }
         }
     }

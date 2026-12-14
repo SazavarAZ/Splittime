@@ -17,6 +17,25 @@ data class ReadinessCheck(
 
 enum class RadioLevel { GOOD, WEAK, NONE }
 
+/** Подписи строки связи: процент, вольты и слова проверки радио. */
+object LinkStrip {
+    fun charge(percent: Int?): String = if (percent == null) "Заряд" else "$percent%"
+
+    fun sensor(volts: Double?, linkOk: Boolean): String =
+        if (linkOk && volts != null) "%.2f В".format(java.util.Locale.US, volts) else "Датчик"
+
+    fun radio(check: RadioCheck): String = when (check) {
+        RadioCheck.Idle -> "Радио"
+        RadioCheck.Running -> "…"
+        is RadioCheck.Done -> when (check.level) {
+            RadioLevel.GOOD -> "Радио"
+            RadioLevel.WEAK -> "слабо"
+            RadioLevel.NONE -> "нет"
+        }
+        RadioCheck.Stuck -> "сбой"
+    }
+}
+
 sealed class RadioCheck {
     data object Idle : RadioCheck()
     data object Running : RadioCheck()

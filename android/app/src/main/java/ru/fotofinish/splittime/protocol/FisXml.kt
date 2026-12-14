@@ -20,20 +20,26 @@ object FisXml {
         val month = cal.get(Calendar.MONTH) + 1
         val day = cal.get(Calendar.DAY_OF_MONTH)
         val season = if (month >= 7) year + 1 else year
-        val rows = results.filter { it.bib != null && it.bib != Cmd.TRIAL_BIB }
-        val byBib = rows.groupBy { it.bib!! }
-        val genders = byBib.keys.mapNotNull { athlete(it)?.gender }.toSet()
+        val rows = results.filter { it.bib != Cmd.TRIAL_BIB }
+        val named = rows.filter { it.bib != null }.groupBy { it.bib!! }
+        val loose = rows.filter { it.bib == null }
+        val genders = named.keys.mapNotNull { athlete(it)?.gender }.toSet()
         val raceGender = when {
             genders.size == 1 && genders.first() == Gender.FEMALE -> "W"
             genders.size == 1 && genders.first() == Gender.MALE -> "M"
             else -> "A"
         }
-        val people = byBib.map { (bib, runs) ->
+        fun person(bib: Int, runs: List<ProtocolEntry>): Person {
             val ordered = runs.sortedBy { it.at }
-            val times = ordered.mapNotNull { it.seconds }.map { FisTime.hundredths(it) }
-            val dsq = ordered.any { it.display == "DSQ" }
-            Person(bib, times, dsq)
+            val times = ordered.mapNotNull { TrainingBoard.countingSeconds(it) }.map { FisTime.hundredths(it) }
+            val status = when {
+                ordered.any { it.display.equals("DSQ", ignoreCase = true) } -> "DSQ"
+                ordered.any { it.display.equals("DNS", ignoreCase = true) } -> "DNS"
+                else -> "DNF"
+            }
+            return Person(bib, times, status)
         }
+        val people = named.map { (bib, runs) -> person(bib, runs) } + loose.map { person(0, listOf(it)) }
         fun total(times: List<Double>): Double? {
             if (times.isEmpty()) return null
             if (!bySum) return times.min()
@@ -74,7 +80,7 @@ object FisXml {
         }
         xml.append("    </AL_classified>\n    <AL_notclassified>\n")
         people.filter { it.bib !in rankedBibs }.forEach { person ->
-            val status = if (person.dsq) "DSQ" else "DNF"
+            val status = person.status
             xml.append("      <AL_notranked Status=\"$status\">\n        <Run>${person.times.size + 1}</Run>\n")
             xml.append("        <Bib>${person.bib}</Bib>\n")
             xml.append(competitor(athlete(person.bib)))
@@ -91,7 +97,7 @@ object FisXml {
         return xml.toString()
     }
 
-    private data class Person(val bib: Int, val times: List<Double>, val dsq: Boolean)
+    private data class Person(val bib: Int, val times: List<Double>, val status: String)
 
     private fun competitor(athlete: Athlete?): String {
         val last = esc((athlete?.lastName ?: "").uppercase())

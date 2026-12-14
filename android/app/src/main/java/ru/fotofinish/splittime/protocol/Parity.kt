@@ -20,35 +20,73 @@ object TodayCaption {
     }
 
     /**
-     * Лучшее сегодня и место в том же виде.
-     * Вид — по последнему заезду со временем. Журнал моста в место не входит.
+     * Попытки каждого спортсмена — текущая тренировка, если в ней есть его время, иначе последняя
+     * сегодняшняя, где время есть. Место — среди всех, кто ехал в той же части дня и том же виде,
+     * а не только среди номеров, которые сейчас видны в поиске.
      */
-    fun marks(bibs: List<Int>, results: List<ProtocolEntry>, now: Long): Map<Int, Mark> {
+    fun marks(
+        bibs: List<Int>,
+        results: List<ProtocolEntry>,
+        now: Long,
+        bounds: TrainingBounds? = null,
+    ): Map<Int, Mark> {
         val today = results.filter { row ->
-            val bib = row.bib
-            bib != null && bib in bibs && !row.demo && bib != Cmd.TRIAL_BIB &&
-                row.mode !in ShownProtocol.SERVICE &&
-                TrainingBounds.sameDay(row.at, now)
+            val bib = row.bib ?: return@filter false
+            bib != Cmd.TRIAL_BIB && row.mode !in ShownProtocol.SERVICE && TrainingBounds.sameDay(row.at, now)
         }
-        val modeOf = HashMap<Int, String>()
-        val bestOf = HashMap<Int, Double>()
-        for (bib in bibs) {
-            val mine = today.filter { it.bib == bib }
-            val timed = mine.filter { it.seconds != null }
-            val mode = (timed.maxByOrNull { it.at } ?: mine.maxByOrNull { it.at })?.mode ?: continue
-            modeOf[bib] = mode
-            timed.filter { it.mode == mode }.mapNotNull { it.seconds }.minOrNull()?.let { bestOf[bib] = it }
+        data class Group(val source: TrainingBounds.Key?, val mode: String, val demo: Boolean)
+        val bySource = HashMap<TrainingBounds.Key?, HashMap<Int, ArrayList<ProtocolEntry>>>()
+        val groups = HashMap<Group, HashMap<Int, ArrayList<ProtocolEntry>>>()
+        for (row in today) {
+            val bib = row.bib ?: continue
+            val source = bounds?.key(row.at)
+            bySource.getOrPut(source) { HashMap() }.getOrPut(bib) { ArrayList() }.add(row)
+            groups.getOrPut(Group(source, row.mode, row.demo)) { HashMap() }.getOrPut(bib) { ArrayList() }.add(row)
         }
-        val placeOf = HashMap<Int, Int>()
-        for ((_, group) in modeOf.entries.groupBy({ it.value }, { it.key })) {
-            group.filter { it in bestOf }.sortedBy { bestOf[it] }.forEachIndexed { index, bib ->
-                placeOf[bib] = index + 1
+        val day = TrainingBounds.startOfDay(now)
+        val current = bounds?.currentStart?.let { TrainingBounds.Key(it, day, null) }
+        data class Pick(val rank: Int, val at: Long, val source: TrainingBounds.Key?)
+        val chosen = HashMap<Int, Pick>()
+        for ((source, byBib) in bySource) {
+            for ((bib, runs) in byBib) {
+                val at = runs.maxOf { it.at }
+                val timed = runs.any { it.countsOnBoard() && it.seconds != null }
+                val rank = when {
+                    !timed -> 0
+                    current != null && source == current -> 2
+                    else -> 1
+                }
+                val previous = chosen[bib]
+                if (previous == null || rank > previous.rank || (rank == previous.rank && at > previous.at)) {
+                    chosen[bib] = Pick(rank, at, source)
+                }
             }
         }
-        return bibs.associateWith { bib -> Mark(bestOf[bib], placeOf[bib]) }
+        val shown = HashMap<Int, Group>()
+        val attempts = HashMap<Int, List<ProtocolEntry>>()
+        val bestOf = HashMap<Int, Double>()
+        for ((bib, pick) in chosen) {
+            val mine = bySource[pick.source]?.get(bib).orEmpty().sortedBy { it.at }
+            val last = mine.lastOrNull { it.countsOnBoard() && it.seconds != null } ?: mine.lastOrNull() ?: continue
+            val group = Group(pick.source, last.mode, last.demo)
+            shown[bib] = group
+            val runs = groups[group]?.get(bib).orEmpty().sortedBy { it.at }
+            attempts[bib] = runs
+            runs.mapNotNull { row -> if (row.countsOnBoard()) row.seconds else null }.minOrNull()?.let { bestOf[bib] = it }
+        }
+        val placeOf = HashMap<Int, Int>()
+        for ((group, runs) in groups) {
+            val ranked = runs.mapNotNull { (bib, list) ->
+                list.mapNotNull { row -> if (row.countsOnBoard()) row.seconds else null }.minOrNull()?.let { bib to it }
+            }.sortedBy { it.second }
+            ranked.forEachIndexed { index, (bib, _) ->
+                if (shown[bib] == group) placeOf[bib] = index + 1
+            }
+        }
+        return bibs.associateWith { bib -> Mark(bestOf[bib], placeOf[bib], attempts[bib].orEmpty()) }
     }
 
-    data class Mark(val best: Double?, val place: Int?)
+    data class Mark(val best: Double?, val place: Int?, val attempts: List<ProtocolEntry> = emptyList())
 }
 
 /** Протокол на экране: один день тренировки, один вид, без журнала моста в общем зачёте. */
@@ -354,7 +392,7 @@ object AttemptCsv {
                 val row = list.getOrNull(index)
                 cells += when {
                     row == null -> ""
-                    row.seconds != null -> ru(row.seconds)
+                    TrainingBoard.countingSeconds(row) != null -> ru(row.seconds!!)
                     else -> row.display.replace(';', ',')
                 }
             }

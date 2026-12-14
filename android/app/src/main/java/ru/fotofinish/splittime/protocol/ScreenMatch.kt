@@ -88,6 +88,51 @@ object BoardFace {
         if (place.place == 1) "1-е место" else "${place.place}-е место из ${place.field}"
 
     fun gapLine(gap: Double): String = TimeFormat.formatGap(gap) + " к лучшему"
+
+    /** Имя со строки результата. Живая карточка — только если в строке имени не было. */
+    fun label(row: ProtocolEntry, live: String? = null, missingBib: String = "—"): String {
+        val name = row.athleteName?.takeIf { it.isNotBlank() } ?: live?.takeIf { it.isNotBlank() }
+        val number = row.bib?.let { "№ ${Cmd.pad(it, 3)}" }
+        return when {
+            number != null && name != null -> "$number · $name"
+            number != null -> number
+            else -> missingBib
+        }
+    }
+
+    /** Отставание от самого быстрого финиша того же вида, включая более раннюю попытку этого номера. */
+    fun leadGap(row: ProtocolEntry, pool: List<ProtocolEntry>): Double? {
+        if (!row.countsOnBoard()) return null
+        val time = row.seconds ?: return null
+        val best = pool.filter { it.mode == row.mode && it.demo == row.demo && it.countsOnBoard() }
+            .mapNotNull { it.seconds }
+            .minOrNull() ?: return null
+        return time - best
+    }
+
+    /** «Лидер: …», когда этот финиш не лучший. Имя — с той строки, где это лучшее время. */
+    fun leaderLine(row: ProtocolEntry, pool: List<ProtocolEntry>): String? {
+        if (!row.countsOnBoard() || row.seconds == null) return null
+        val same = pool.filter { it.mode == row.mode && it.demo == row.demo && it.countsOnBoard() && it.seconds != null }
+        val best = same.minOfOrNull { it.seconds!! } ?: return null
+        if (row.seconds - best < 0.0005) return null
+        val who = same.filter { kotlin.math.abs(it.seconds!! - best) < 0.0005 }.maxByOrNull { it.at } ?: return null
+        return "Лидер: ${TimeFormat.format(best)} — ${label(who, missingBib = "Без номера")}"
+    }
+
+    /** «Личный рекорд! −0.42» или «+0.40 к личному» относительно более ранних финишей этого номера. */
+    fun personalLine(row: ProtocolEntry, pool: List<ProtocolEntry>): String? {
+        val bib = row.bib ?: return null
+        val time = row.seconds ?: return null
+        if (!row.countsOnBoard()) return null
+        val earlier = pool.filter { it.bib == bib && it.id != row.id && it.at < row.at && it.countsOnBoard() }
+            .mapNotNull { it.seconds }
+        val best = earlier.minOrNull() ?: return null
+        if (time < best - 0.0005) {
+            return "Личный рекорд! −" + "%.2f".format(java.util.Locale.US, best - time)
+        }
+        return TimeFormat.formatGap(time - best) + " к личному"
+    }
 }
 
 /** Параллельный старт на общей трассе: номера дорожек без результата, а не пустой список. */

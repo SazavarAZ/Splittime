@@ -55,6 +55,13 @@ object TrainingBoard {
         }
     }
 
+    /** DSQ, DNF и DNS не остаются временем, даже если в строке ещё лежит число секунд. */
+    fun countingSeconds(row: ProtocolEntry): Double? {
+        val mark = row.display.uppercase()
+        if (mark == "DSQ" || mark == "DNF" || mark == "DNS") return null
+        return row.seconds
+    }
+
     fun of(items: List<ProtocolEntry>, nameOf: (Int) -> String? = { null }): Summary {
         val withoutTrial = items.filter { it.bib != Cmd.TRIAL_BIB }
         val pool = if (withoutTrial.any { !it.demo }) withoutTrial.filter { !it.demo } else withoutTrial
@@ -67,9 +74,10 @@ object TrainingBoard {
             if (row.bib !in order) order.add(row.bib)
             val mark = row.display.uppercase()
             when {
-                row.seconds != null -> times.getOrPut(row.bib) { ArrayList() }.add(row.seconds)
-                mark == "DNF" -> dnf[row.bib] = (dnf[row.bib] ?: 0) + 1
                 mark == "DSQ" -> dsq[row.bib] = (dsq[row.bib] ?: 0) + 1
+                mark == "DNF" -> dnf[row.bib] = (dnf[row.bib] ?: 0) + 1
+                mark == "DNS" -> Unit
+                row.seconds != null -> times.getOrPut(row.bib) { ArrayList() }.add(row.seconds)
             }
         }
         val people = order.map { bib ->
@@ -81,8 +89,8 @@ object TrainingBoard {
                 dsq = dsq[bib] ?: 0,
             )
         }
-        val allTimes = chrono.mapNotNull { it.seconds }
-        val best = chrono.filter { it.seconds != null }.minByOrNull { it.seconds!! }
+        val allTimes = chrono.mapNotNull { countingSeconds(it) }
+        val best = chrono.filter { countingSeconds(it) != null }.minByOrNull { it.seconds!! }
         val sorted = allTimes.sorted()
         val median = when {
             sorted.isEmpty() -> null

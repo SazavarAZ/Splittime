@@ -70,6 +70,8 @@ data class ProtocolEntry(
     val dsqFrom: String? = null,
     val dsqReason: String? = null,
     val splits: List<Double>? = null,
+    /** Имя с карточки в момент записи. Поздняя правка списка старые строки не переписывает. */
+    val athleteName: String? = null,
 )
 
 /** Удалённая строка протокола: журнал моста не возвращает её снова. */
@@ -117,6 +119,8 @@ class JudgeConsole(
     var variant: RaceVariant = RaceVariant.SKI
     var settings: SensorSettings = SensorSettings()
     var demo: Boolean = false
+    /** Имя на момент финиша, как `fillName` на iPhone. */
+    var nameOf: (Int) -> String? = { null }
 
     val course = ArrayList<Starter>()
     val results = ArrayList<ProtocolEntry>()
@@ -380,6 +384,26 @@ class JudgeConsole(
         return send + ghostsToDrop()
     }
 
+    /** Демо-«ФИНИШ»: время запланированного заезда, строка демо, без пометки ручного финиша телефона. */
+    fun recordDemoFinish(bib: Int, seconds: Double) {
+        if (!demo || course.none { it.bib == bib }) return
+        val now = clock()
+        val shown = TimeFormat.format(seconds)
+        addResult(now, bib, seconds, shown, TimeFormat.demoFin(seconds), manual = false, note = "", bridgeSeq = null)
+        removeFromCourse(bib, now)
+    }
+
+    /** Нажатие по времени дорожки переносит результат на другую дорожку. */
+    fun moveLane(from: Int, to: Int) {
+        if (from == to) return
+        heat.move(from, to)
+        heat.lanes.forEach { lane ->
+            val id = lane.resultId ?: return@forEach
+            val row = results.firstOrNull { it.id == id } ?: return@forEach
+            replace(row.copy(lane = lane.id, laneName = heat.name(lane.id)))
+        }
+    }
+
     /**
      * «Записать DNF». В последовательном старте у первого, чей старт датчик видел,
      * уходит «#u», а строка «DNF» датчика пишет протокол. Остальным запись локальная:
@@ -477,12 +501,10 @@ class JudgeConsole(
         if (on) {
             val why = reason?.trim()?.takeIf { it.isNotEmpty() }
             val from = if (item.display.equals("DSQ", ignoreCase = true)) item.dsqFrom else item.display
-            replace(item.copy(display = "DSQ", seconds = null, dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
+            replace(item.copy(display = "DSQ", seconds = null, dsqFrom = from, dsqReason = why))
         } else {
-            val time = item.dsqFrom ?: item.seconds?.let { TimeFormat.format(it) } ?: item.raw.ifBlank { item.display }
-            val seconds = TimeFormat.seconds(time)
-            val shown = seconds?.let { TimeFormat.format(it) } ?: time
-            replace(item.copy(display = shown, seconds = seconds, dsqFrom = null, dsqReason = null, note = ""))
+            val shown = item.dsqFrom ?: item.seconds?.let { TimeFormat.format(it) } ?: item.raw.ifBlank { item.display }
+            replace(item.copy(display = shown, seconds = TimeFormat.seconds(shown), dsqFrom = null, dsqReason = null))
         }
         return true
     }
@@ -553,7 +575,7 @@ class JudgeConsole(
         if (text.isEmpty()) return false
         val upper = text.uppercase()
         val status = upper in setOf("DNF", "DNS", "DSQ")
-        val seconds = if (status && upper != "DSQ") null else if (upper == "DSQ") item.seconds else TimeFormat.seconds(text) ?: return false
+        val seconds = if (status) null else TimeFormat.seconds(text) ?: return false
         val display = if (status) upper else TimeFormat.format(seconds!!)
         val note = listOf(item.note, "изменено вручную").filter { it.isNotEmpty() }.distinct().joinToString("; ")
         val from = if (upper == "DSQ" && !item.display.equals("DSQ", ignoreCase = true)) item.display else item.dsqFrom
@@ -621,7 +643,7 @@ class JudgeConsole(
                 val item = findResult(edit.id) ?: return false
                 val why = edit.reason?.trim()?.takeIf { it.isNotEmpty() }
                 val from = if (item.display.equals("DSQ", ignoreCase = true)) item.dsqFrom else item.display
-                replace(item.copy(display = "DSQ", seconds = null, dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
+                replace(item.copy(display = "DSQ", seconds = null, dsqFrom = from, dsqReason = why))
                 val lane = heat.lanes.firstOrNull { it.resultId == item.id }
                 if (lane != null) heat.record(item.id, null, "DSQ", lane.id)
                 true
@@ -992,7 +1014,11 @@ class JudgeConsole(
         if (!fresh) {
             val at = whenMs ?: clock()
             val seconds = TimeFormat.seconds(rec.text)
-            addResult(at, rec.athlete, seconds, seconds?.let { TimeFormat.format(it) } ?: rec.text, rec.text, false, "", rec.seq, JOURNAL)
+            val dated = whenMs != null
+            addResult(
+                at, rec.athlete, seconds, seconds?.let { TimeFormat.format(it) } ?: rec.text, rec.text, false,
+                if (dated) "С моста" else "", rec.seq, if (dated) variant.title else JOURNAL,
+            )
             return emptyList()
         }
         return handleSensor(rec.text, whenMs!!, whenMs, unsure = false, bridgeSeq = rec.seq, fromJournal = true)
@@ -1616,6 +1642,7 @@ class JudgeConsole(
             uuid = java.util.UUID.randomUUID().toString(),
             backup = backup,
             splits = splits,
+            athleteName = bib?.let { nameOf(it) }?.takeIf { it.isNotBlank() },
         )
         val index = results.indexOfFirst { it.at < at }.let { if (it < 0) results.size else it }
         results.add(index, entry)
