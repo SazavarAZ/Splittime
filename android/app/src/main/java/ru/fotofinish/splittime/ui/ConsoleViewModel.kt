@@ -272,6 +272,18 @@ data class UiState(
     val cloudReady: Boolean = false,
     val publicUrl: String = "",
     val trainingEnded: Long? = null,
+    val rosterTitle: String = "На сегодня",
+    val rosterSource: String = "today",
+    val savedLists: List<String> = emptyList(),
+    val activeAthletes: List<Athlete> = emptyList(),
+    val pageOpens: Int = 0,
+    val coachCode: String = "",
+    val pultEvents: List<String> = emptyList(),
+    val pultResults: List<String> = emptyList(),
+    val pultOnCourse: String = "",
+    val sensorMode: Int? = null,
+    val bracketHeats: List<String> = emptyList(),
+    val bracketSize: Int = 8,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -379,6 +391,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var crashReportsOn = true
     private var liveBoardOn = true
     private var autoReconnect = true
+    private var pageOpens = 0
+    private var bracketSize = 8
     private var protocolSaveFailed = false
     private var modeBusyUntil = 0L
     private var crashTestSent = false
@@ -731,7 +745,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return
         }
-        modeBusyUntil = System.currentTimeMillis() + 4_000
         sendSequence(cmds)
         viewModelScope.launch {
             delay(400L * cmds.size + 400)
@@ -787,6 +800,30 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     fun conditionsNote(): String = prefs.getString("cond.note", "").orEmpty()
+
+    /** Ключ условий: день или начало тренировки и часть дня. У каждой тренировки свои. */
+    fun conditionKey(current: Boolean, day: Long?, part: String?): String {
+        val partKey = part?.trim().orEmpty()
+        val stamp = if (current) trainingStart() ?: 0L else day ?: 0L
+        return "$stamp|$partKey"
+    }
+
+    fun conditionsFor(key: String): List<String> {
+        val stored = conditionBook()[key]
+        return stored ?: listOf("", "", "", "", "")
+    }
+
+    fun saveConditionsFor(key: String, track: String, weather: String, temperature: String, wax: String, note: String) {
+        val book = conditionBook()
+        book[key] = listOf(track, weather, temperature, wax, note)
+        prefs.edit().putString("cond.book", gson.toJson(book)).apply()
+    }
+
+    private fun conditionBook(): MutableMap<String, List<String>> {
+        val raw = prefs.getString("cond.book", null) ?: return HashMap()
+        val type = object : com.google.gson.reflect.TypeToken<Map<String, List<String>>>() {}.type
+        return (gson.fromJson<Map<String, List<String>>>(raw, type) ?: emptyMap()).toMutableMap()
+    }
 
     fun saveConditions(track: String, weather: String, temperature: String, wax: String, note: String = conditionsNote()) {
         prefs.edit()
@@ -1793,6 +1830,29 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             cloudReady = cloudKeysReady(),
             publicUrl = screenText(parentsPageUrl()),
             trainingEnded = endedAt(),
+            rosterTitle = screenText(roster.activeTitle()),
+            rosterSource = if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED) "saved" else "today",
+            savedLists = roster.saved.map { list ->
+                val mark = if (list.id == roster.selectedSaved) "1" else "0"
+                "${list.id}|${list.title}|${list.athletes.size}|$mark"
+            },
+            activeAthletes = roster.activePeople(),
+            pageOpens = pageOpens,
+            coachCode = screenText(coachShortCode()),
+            pultEvents = console.pult.events.toList(),
+            pultResults = console.pult.results.map { finish -> "${finish.bib}|${finish.result}" },
+            pultOnCourse = screenText(
+                if (console.pult.onCourse.isEmpty()) "" else console.pult.onCourse.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" },
+            ),
+            sensorMode = console.sensorConfig?.mode,
+            bracketHeats = bracket?.rounds()?.flatMap { round ->
+                round.heats.map { heat ->
+                    val line = heat.bibs.joinToString("–") { Cmd.pad(it, 3) }.ifEmpty { "нет пары" }
+                    val decided = heat.ranking?.joinToString("–") { Cmd.pad(it, 3) }.orEmpty()
+                    "${round.title}|${heat.id}|${heat.title}|$line|$decided"
+                }
+            }.orEmpty(),
+            bracketSize = bracketSize,
         )
         speakLatest()
         refreshLiveBoard()
@@ -1915,6 +1975,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         crashReportsOn = prefs.getBoolean(CrashReports.ENABLED_KEY, true)
         liveBoardOn = prefs.getBoolean(LiveBoard.ENABLED_KEY, true)
         autoReconnect = prefs.getBoolean("link.auto", true)
+        pageOpens = prefs.getInt("live.opens", 0)
         if (voiceOn && tts == null) openVoice()
         RaceColors.appearance = ConsoleAppearance.fromStored(prefs.getString("s.appearance", null))
         console.role = PhoneRole.fromStored(prefs.getString("s.role", null))
@@ -1936,10 +1997,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (rosterFile.exists()) {
             runCatching { gson.fromJson(rosterFile.readText(), StoredRoster::class.java) }.getOrNull()?.let { stored ->
-                roster.master += stored.master
-                roster.today += stored.today
-                roster.order = stored.order
+                roster.master += stored.master.orEmpty()
+                roster.today += stored.today.orEmpty()
+                roster.order = stored.order.orEmpty()
                 roster.exclusiveOrder = stored.exclusive
+                roster.saved += stored.saved.orEmpty()
+                roster.source = if (stored.source == "saved") ru.fotofinish.splittime.protocol.RosterSource.SAVED else ru.fotofinish.splittime.protocol.RosterSource.TODAY
+                roster.selectedSaved = stored.selectedSaved
             }
         }
         installBuiltinRoster()
@@ -1978,10 +2042,18 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             .apply()
     }
 
+    private fun rosterSnapshot() = StoredRoster(
+        roster.master.toList(),
+        roster.today.toList(),
+        roster.order,
+        roster.exclusiveOrder,
+        roster.saved.toList(),
+        if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED) "saved" else "today",
+        roster.selectedSaved,
+    )
+
     private fun saveRoster() {
-        runCatching {
-            rosterFile.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order, roster.exclusiveOrder)))
-        }
+        runCatching { rosterFile.writeText(gson.toJson(rosterSnapshot())) }
     }
 
     /** Один раз ставит `BuiltinRoster.csv` той же версии, что iPhone. Прежний состав остаётся копией рядом. */
@@ -2000,7 +2072,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (next.replaced && (roster.master.isNotEmpty() || roster.today.isNotEmpty())) {
             val backup = File(getApplication<Application>().filesDir, "rosters-before-builtin.json")
             val wrote = runCatching {
-                backup.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order, roster.exclusiveOrder)))
+                backup.writeText(gson.toJson(rosterSnapshot()))
             }.isSuccess
             if (!wrote) return
         }
@@ -2176,11 +2248,51 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importAthletes(text: String): Int {
         val (list, skipped) = TodayRoster.parse(text)
-        list.forEach { roster.upsert(it) }
-        console.banner = "В список на сегодня: ${list.size}" + if (skipped > 0) ", строк без обязательных полей: $skipped" else ""
-        if (list.isNotEmpty()) saveRoster()
+        val savedId = roster.selectedSaved
+        val wrote = if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED && savedId != null) {
+            roster.writeSaved(savedId, list, replace = false)
+        } else {
+            roster.writeMaster(list)
+        }
+        val where = if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED) {
+            "В список «${roster.activeTitle().substringBefore(" · ")}»: $wrote"
+        } else {
+            "В эталон: $wrote"
+        }
+        console.banner = where + if (skipped > 0) ", строк без обязательных полей: $skipped" else ""
+        if (wrote > 0) saveRoster()
         publish()
-        return list.size
+        return wrote
+    }
+
+    fun useRosterToday() {
+        roster.useToday()
+        saveRoster()
+        publish()
+    }
+
+    fun useRosterSaved() {
+        roster.useSaved()
+        saveRoster()
+        publish()
+    }
+
+    fun useSavedList(id: String) {
+        roster.selectSaved(id)
+        saveRoster()
+        publish()
+    }
+
+    fun addSavedList(title: String) {
+        roster.addSaved(title)
+        saveRoster()
+        publish()
+    }
+
+    fun removeSavedList(id: String) {
+        roster.removeSaved(id)
+        saveRoster()
+        publish()
     }
 
     fun openReadiness(open: Boolean) {
@@ -2341,6 +2453,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onEditRequest(raw: String): String = onMain {
+        val head = raw.lineSequence().firstOrNull().orEmpty()
+        val path = head.substringAfter(" ").substringBefore(" ").substringBefore("?")
+        if (head.startsWith("GET ") && (path == "/" || path == "/index.html") && prefs.getBoolean("live.lan", true)) {
+            pageOpens += 1
+            prefs.edit().putInt("live.opens", pageOpens).apply()
+        }
         val reply = LiveEdit.respond(
             raw, accessKey, editors, System.currentTimeMillis(),
             sessionJson = sessionJson(),
@@ -2534,7 +2652,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Кнопка «Смотреть обе трассы». Тесты и сборка APK этот запрос не вызывают. */
-    fun loadTwoCourses(first: String, second: String, done: (String) -> Unit) {
+    fun loadTwoCourses(first: String, second: String, done: (List<TwoCoursesMerge.Line>) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val left = SessionCodes.urls(first).firstOrNull()?.let { readSession(it) }.orEmpty()
             val right = SessionCodes.urls(second).firstOrNull()?.let { readSession(it) }.orEmpty()
@@ -2542,14 +2660,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 TwoCoursesMerge.fromSession(left, 1),
                 TwoCoursesMerge.fromSession(right, 2),
             )
-            val text = if (rows.isEmpty()) {
-                "По этим кодам результатов пока нет"
-            } else {
-                rows.joinToString("\n") { row ->
-                    "Трасса ${row.course}  №${row.bib?.let { Cmd.pad(it, 3) } ?: "—"}  ${row.text}"
-                }
-            }
-            withContext(Dispatchers.Main) { done(text) }
+            withContext(Dispatchers.Main) { done(rows) }
         }
     }
 
@@ -2577,6 +2688,25 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return point.latitude to point.longitude
     }
 
+    /** Пишет открытый список и его порядок. Эталон и «на сегодня» вместе не заполняются. */
+    private fun placeOnActive(list: List<ru.fotofinish.splittime.protocol.Athlete>, replaceOrder: Boolean) {
+        val savedId = roster.selectedSaved
+        if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED && savedId != null) {
+            roster.writeSaved(savedId, list, replace = false)
+        } else {
+            roster.writeToday(list)
+        }
+        val bibs = list.map { it.bib }
+        val kept = if (replaceOrder) {
+            bibs
+        } else {
+            val have = (if (roster.exclusiveOrder) roster.order else roster.queue().map { it.bib }).toMutableList()
+            bibs.forEach { if (it !in have) have += it }
+            have
+        }
+        roster.rememberOrder(kept, exclusive = true)
+    }
+
     /** Порядок строк становится стартовым списком. Команду старта датчику это не шлёт. */
     fun applyStartList(text: String): String {
         val list = StartList.athletes(text)
@@ -2585,11 +2715,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return console.banner.orEmpty()
         }
-        list.forEach { athlete ->
-            roster.upsert(athlete)
-            roster.setToday(athlete.bib, true)
-        }
-        roster.rememberOrder(list.map { it.bib }, exclusive = true)
+        placeOnActive(list, replaceOrder = true)
         saveRoster()
         console.banner = "Старт-лист: ${list.size}. Порядок записан, соревнование не начато."
         publish()
@@ -2599,20 +2725,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     /** Порядок из предпросмотра Excel или CSV. Команду старта датчику это не шлёт и гонку не открывает. */
     fun applyImported(list: List<ru.fotofinish.splittime.protocol.Athlete>, replace: Boolean = false): String {
         if (list.isEmpty()) return "В списке никого нет"
-        if (replace) roster.today.toList().forEach { roster.setToday(it.bib, false) }
-        list.forEach { athlete ->
-            roster.upsert(athlete)
-            roster.setToday(athlete.bib, true)
-        }
-        val base = if (roster.exclusiveOrder) roster.order else roster.queue().map { it.bib }
-        val kept = if (replace) {
-            list.map { it.bib }
-        } else {
-            val have = base.toMutableList()
-            list.forEach { athlete -> if (athlete.bib !in have) have += athlete.bib }
-            have
-        }
-        roster.rememberOrder(kept, exclusive = true)
+        placeOnActive(list, replaceOrder = replace)
         saveRoster()
         console.banner = "Старт-лист: ${roster.order.size}. Порядок записан, соревнование не начато."
         publish()
@@ -2642,14 +2755,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val url = SessionCodes.urls(input).firstOrNull()
             val body = if (url == null) "" else readSession(url)
-            val lines = ru.fotofinish.splittime.protocol.TwoCoursesMerge.fromSession(body, 1)
-            val text = if (lines.isEmpty()) {
-                "По этому коду результатов пока нет"
-            } else {
-                lines.joinToString("\n") { row -> "№${row.bib?.let { Cmd.pad(it, 3) } ?: "—"}  ${row.text}" }
-            }
-            withContext(Dispatchers.Main) { done(text) }
+            withContext(Dispatchers.Main) { done(body) }
         }
+    }
+
+    fun pultClearEvents() {
+        console.pult.clearEvents()
+        publish()
     }
 
     fun pultEnqueue(bib: Int) {
@@ -2754,17 +2866,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    /** Очередь старта: идущее соревнование, иначе составленный старт-лист, иначе весь список по номерам. */
+    /** Очередь старта: идущее соревнование, иначе составленный старт-лист, иначе открытый список. */
     fun draftStartBibs(): List<Int> {
-        console.competition?.let { return it.startList }
+        console.competition?.startList?.takeIf { it.isNotEmpty() }?.let { return it }
         if (roster.exclusiveOrder && roster.order.isNotEmpty()) return roster.order
-        return roster.master.map { it.bib }.sorted()
+        return roster.activePeople().map { it.bib }
     }
 
     fun saveStartList(bibs: List<Int>) {
         val meet = console.competition
         if (meet != null) {
-            console.competition = meet.copy(startList = bibs)
+            console.competition = meet.withStartList(bibs)
             saveRace()
             console.banner = "Старт-лист: ${bibs.size}."
         } else {
@@ -2968,6 +3080,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun saveRun(file: String, bib: Int?, start: Long, end: Long) {
         courseBook.removeAll { it.file == file }
         courseBook.add(0, ru.fotofinish.splittime.protocol.CourseRuns.Clip(file, bib, start, end))
+        publish()
+    }
+
+    fun deleteRun(file: String) {
+        courseBook.removeAll { it.file == file }
+        publish()
+    }
+
+    fun setRunBib(file: String, bib: Int?) {
+        val index = courseBook.indexOfFirst { it.file == file }
+        if (index < 0) return
+        val clean = bib?.takeIf { it in 1..999 }
+        courseBook[index] = courseBook[index].copy(bib = clean)
         publish()
     }
 
@@ -3257,15 +3382,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun makeBracket(cross: Boolean) {
+    fun setBracketSize(size: Int) {
+        bracketSize = listOf(4, 8, 16, 32).firstOrNull { it == size } ?: 8
+        publish()
+    }
+
+    fun makeBracket(cross: Boolean, size: Int? = null) {
         val order = console.results.filter { it.seconds != null && it.bib != null }
             .groupBy { it.bib }
             .entries
             .sortedBy { it.value.minOf { row -> row.seconds ?: Double.MAX_VALUE } }
             .mapNotNull { it.key }
-        val size = listOf(32, 16, 8, 4).firstOrNull { it <= order.size.coerceAtLeast(4) } ?: 4
-        val seeds = if (order.isEmpty()) roster.queue().map { it.bib } else order
-        bracket = Bracket.make(if (cross) KnockoutFormat.SNOWBOARD_CROSS else KnockoutFormat.PARALLEL, seeds, size)
+        val picked = size ?: bracketSize
+        bracketSize = listOf(32, 16, 8, 4).firstOrNull { it == picked } ?: listOf(32, 16, 8, 4).firstOrNull { it <= order.size.coerceAtLeast(4) } ?: 4
+        val seeds = if (order.isEmpty()) roster.activePeople().map { it.bib } else order
+        bracket = Bracket.make(if (cross) KnockoutFormat.SNOWBOARD_CROSS else KnockoutFormat.PARALLEL, seeds, bracketSize)
         bracketText = bracketLines(bracket!!)
         publish()
     }
@@ -3531,6 +3662,18 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return bucket.isNotEmpty() && access.isNotEmpty() && secret.isNotEmpty()
     }
 
+    private fun coachShortCode(): String {
+        if (!cloudKeysReady()) return ""
+        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
+        if (bucket.isEmpty()) return ""
+        var token = prefs.getString("coach.token", null)
+        if (token.isNullOrBlank()) {
+            token = java.util.UUID.randomUUID().toString().replace("-", "").take(6)
+            prefs.edit().putString("coach.token", token).apply()
+        }
+        return "$bucket/$token"
+    }
+
     private fun parentsPageUrl(): String {
         if (!cloudKeysReady()) return ""
         return ru.fotofinish.splittime.protocol.ParentsLink.url(
@@ -3594,12 +3737,23 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл пишется на телефон, в сеть ничего не уходит. */
-    fun exportShare(kind: String, grouping: String = "", ids: Set<Long>? = null) {
-        val title = console.competition?.name ?: console.variant.title
+    fun exportShare(
+        kind: String,
+        grouping: String = "",
+        ids: Set<Long>? = null,
+        discipline: String? = null,
+        bySum: Boolean = false,
+        at: Long = System.currentTimeMillis(),
+    ) {
+        val title = when {
+            discipline.isNullOrBlank() -> console.competition?.name ?: console.variant.title
+            discipline == "Все" || discipline == "Все виды" -> "Все виды"
+            else -> discipline
+        }
         val who = { bib: Int -> roster.athlete(bib) }
         val source = if (ids == null) console.results else console.results.filter { it.id in ids }
         val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date(at))
         val file = when (kind) {
             "xlsx" -> File(dir, "Тренировка_$stamp.xlsx").also {
                 it.writeBytes(TrainingWorkbook.xlsx(source, who, stamp, title))
@@ -3622,7 +3776,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "fis" -> File(dir, "FIS_$stamp.xml").also {
-                it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, System.currentTimeMillis()))
+                it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, at, bySum))
             }
             else -> File(dir, "Протокол_$stamp.csv").also { it.writeText(protocolCsv(ids)) }
         }

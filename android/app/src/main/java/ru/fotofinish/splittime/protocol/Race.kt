@@ -72,12 +72,21 @@ data class ProtocolEntry(
     val splits: List<Double>? = null,
 )
 
+/** Удалённая строка протокола: журнал моста не возвращает её снова. */
+data class DeletedLine(
+    val seq: Int? = null,
+    val text: String = "",
+    val raw: Double? = null,
+    val at: Long = 0L,
+)
+
 data class PersistedRace(
     val results: List<ProtocolEntry> = emptyList(),
     val course: List<Starter> = emptyList(),
     val ghosts: List<Ghost> = emptyList(),
     val syncedSeq: Int = 0,
     val bridgeId: String? = null,
+    val tombs: List<DeletedLine>? = emptyList(),
 )
 
 sealed class StartOutcome {
@@ -111,6 +120,7 @@ class JudgeConsole(
 
     val course = ArrayList<Starter>()
     val results = ArrayList<ProtocolEntry>()
+    val tombs = ArrayList<DeletedLine>()
     val ghosts = ArrayList<Ghost>()
     val log = ArrayDeque<String>()
     val devices = ArrayList<BridgeDevice>()
@@ -214,7 +224,9 @@ class JudgeConsole(
         enum class Kind { START, RESULT }
     }
 
-    fun exportRace(): PersistedRace = PersistedRace(results.toList(), course.toList(), ghosts.toList(), syncedSeq, bridgeId)
+    fun exportRace(): PersistedRace = PersistedRace(
+        results.toList(), course.toList(), ghosts.toList(), syncedSeq, bridgeId, tombs.toList(),
+    )
 
     fun importRace(saved: PersistedRace) {
         results.clear()
@@ -225,6 +237,8 @@ class JudgeConsole(
         ghosts.addAll(saved.ghosts)
         syncedSeq = saved.syncedSeq
         bridgeId = saved.bridgeId
+        tombs.clear()
+        tombs.addAll(saved.tombs.orEmpty())
         nextId = (results.maxOfOrNull { it.id } ?: 0L) + 1
     }
 
@@ -388,7 +402,8 @@ class JudgeConsole(
         undo = undo?.copy(resultId = id)
         val send = releaseSensor(s, recordOnSensorDnf = false)
         dropFromCourse(bib, clock())
-        return send + ghostsToDrop()
+        // «#c» уходит после окна «Отменить», не сразу: последний на трассе ждёт пять секунд.
+        return send.filter { it != Cmd.reset } + ghostsToDrop()
     }
 
     /** «Не стартовал — убрать без результата». */
@@ -449,6 +464,8 @@ class JudgeConsole(
 
     fun deleteResult(id: Long) {
         if (role == PhoneRole.WATCH) return
+        val row = results.firstOrNull { it.id == id } ?: return
+        rememberDeleted(listOf(row))
         results.removeAll { it.id == id }
     }
 
@@ -486,12 +503,14 @@ class JudgeConsole(
 
     fun clearResults() {
         if (role == PhoneRole.WATCH) return
+        rememberDeleted(results)
         results.clear()
     }
 
-    /** Удаляет только строки на экране. Остальной журнал остаётся. */
+    /** Удаляет только строки на экране. Остальной журнал остаётся, удалённые не возвращаются из моста. */
     fun clearResults(ids: Set<Long>) {
         if (role == PhoneRole.WATCH || ids.isEmpty()) return
+        rememberDeleted(results.filter { it.id in ids })
         results.removeAll { it.id in ids }
     }
 
@@ -952,6 +971,7 @@ class JudgeConsole(
     private fun importRecord(rec: BridgeRecord): List<String> {
         syncedSeq = maxOf(syncedSeq, rec.seq)
         logSyncing = false
+        if (wasDeleted(rec.seq, rec.text, rec.epochMs)) return emptyList()
         if (trial.covers(rec.text, rec.epochMs)) return emptyList()
         if (rec.athlete == Cmd.TRIAL_BIB) return emptyList()
         if (results.any { it.bridgeSeq == rec.seq && it.raw == rec.text }) return emptyList()
@@ -1159,7 +1179,7 @@ class JudgeConsole(
         val shown = if (demo) seconds else ClockCorrection.apply(seconds, clockPpm)
         val display = TimeFormat.format(shown)
         if (observer && variant != RaceVariant.TURN) {
-            addResult(arrived, null, shown, display, line, false, "", bridgeSeq, splits = takeSplits(seconds))
+            addResult(arrived, null, shown, display, line, false, "", bridgeSeq, mode = COPY, splits = takeSplits(seconds))
             return emptyList()
         }
         if (variant == RaceVariant.TURN) takeGhostFinish(seconds, arrived)
@@ -1613,6 +1633,37 @@ class JudgeConsole(
         if (i >= 0) results[i] = entry
     }
 
+    /** Демо в журнал моста не попадает, поэтому его удаление надгробия не оставляет. */
+    private fun rememberDeleted(removed: Collection<ProtocolEntry>) {
+        val add = removed.filter { !it.demo }.map { row ->
+            DeletedLine(row.bridgeSeq, row.raw.trim(), row.seconds, row.at)
+        }
+        if (add.isEmpty()) return
+        tombs.addAll(add)
+        while (tombs.size > TOMB_LIMIT) tombs.removeAt(0)
+    }
+
+    /**
+     * Строка журнала — уже удалённый результат. Совпадение по номеру записи и тексту,
+     * либо без номера — по тексту или секундам и моменту финиша ±2 мин.
+     */
+    fun wasDeleted(seq: Int, text: String, at: Long?): Boolean {
+        val t = text.trim()
+        val sec = TimeFormat.seconds(t)
+        if (tombs.any { d ->
+                d.seq == seq && d.text == t && (at == null || kotlin.math.abs(d.at - at) < 12 * 3_600_000)
+            }
+        ) return true
+        if (at == null) return false
+        val i = tombs.indexOfFirst { d ->
+            d.seq == null && kotlin.math.abs(d.at - at) < 120_000 &&
+                (d.text == t || (sec != null && d.raw != null && kotlin.math.abs(sec - d.raw) < 0.02))
+        }
+        if (i < 0) return false
+        tombs[i] = tombs[i].copy(seq = seq, text = t)
+        return true
+    }
+
     private fun rememberUndo(text: String, kind: Undo.Kind, bib: Int, resultId: Long?) {
         undo = Undo(text, clock() + 5_000, kind, bib, course.toList(), ghosts.toList(), resultId, gateArmedForNobody, disownedArm)
         undoText = text
@@ -1634,6 +1685,8 @@ class JudgeConsole(
         const val CHECK_MARK = "Проверить"
         const val STRAY = "Проверить номер: калитка сработала без спортсмена (отменённый старт) — проверьте время"
         const val JOURNAL = "Журнал моста"
+        const val COPY = "Копия · протокол на старте"
+        const val TOMB_LIMIT = 5000
 
         fun bootOf(text: String): Int? {
             val words = text.split(' ')

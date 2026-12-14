@@ -65,6 +65,8 @@ sealed class PultEvent {
 
 data class PultQueueItem(val bib: Int, var seconds: Int)
 
+data class PultFinish(val bib: Int, val result: String)
+
 class PultState {
     var known: Boolean = false
     var online: Boolean = false
@@ -76,6 +78,8 @@ class PultState {
     var waitingGateAt: Long? = null
     var resyncAt: Long? = null
     var firmware: String? = null
+    val events = ArrayDeque<String>()
+    val results = ArrayList<PultFinish>()
 
     /** Пульт ведёт старты: очередь, калитка, трасса или только что переподключился (5 с). */
     fun ownsStarts(now: Long, demo: Boolean): Boolean {
@@ -85,7 +89,24 @@ class PultState {
         return now - at < 5_000
     }
 
-    fun apply(event: PultEvent, now: Long): String? = when (event) {
+    fun clearEvents() {
+        events.clear()
+    }
+
+    fun apply(event: PultEvent, now: Long): String? {
+        val text = react(event, now)
+        if (!text.isNullOrBlank()) {
+            events.addFirst(text)
+            while (events.size > 80) events.removeLast()
+        }
+        if (event is PultEvent.Finished) {
+            results.add(0, PultFinish(event.bib, event.result.ifBlank { "—" }))
+            while (results.size > 20) results.removeAt(results.lastIndex)
+        }
+        return text
+    }
+
+    private fun react(event: PultEvent, now: Long): String? = when (event) {
         PultEvent.Online -> {
             known = true; online = true; "пульт на связи"
         }

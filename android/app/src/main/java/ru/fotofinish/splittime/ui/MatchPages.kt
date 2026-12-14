@@ -593,10 +593,42 @@ fun CoachWatchPage(onBack: () -> Unit, fetch: (String, (String) -> Unit) -> Unit
             delay(3_000)
         }
     }
+    val card = if (text.isBlank()) null else ru.fotofinish.splittime.protocol.SessionGlance.card(text)
     InfoPage("Сессия другого тренера", onBack) {
         Field("Код или ссылка", code) { code = it }
+        Text("Код вида «бакет/abcd2345» или адрес «192.168.4.2». Проще всего — отсканировать QR камерой.", color = RaceColors.secondary, fontSize = 13.sp)
         SmallAction(if (live) "Обновляется" else "Смотреть", RaceColors.accent, Modifier.fillMaxWidth()) { live = true }
-        if (text.isNotEmpty()) Text(text, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        if (live && text.isNotBlank() && card == null) {
+            Text("Сессия ещё не открылась", color = RaceColors.secondary)
+        } else if (card != null && card.course.isEmpty() && card.results.isEmpty()) {
+            Text(card.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("По этому коду результатов пока нет", color = RaceColors.secondary)
+        } else if (card != null) {
+            Text(card.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("На трассе", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (card.course.isEmpty()) "На трассе никого" else card.course.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" },
+                color = RaceColors.text,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (card.results.isNotEmpty()) {
+                Text("Результаты", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                card.results.forEach { (bib, result) ->
+                    Row(
+                        Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—",
+                            color = RaceColors.text,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(result, color = RaceColors.text, fontFamily = RaceType.face, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }
 
