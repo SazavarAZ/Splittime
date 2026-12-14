@@ -16,6 +16,7 @@ import ru.fotofinish.splittime.protocol.ModeChoice
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.RaceVariant
 import ru.fotofinish.splittime.protocol.RosterSource
+import ru.fotofinish.splittime.protocol.ProtocolMenu
 import ru.fotofinish.splittime.protocol.ShownProtocol
 import ru.fotofinish.splittime.protocol.Starter
 import ru.fotofinish.splittime.protocol.TodayRoster
@@ -72,6 +73,49 @@ class ScreenGapTest {
         console.ingest("@rec 4 $old 7 31.48")
         assertTrue(console.results.isEmpty())
         assertTrue(console.wasDeleted(4, "31.48", old))
+    }
+
+    @Test
+    fun protocolMenuMatchesTheIphoneOrder() {
+        val day = 1_700_000_000_000L
+        val one = ShownProtocol.chips(listOf(row(1, day, 1, 30.0, "Лыжи / сноуборд")))
+        assertEquals(
+            listOf("Все виды") + RaceVariant.entries.map { it.title },
+            one,
+        )
+        val both = listOf(
+            row(1, day, 1, 30.0, "Лыжи / сноуборд"),
+            row(2, day + 1, 2, 31.0, "По времени"),
+            row(3, day + 2, 3, 12.0, "Копия · протокол на старте"),
+            row(4, day + 3, 4, 11.0, "Журнал моста"),
+        )
+        assertEquals(
+            RaceVariant.entries.map { it.title } + listOf("Журнал моста", "Копия · протокол на старте"),
+            ShownProtocol.chips(both),
+        )
+        assertEquals(
+            listOf(
+                "Excel (.xlsx) — статистика и графики",
+                "PDF — протокол с логотипом",
+                "CSV — протокол (номера и попытки)",
+                "FIS XML — для программ соревнований",
+            ),
+            ProtocolMenu.export,
+        )
+        assertEquals(
+            listOf("Отправить на Яндекс Диск", "Опубликовать протокол (ссылка)"),
+            ProtocolMenu.exportCloud,
+        )
+        assertEquals("Выгрузить статистику", ProtocolMenu.EXPORT_ACCESS)
+        assertEquals("Показать статистику", ProtocolMenu.SHOW_STATS)
+        assertEquals("Убрать статистику", ProtocolMenu.HIDE_STATS)
+        assertEquals("Сравнить выбранных", ProtocolMenu.COMPARE_GO)
+        assertEquals("Время по попыткам", ProtocolMenu.CHART)
+        assertEquals("попытка", ProtocolMenu.CHART_AXIS)
+        assertEquals("Ниже — быстрее.", ProtocolMenu.CHART_NOTE)
+        assertEquals("Удалить этот протокол", ProtocolMenu.DELETE_PROTOCOL)
+        assertEquals("Не записаны: трасса, погода, снег, мазь.", ProtocolMenu.CONDITIONS_EMPTY)
+        assertEquals("Трасса: гигант; Погода и снег: солнце", ProtocolMenu.conditionsSummary(listOf("гигант", "солнце", "", "", "")))
     }
 
     @Test

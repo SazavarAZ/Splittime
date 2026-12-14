@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import ru.fotofinish.splittime.protocol.AthleteCompare
+import ru.fotofinish.splittime.protocol.ProtocolMenu
 import ru.fotofinish.splittime.protocol.countsOnBoard
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.DsqReason
@@ -376,25 +377,12 @@ fun ComparePage(ui: UiState, onBack: () -> Unit) {
             }
         }
         val rows = AthleteCompare.rows(selected)
-        rows.forEach { row ->
-            val place = row.place?.toString() ?: "—"
-            val best = row.best?.let { TimeFormat.format(it) } ?: "нет времени"
-            val gap = row.gap?.let { if (it < 0.0005) "" else "  +${TimeFormat.format(it)}" }.orEmpty()
-            val avg = row.average?.let { " · среднее ${TimeFormat.format(it)}" }.orEmpty()
-            val spread = row.spread?.let { " · разброс ±${TimeFormat.format(it)}" }.orEmpty()
-            val dnf = if (row.dnf > 0) " · DNF ${row.dnf}" else ""
-            Text("$place  №${Cmd.pad(row.bib, 3)}  $best$gap", color = RaceColors.text, fontWeight = FontWeight.Bold)
-            Text("попыток ${row.tries}$avg$spread$dnf", color = RaceColors.secondary, fontSize = 12.sp)
+        val lines = rows.map { row ->
+            val name = ui.athletes.firstOrNull { it.bib == row.bib }?.name
+            ProtocolMenu.athleteLabel(row.bib.takeIf { it >= 0 }, name) to
+                selected[row.bib].orEmpty().mapNotNull { it.seconds }
         }
-        if (rows.any { (selected[it.bib]?.count { attempt -> attempt.seconds != null } ?: 0) > 1 }) {
-            Text("Время по попыткам", color = RaceColors.text, fontWeight = FontWeight.Bold)
-            MultiAttemptChart(rows.map { row -> selected[row.bib].orEmpty().mapNotNull { it.seconds } })
-            rows.forEach { row ->
-                val line = selected[row.bib].orEmpty().mapNotNull { it.seconds }.joinToString("  ") { TimeFormat.format(it) }
-                if (line.isNotEmpty()) Text("№${Cmd.pad(row.bib, 3)}  $line", color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-            }
-        }
-        Text("Ниже — быстрее.", color = RaceColors.secondary, fontSize = 12.sp)
+        AthleteComparePanel(rows, lines)
     }
 }
 

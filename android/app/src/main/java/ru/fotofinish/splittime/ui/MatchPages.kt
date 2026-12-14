@@ -38,12 +38,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import ru.fotofinish.splittime.protocol.AttemptSeries
 import ru.fotofinish.splittime.protocol.Athlete
+import ru.fotofinish.splittime.protocol.AthleteCompare
+import ru.fotofinish.splittime.protocol.ProtocolMenu
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.CommandHelp
 import ru.fotofinish.splittime.protocol.ConnectWizard
@@ -343,29 +347,137 @@ private val chartPalette = listOf(
     Color(0xFF9B7BFF),
 )
 
-/** Несколько линий «время по попыткам». Ниже на графике — быстрее. */
+/** Несколько линий «время по попыткам». Ниже на графике — быстрее. Подпись оси — «попытка». */
 @Composable
-fun MultiAttemptChart(series: List<List<Double>>, modifier: Modifier = Modifier) {
-    val usable = series.filter { it.size >= 2 }
-    if (usable.isEmpty()) return
-    val lo = usable.flatten().min()
-    val hi = usable.flatten().max().coerceAtLeast(lo + 0.01)
-    Canvas(modifier.fillMaxWidth().height(140.dp)) {
-        val pad = 8.dp.toPx()
-        val span = (hi - lo).toFloat()
-        usable.forEachIndexed { seriesIndex, times ->
-            val step = if (times.size == 1) 0f else (size.width - pad * 2) / (times.size - 1)
-            val color = chartPalette[seriesIndex % chartPalette.size]
-            val points = times.mapIndexed { index, value ->
-                Offset(
-                    pad + step * index,
-                    size.height - pad - ((value - lo) / span).toFloat() * (size.height - pad * 2),
+fun MultiAttemptChart(series: List<Pair<String, List<Double>>>, modifier: Modifier = Modifier) {
+    val drawn = series.map { (label, times) -> label to times.filter { it.isFinite() } }.filter { it.second.isNotEmpty() }
+    if (drawn.isEmpty()) return
+    val values = drawn.flatMap { it.second }
+    val lo0 = values.min()
+    val hi0 = values.max().coerceAtLeast(lo0 + 0.01)
+    val padValue = maxOf(0.05, (hi0 - lo0) * 0.15)
+    val lo = lo0 - padValue
+    val hi = hi0 + padValue
+    val maxN = drawn.maxOf { it.second.size }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        drawn.forEachIndexed { index, (label, _) ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(10.dp).background(chartPalette[index % chartPalette.size], CircleShape))
+                Text(label, color = RaceColors.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.height(240.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                Text(TimeFormat.format(hi0), color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
+                Text(TimeFormat.format(lo0), color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
+            }
+            Canvas(Modifier.weight(1f).height(240.dp)) {
+                val pad = 8.dp.toPx()
+                val span = (hi - lo).toFloat()
+                drawn.forEachIndexed { seriesIndex, (_, times) ->
+                    val step = if (times.size <= 1) 0f else (size.width - pad * 2) / (maxN - 1).coerceAtLeast(1)
+                    val color = chartPalette[seriesIndex % chartPalette.size]
+                    val points = times.mapIndexed { index, value ->
+                        Offset(
+                            pad + step * index,
+                            size.height - pad - ((value - lo) / span).toFloat() * (size.height - pad * 2),
+                        )
+                    }
+                    for (i in 0 until points.lastIndex) {
+                        drawLine(color, points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
+                    }
+                    points.forEach { drawCircle(color, 6f, it) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("1", color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
+            if (maxN > 1) Text("$maxN", color = RaceColors.secondary, fontSize = 11.sp, fontFamily = RaceType.face)
+        }
+        Text(
+            ProtocolMenu.CHART_AXIS,
+            color = RaceColors.secondary,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** Таблица сравнения и график времени по попыткам — как `AthleteCompareView`. */
+@Composable
+fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String, List<Double>>>) {
+    Column(
+        Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SectionLabel(ProtocolMenu.chosenTitle(rows.size), RaceColors.accent)
+        Row {
+            Text("Место", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(44.dp))
+            Text("Спортсмен", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("Лучшее", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(70.dp), textAlign = TextAlign.End)
+            Text("Отстав.", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(64.dp), textAlign = TextAlign.End)
+        }
+        rows.forEachIndexed { index, row ->
+            val label = lines.getOrNull(index)?.first ?: ProtocolMenu.athleteLabel(row.bib.takeIf { it >= 0 }, null)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    row.place?.toString() ?: "—",
+                    color = if (row.place == 1) RaceColors.best else RaceColors.text,
+                    fontFamily = RaceType.face,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(44.dp),
+                )
+                Text(
+                    label,
+                    color = RaceColors.text,
+                    fontFamily = RaceType.face,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    row.best?.let { TimeFormat.format(it) } ?: "DNF",
+                    color = RaceColors.text,
+                    fontFamily = RaceType.face,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(70.dp),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                )
+                Text(
+                    when {
+                        row.gap == null -> ""
+                        row.gap < 0.0005 -> "—"
+                        else -> TimeFormat.formatGap(row.gap)
+                    },
+                    color = RaceColors.secondary,
+                    fontFamily = RaceType.face,
+                    modifier = Modifier.width(64.dp),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
                 )
             }
-            for (i in 0 until points.lastIndex) {
-                drawLine(color, points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
-            }
-            points.forEach { drawCircle(color, 5f, it) }
+            val average = row.average?.let { "среднее ${TimeFormat.format(it)}" }
+            val spread = row.spread?.let { "разброс ±${TimeFormat.format(it)}" }
+            val dnf = if (row.dnf > 0) "DNF ${row.dnf}" else null
+            Text(
+                listOfNotNull("попыток ${row.tries}", average, spread, dnf).joinToString(" · "),
+                color = RaceColors.secondary,
+                fontSize = 12.sp,
+            )
+            if (index < rows.lastIndex) GroupDivider()
+        }
+    }
+    if (AthleteCompare.showsGraph(lines.map { it.second })) {
+        Column(
+            Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SectionLabel(ProtocolMenu.CHART)
+            MultiAttemptChart(lines)
+            Text(ProtocolMenu.CHART_NOTE, color = RaceColors.secondary, fontSize = 12.sp)
         }
     }
 }
