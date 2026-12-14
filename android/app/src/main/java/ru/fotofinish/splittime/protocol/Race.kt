@@ -175,6 +175,9 @@ class JudgeConsole(
     private var lastAppliedMode: Int? = null
     private var lastSensorCommand: String? = null
     private var lastSensorCommandAt = 0L
+    var pultCommandText: String? = null
+    var pultCommandAt: Long? = null
+    var pultStartRefusedAt: Long? = null
     private var seenStarts = ArrayDeque<Pair<String, Long>>()
     private var lastStartLineAt: Long? = null
     private var lateBurstUntil: Long? = null
@@ -507,6 +510,10 @@ class JudgeConsole(
 
     var startRefusedBib: Int? = null
 
+    fun clearPultRefusal() {
+        pultStartRefusedAt = null
+    }
+
     fun acknowledgeSensorId() {
         sensorIdHidden = true
     }
@@ -619,6 +626,10 @@ class JudgeConsole(
             is PultEvent.Dnf -> acceptPultDnf(event.bib)
             is PultEvent.Finished -> {
                 if (!trial.coversPult(event.bib, event.result, clock())) acceptPultFinish(event.bib, event.result)
+            }
+            is PultEvent.Command -> {
+                pultCommandText = event.text.trim()
+                pultCommandAt = clock()
             }
             PultEvent.CourseReset -> {
                 course.clear()
@@ -1058,7 +1069,10 @@ class JudgeConsole(
             SensorReply.Ok, SensorReply.Err1, SensorReply.Err2 -> Unit
             SensorReply.InvalidAction -> {
                 if (clockPhase == "sending") clockRefused()
-                else if (course.isNotEmpty()) {
+                else if (PultRefusal.isPult(pultCommandText, pultCommandAt, lastSensorCommandAt, clock())) {
+                    pultStartRefusedAt = clock()
+                    banner = "Датчик не принял старт с пульта"
+                } else if (course.isNotEmpty()) {
                     val bib = course.last().bib
                     startRefusedBib = bib
                     banner = "Датчик не принял старт"

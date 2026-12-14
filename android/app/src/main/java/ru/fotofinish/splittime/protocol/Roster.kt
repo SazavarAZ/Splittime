@@ -61,7 +61,14 @@ class TodayRoster {
     val today = ArrayList<Athlete>()
     var order: List<Int> = emptyList()
 
+    /**
+     * Старт-лист записан как очередь старта: в ней только этот порядок.
+     * Снятый номер не возвращается в конец, номер без карточки остаётся.
+     */
+    var exclusiveOrder: Boolean = false
+
     fun queue(): List<Athlete> {
+        if (exclusiveOrder) return order.map { bib -> athlete(bib) ?: bare(bib) }
         if (today.isEmpty()) return emptyList()
         val byBib = LinkedHashMap<Int, Athlete>()
         today.forEach { byBib.putIfAbsent(it.bib, it) }
@@ -70,6 +77,8 @@ class TodayRoster {
         out += byBib.values.sortedBy { it.bib }
         return out
     }
+
+    private fun bare(bib: Int) = Athlete(bib, "", "", 2000, Gender.MALE)
 
     /** Первый в очереди, кто сейчас не на трассе. Пустой список — номера из очереди нет. */
     fun nextBib(onCourse: Set<Int>): Int? =
@@ -105,8 +114,9 @@ class TodayRoster {
         order = order.filter { it != bib }
     }
 
-    fun rememberOrder(bibs: List<Int>) {
+    fun rememberOrder(bibs: List<Int>, exclusive: Boolean = false) {
         order = bibs
+        exclusiveOrder = exclusive
     }
 
     /** «В начало», «в конец», «левее», «правее» — порядок очереди на сегодня. */
@@ -188,4 +198,5 @@ data class StoredRoster(
     val master: List<Athlete> = emptyList(),
     val today: List<Athlete> = emptyList(),
     val order: List<Int> = emptyList(),
+    val exclusive: Boolean = false,
 )

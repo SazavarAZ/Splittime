@@ -106,6 +106,16 @@ class ParallelHeat {
         return lanes.any { it.id == lane }
     }
 
+    /** Место в заезде (1 — лучший) и отставание от лучшего. */
+    fun place(lane: Int): Pair<Int, Double>? {
+        val times = lanes.mapNotNull { it.seconds }.sorted()
+        val mine = lanes.firstOrNull { it.id == lane }?.seconds ?: return null
+        val best = times.firstOrNull() ?: return null
+        val index = times.indexOfFirst { kotlin.math.abs(it - mine) < 0.0005 }
+        if (index < 0) return null
+        return (index + 1) to (mine - best)
+    }
+
     fun record(resultId: Long, seconds: Double?, text: String, lane: Int) {
         val row = lanes.firstOrNull { it.id == lane } ?: return
         row.resultId = resultId

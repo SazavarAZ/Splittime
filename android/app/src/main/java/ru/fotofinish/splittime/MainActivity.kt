@@ -1,5 +1,6 @@
 package ru.fotofinish.splittime
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -12,6 +13,19 @@ import ru.fotofinish.splittime.ui.SplitTimeApp
 class MainActivity : ComponentActivity() {
     /** «+» / «−» на «Тренировке». true — клавиша обработана и громкость не меняется. */
     var onVolumeKey: ((Boolean) -> Boolean)? = null
+
+    /** fotofinish://coach. Пока экран не подписался, ссылка ждёт. */
+    var onCoachLink: ((String) -> Unit)? = null
+        set(value) {
+            field = value
+            val pending = pendingCoach
+            if (value != null && pending != null) {
+                pendingCoach = null
+                value(pending)
+            }
+        }
+
+    private var pendingCoach: String? = null
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val up = when (keyCode) {
@@ -26,8 +40,21 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Mp4Stamp.load(assets)
         super.onCreate(savedInstanceState)
+        offerCoach(intent?.dataString)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         setContent { SplitTimeApp() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        offerCoach(intent.dataString)
+    }
+
+    private fun offerCoach(raw: String?) {
+        if (raw.isNullOrBlank() || !raw.startsWith("fotofinish://")) return
+        val handler = onCoachLink
+        if (handler == null) pendingCoach = raw else handler(raw)
     }
 }

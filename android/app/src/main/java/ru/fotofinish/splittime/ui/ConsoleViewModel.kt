@@ -256,6 +256,10 @@ data class UiState(
     val autoEndedAt: Long = 0,
     val backupDue: Boolean = false,
     val laneTimes: List<String> = emptyList(),
+    val laneBibs: List<Int> = emptyList(),
+    val laneSeconds: List<Double?> = emptyList(),
+    val pultRefusedAt: Long? = null,
+    val sharedSession: String? = null,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -689,6 +693,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Шлёт команду и возвращает строку, которую нужно показать рядом с кнопкой. */
     fun sendCommand(command: String): String {
+        if (command == Cmd.sync && System.currentTimeMillis() < modeBusyUntil) {
+            return "датчик меняет режим — около 4 с"
+        }
         if (console.pultOwnsStarts() && disturbsPult(command)) {
             console.banner = "Пульт ведёт старты: «Сброс», «Старт готов» и «Лазер» закрыты. Сбросить можно на пульте — «C», держать 2 с."
             publish()
@@ -727,20 +734,32 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         savePrefs()
     }
 
-    /** «Выбрать этот режим»: режим становится текущим и открывается «Тренировка». Команды датчику — только на пустой трассе. */
+    /** «Выбрать этот режим». Тот же режим трассу не чистит. Пока датчик переключается, «СТАРТ» закрыт. */
     fun chooseVariant(variant: RaceVariant) {
-        setVariant(variant)
-        if (console.role == PhoneRole.WATCH) return
-        if (console.course.isNotEmpty()) {
+        val step = ru.fotofinish.splittime.protocol.ModeChoice.step(
+            same = console.variant == variant,
+            sensorMode = console.sensorConfig?.mode,
+            want = variant.timerMode,
+            courseEmpty = console.course.isEmpty(),
+            watching = console.role == PhoneRole.WATCH,
+            switching = System.currentTimeMillis() < modeBusyUntil,
+        )
+        if (!step.applyVariant && !step.send) return
+        if (step.applyVariant) setVariant(variant)
+        if (step.holdMs > 0) {
+            modeBusyUntil = System.currentTimeMillis() + step.holdMs
+            publish()
+        }
+        if (step.clearCourse) {
             sendSequence(console.clearCourse())
             saveRace()
             viewModelScope.launch {
                 delay(3_000)
                 applyMode()
             }
-        } else {
-            applyMode()
+            return
         }
+        if (step.send) applyMode()
     }
 
     fun modePreview(variant: RaceVariant): String = console.modeCommands(variant).joinToString("  ")
@@ -1169,7 +1188,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun protocolCsv(ids: Set<Long>? = null): String {
         val rows = if (ids == null) console.results else console.results.filter { it.id in ids }
-        return ProtocolTable.csv(rows)
+        val shown = ru.fotofinish.splittime.protocol.ShownProtocol.dropService(rows)
+        val modes = ru.fotofinish.splittime.protocol.ShownProtocol.modes(shown)
+        val discipline = if (modes.size == 1) modes.first() else if (modes.size > 1) {
+            ru.fotofinish.splittime.protocol.ShownProtocol.discipline(shown, "")
+        } else console.variant.title
+        val oneMode = if (modes.size > 1) shown.filter { it.mode == discipline } else shown
+        val stamp = trainingStart()?.let { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(it)) }.orEmpty()
+        val conditions = conditions().filter { it.isNotBlank() }.joinToString(", ")
+        return ru.fotofinish.splittime.protocol.AttemptCsv.text(oneMode, { roster.athlete(it) }, stamp, discipline, conditions)
     }
 
     fun sendAllSettings(lidarCm: Int?) {
@@ -1713,6 +1740,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             autoEndedAt = if (trainingStart() == null || prefs.contains("training.end")) prefs.getLong("training.autoEnded", 0) else 0,
             backupDue = backupIsDue(),
             laneTimes = console.heat.lanes.map { it.text.orEmpty() },
+            laneBibs = console.heat.lanes.map { it.bib },
+            laneSeconds = console.heat.lanes.map { it.seconds },
+            pultRefusedAt = console.pultStartRefusedAt,
+            sharedSession = console.sharedSession,
         )
         speakLatest()
         refreshLiveBoard()
@@ -1859,6 +1890,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 roster.master += stored.master
                 roster.today += stored.today
                 roster.order = stored.order
+                roster.exclusiveOrder = stored.exclusive
             }
         }
         installBuiltinRoster()
@@ -1899,7 +1931,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun saveRoster() {
         runCatching {
-            rosterFile.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order)))
+            rosterFile.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order, roster.exclusiveOrder)))
         }
     }
 
@@ -1919,7 +1951,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (next.replaced && (roster.master.isNotEmpty() || roster.today.isNotEmpty())) {
             val backup = File(getApplication<Application>().filesDir, "rosters-before-builtin.json")
             val wrote = runCatching {
-                backup.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order)))
+                backup.writeText(gson.toJson(StoredRoster(roster.master.toList(), roster.today.toList(), roster.order, roster.exclusiveOrder)))
             }.isSuccess
             if (!wrote) return
         }
@@ -2093,12 +2125,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    fun importAthletes(text: String) {
+    fun importAthletes(text: String): Int {
         val (list, skipped) = TodayRoster.parse(text)
         list.forEach { roster.upsert(it) }
         console.banner = "В список на сегодня: ${list.size}" + if (skipped > 0) ", строк без обязательных полей: $skipped" else ""
-        saveRoster()
+        if (list.isNotEmpty()) saveRoster()
         publish()
+        return list.size
     }
 
     fun openReadiness(open: Boolean) {
@@ -2507,7 +2540,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             roster.upsert(athlete)
             roster.setToday(athlete.bib, true)
         }
-        roster.rememberOrder(list.map { it.bib })
+        roster.rememberOrder(list.map { it.bib }, exclusive = true)
         saveRoster()
         console.banner = "Старт-лист: ${list.size}. Порядок записан, соревнование не начато."
         publish()
@@ -2522,9 +2555,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             roster.upsert(athlete)
             roster.setToday(athlete.bib, true)
         }
-        roster.rememberOrder(list.map { it.bib })
+        val base = if (roster.exclusiveOrder) roster.order else roster.queue().map { it.bib }
+        val kept = if (replace) {
+            list.map { it.bib }
+        } else {
+            val have = base.toMutableList()
+            list.forEach { athlete -> if (athlete.bib !in have) have += athlete.bib }
+            have
+        }
+        roster.rememberOrder(kept, exclusive = true)
         saveRoster()
-        console.banner = "Старт-лист: ${list.size}. Порядок записан, соревнование не начато."
+        console.banner = "Старт-лист: ${roster.order.size}. Порядок записан, соревнование не начато."
         publish()
         return console.banner.orEmpty()
     }
@@ -2631,7 +2672,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         group: String? = null,
         dnfContinue: Boolean = false,
     ) {
-        val list = roster.queue().map { it.bib }.ifEmpty { roster.today.map { it.bib } }
+        val queued = roster.queue().map { it.bib }
+        val list = if (roster.exclusiveOrder) queued else queued.ifEmpty { roster.today.map { it.bib } }
         if (list.isEmpty()) {
             console.banner = "Сначала отметьте спортсменов на сегодня"
             publish()
@@ -2660,8 +2702,16 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun endCompetition() {
+        if (console.role == PhoneRole.WATCH) return
         console.competition = null
-        publish()
+        if (trainingOpen()) {
+            endTraining()
+        } else {
+            val hadRiders = console.course.isNotEmpty()
+            console.course.clear()
+            if (hadRiders && console.resetAllowed()) send(Cmd.reset)
+            publish()
+        }
     }
 
     fun showFederation() {
@@ -2740,7 +2790,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Выгрузка архива тренировки на Диск. Запрос уходит только с этой кнопки. */
-    fun uploadToDisk(publishLink: Boolean = false) {
+    fun uploadToDisk(publishLink: Boolean = false, ids: Set<Long>? = null) {
         val token = prefs.getString(YandexDiskApi.TOKEN_KEY, null)?.trim().orEmpty()
         if (token.isEmpty()) {
             diskMessage = YandexDiskApi.NOT_SIGNED_IN
@@ -2754,11 +2804,16 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val folder = YandexDiskApi.folderName(day, time)
         val title = (console.competition?.name ?: console.variant.title).replace("/", "-")
         val who = { bib: Int -> roster.athlete(bib) }
-        val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
+        val source = if (ids == null) console.results else console.results.filter { it.id in ids }
+        val rows = ProtocolPdf.standings(source) { bib -> roster.athlete(bib)?.name.orEmpty() }
+        val json = source.joinToString(prefix = "[", postfix = "]") { row ->
+            """{"id":${row.id},"bib":${row.bib ?: "null"},"time":${row.seconds?.let { "\"${TimeFormat.format(it)}\"" } ?: "null"},"mode":"${row.mode.replace("\"", "")}"}"""
+        }
         val files = listOf(
-            "$title.csv" to protocolCsv().toByteArray(Charsets.UTF_8),
-            "$title.xlsx" to TrainingWorkbook.xlsx(console.results, who, stamp, title),
+            "$title.csv" to protocolCsv(ids).toByteArray(Charsets.UTF_8),
+            "$title.xlsx" to TrainingWorkbook.xlsx(source, who, stamp, title),
             "$title.pdf" to ProtocolPdf.colored(title, rows, stamp, logoBytes()),
+            "$title.json" to json.toByteArray(Charsets.UTF_8),
         )
         viewModelScope.launch(Dispatchers.IO) {
             val message = runCatching { putOnDisk(token, folder, files, publishLink) }.getOrElse {
@@ -2787,7 +2842,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reorderToday(bibs: List<Int>) {
-        roster.rememberOrder(bibs)
+        roster.rememberOrder(bibs, exclusive = true)
         saveRoster()
         publish()
     }
@@ -2797,8 +2852,85 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setLaneBib(lane: Int, bib: Int) {
-        console.heat.setBib(bib, lane)
+        val id = console.heat.setBib(bib, lane)
+        if (id != null) {
+            val row = console.results.firstOrNull { it.id == id }
+            if (row != null) console.editResult(id, bib.toString(), row.display)
+        }
         publish()
+    }
+
+    fun lanePlace(lane: Int): Pair<Int, Double>? = console.heat.place(lane)
+
+    fun putOnLanes(bibs: List<Int>) {
+        if (bibs.isEmpty()) return
+        val count = bibs.size.coerceIn(1, console.heat.maxLanes)
+        if (console.heat.laneCount < count) console.heat.laneCount = count
+        bibs.take(count).forEachIndexed { index, bib -> console.heat.setBib(bib, index + 1) }
+        publish()
+    }
+
+    fun laneText(bib: Int): String? = console.heat.lanes.firstOrNull { it.bib == bib }?.text
+
+    fun dismissPultRefusal() {
+        console.clearPultRefusal()
+        publish()
+    }
+
+    fun goalSeconds(bib: Int): Double? = goals.goal(bib, trainingStart(), trainingOpen())
+
+    private val courseBook = ArrayList<ru.fotofinish.splittime.protocol.CourseRuns.Clip>()
+    private var lockedRuns: Pair<String, String>? = null
+
+    fun courseClips(): List<ru.fotofinish.splittime.protocol.CourseRuns.Clip> = courseBook.toList()
+
+    fun saveRun(file: String, bib: Int?, start: Long, end: Long) {
+        courseBook.removeAll { it.file == file }
+        courseBook.add(0, ru.fotofinish.splittime.protocol.CourseRuns.Clip(file, bib, start, end))
+        publish()
+    }
+
+    fun lockRuns(first: String, second: String): Boolean {
+        val pair = ru.fotofinish.splittime.protocol.CourseRuns.lock(first, second) ?: return false
+        lockedRuns = pair
+        publish()
+        return true
+    }
+
+    fun lockedRunNames(): Pair<String, String>? = lockedRuns
+
+    fun clipFor(row: ru.fotofinish.splittime.protocol.ProtocolEntry): ru.fotofinish.splittime.protocol.CourseRuns.Clip? =
+        ru.fotofinish.splittime.protocol.CourseRuns.match(courseBook, row)
+
+    fun speedLine(seconds: Double?): String? = ru.fotofinish.splittime.protocol.CourseRuns.speedLine(seconds)
+
+    fun readSessionText(url: String, done: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val text = readSession(url)
+            withContext(Dispatchers.Main) { done(text) }
+        }
+    }
+
+    /** Сессия другого телефона: fotofinish://coach, ссылка или уже готовый session.json. */
+    fun watchSession(input: String, done: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val url = coachSessionUrl(input)
+            val body = if (url == null) "" else readSession(url)
+            val text = when {
+                url == null -> "Жду ведущий телефон…"
+                body.isBlank() -> "Сессия ещё не открылась"
+                else -> ru.fotofinish.splittime.protocol.SessionGlance.lines(body)
+            }
+            withContext(Dispatchers.Main) { done(text) }
+        }
+    }
+
+    private fun coachSessionUrl(input: String): String? {
+        val raw = SessionCodes.urls(input).firstOrNull() ?: return null
+        if (raw.startsWith("http://") || raw.startsWith("https://")) {
+            return SessionCodes.urls(raw).firstOrNull() ?: raw
+        }
+        return raw
     }
 
     fun setLaneCount(count: Int) {
@@ -2827,6 +2959,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Параллельный старт на iPhone — только «#T», без номера. Новый заезд, затем взвод. */
     fun armParallel() {
+        if (System.currentTimeMillis() < modeBusyUntil) return
         if (console.pultOwnsStarts() || console.role != PhoneRole.START) return
         console.heat.newHeat()
         console.heat.markStart(System.currentTimeMillis())
