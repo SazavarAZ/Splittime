@@ -195,6 +195,7 @@ data class UiState(
     val lanes: List<String> = emptyList(),
     val competitionLine: String = "",
     val competitionName: String = "",
+    val competitionAttempts: Int = 2,
     val nextAttemptBody: String = "",
     val standings: String = "",
     val operatorAsk: String? = null,
@@ -1666,6 +1667,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             clockBusy = clockBusy,
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
             competitionName = screenText(console.competition?.name.orEmpty()),
+            competitionAttempts = console.competition?.attempts ?: 2,
             nextAttemptBody = screenText(console.competition?.let { meet ->
                 val next = meet.run + 1
                 val order = if (meet.reverseTop > 0 && next > 1) {

@@ -65,6 +65,7 @@ fun InlineBar(
     title: String,
     onGuides: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
+    backLabel: String = "Назад",
     trailing: @Composable () -> Unit = {},
 ) {
     Row(
@@ -73,7 +74,7 @@ fun InlineBar(
     ) {
         when {
             onBack != null -> Text(
-                "Назад",
+                backLabel,
                 color = RaceColors.accent,
                 fontSize = 17.sp,
                 modifier = Modifier.clickable(onClick = onBack).padding(8.dp),
@@ -95,22 +96,20 @@ fun InlineBar(
     }
 }
 
-/** Секция списка inset grouped: шапка, карточка 18, подпись снизу. Отступ страницы — 16, без второго. */
+/** Секция списка inset grouped: шапка над блоком, строки на одной карточке 18. `inset` выключен внутри страницы, у которой отступ уже есть. */
 @Composable
 fun GroupedSection(
     header: String? = null,
     footer: String? = null,
+    inset: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        Modifier.fillMaxWidth().then(if (inset) Modifier.padding(horizontal = 16.dp) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         if (header != null) {
-            Text(
-                header,
-                color = RaceColors.secondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp),
-            )
+            SectionLabel(header, RaceColors.secondary)
         }
         Column(
             Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(horizontal = 16.dp, vertical = 4.dp),
@@ -320,8 +319,8 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 drawCircle(tint, w * 0.14f, Offset(c.x - w * 0.06f, c.y - w * 0.16f))
                 drawCircle(tint, w * 0.24f, Offset(c.x - w * 0.06f, c.y + w * 0.16f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
                 drawCircle(tint, w * 0.12f, Offset(w * 0.78f, w * 0.72f))
-                line(Offset(w * 0.78f, w * 0.62f), Offset(w * 0.78f, w * 0.82f), w * 0.05f)
-                line(Offset(w * 0.68f, w * 0.72f), Offset(w * 0.88f, w * 0.72f), w * 0.05f)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.78f, w * 0.64f), Offset(w * 0.78f, w * 0.8f), w * 0.045f, cap = StrokeCap.Round)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.7f, w * 0.72f), Offset(w * 0.86f, w * 0.72f), w * 0.045f, cap = StrokeCap.Round)
             }
             "chart.xyaxis.line" -> {
                 line(Offset(w * 0.15f, w * 0.8f), Offset(w * 0.85f, w * 0.8f))
@@ -354,9 +353,21 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 line(Offset(w * 0.38f, w * 0.5f), Offset(w * 0.48f, w * 0.62f), w * 0.07f)
                 line(Offset(w * 0.48f, w * 0.62f), Offset(w * 0.68f, w * 0.38f), w * 0.07f)
             }
-            "keyboard" -> repeat(3) { row ->
-                repeat(3) { col ->
-                    drawCircle(tint, w * 0.06f, Offset(w * (0.25f + col * 0.25f), w * (0.28f + row * 0.22f)))
+            "keyboard" -> {
+                drawRoundRect(
+                    tint, Offset(w * 0.08f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.84f, w * 0.56f),
+                    androidx.compose.ui.geometry.CornerRadius(w * 0.08f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f),
+                )
+                repeat(3) { row ->
+                    repeat(4) { col ->
+                        drawRoundRect(
+                            tint,
+                            Offset(w * (0.16f + col * 0.18f), w * (0.32f + row * 0.14f)),
+                            androidx.compose.ui.geometry.Size(w * 0.12f, w * 0.08f),
+                            androidx.compose.ui.geometry.CornerRadius(w * 0.02f),
+                        )
+                    }
                 }
             }
             "gearshape.fill" -> {
@@ -369,10 +380,15 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                     line(Offset(c.x + x * w * 0.28f, c.y + y * w * 0.28f), Offset(c.x + x * w * 0.42f, c.y + y * w * 0.42f), w * 0.08f)
                 }
             }
-            "book.fill" -> drawRoundRect(
-                tint, Offset(w * 0.18f, w * 0.15f), androidx.compose.ui.geometry.Size(w * 0.64f, w * 0.7f),
-                androidx.compose.ui.geometry.CornerRadius(w * 0.08f),
-            )
+            "book.fill" -> {
+                drawRoundRect(
+                    tint, Offset(w * 0.22f, w * 0.14f), androidx.compose.ui.geometry.Size(w * 0.56f, w * 0.72f),
+                    androidx.compose.ui.geometry.CornerRadius(w * 0.06f),
+                )
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.34f, w * 0.18f), Offset(w * 0.34f, w * 0.82f), w * 0.045f, cap = StrokeCap.Round)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.46f, w * 0.32f), Offset(w * 0.68f, w * 0.32f), w * 0.035f, cap = StrokeCap.Round)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.46f, w * 0.46f), Offset(w * 0.68f, w * 0.46f), w * 0.035f, cap = StrokeCap.Round)
+            }
             "slider.horizontal.3" -> repeat(3) { i ->
                 val y = w * (0.25f + i * 0.25f)
                 line(Offset(w * 0.15f, y), Offset(w * 0.85f, y))
@@ -411,24 +427,36 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f),
             )
             "speaker.wave.2.fill" -> {
-                line(Offset(w * 0.2f, w * 0.4f), Offset(w * 0.2f, w * 0.6f), w * 0.12f)
-                line(Offset(w * 0.5f, w * 0.25f), Offset(w * 0.5f, w * 0.75f), w * 0.08f)
-                line(Offset(w * 0.75f, w * 0.12f), Offset(w * 0.75f, w * 0.88f), w * 0.08f)
+                val cone = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.16f, w * 0.4f)
+                    lineTo(w * 0.16f, w * 0.6f)
+                    lineTo(w * 0.34f, w * 0.72f)
+                    lineTo(w * 0.34f, w * 0.28f)
+                    close()
+                }
+                drawPath(cone, tint)
+                drawArc(tint, -50f, 100f, false, Offset(w * 0.32f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.36f, w * 0.44f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
+                drawArc(tint, -50f, 100f, false, Offset(w * 0.4f, w * 0.16f), androidx.compose.ui.geometry.Size(w * 0.48f, w * 0.68f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
             }
-            "tray.full.fill" -> drawRoundRect(
-                tint, Offset(w * 0.12f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.76f, w * 0.5f),
-                androidx.compose.ui.geometry.CornerRadius(w * 0.06f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f),
-            )
+            "tray.full.fill" -> {
+                line(Offset(w * 0.12f, w * 0.38f), Offset(w * 0.28f, w * 0.72f), w * 0.07f)
+                line(Offset(w * 0.28f, w * 0.72f), Offset(w * 0.72f, w * 0.72f), w * 0.07f)
+                line(Offset(w * 0.72f, w * 0.72f), Offset(w * 0.88f, w * 0.38f), w * 0.07f)
+                line(Offset(w * 0.22f, w * 0.28f), Offset(w * 0.78f, w * 0.28f), w * 0.05f)
+                line(Offset(w * 0.28f, w * 0.42f), Offset(w * 0.72f, w * 0.42f), w * 0.05f)
+            }
             "timeTrial", "stopwatch" -> {
                 drawCircle(tint, w * 0.32f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
                 line(c, Offset(c.x, w * 0.22f))
                 line(c, Offset(w * 0.68f, c.y))
             }
             "shortTrack" -> {
-                drawCircle(tint, w * 0.28f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
-                line(Offset(w * 0.62f, w * 0.22f), Offset(w * 0.82f, c.y), w * 0.08f)
-                line(Offset(w * 0.82f, c.y), Offset(w * 0.62f, w * 0.78f), w * 0.08f)
+                drawArc(tint, 200f, 220f, false, Offset(w * 0.16f, w * 0.16f), androidx.compose.ui.geometry.Size(w * 0.68f, w * 0.68f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                drawArc(tint, 20f, 220f, false, Offset(w * 0.16f, w * 0.16f), androidx.compose.ui.geometry.Size(w * 0.68f, w * 0.68f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                line(Offset(w * 0.72f, w * 0.22f), Offset(w * 0.84f, w * 0.18f), w * 0.07f)
+                line(Offset(w * 0.84f, w * 0.18f), Offset(w * 0.78f, w * 0.34f), w * 0.07f)
+                line(Offset(w * 0.22f, w * 0.72f), Offset(w * 0.16f, w * 0.84f), w * 0.07f)
+                line(Offset(w * 0.16f, w * 0.84f), Offset(w * 0.32f, w * 0.78f), w * 0.07f)
             }
             "shuttle" -> {
                 line(Offset(w * 0.15f, w * 0.35f), Offset(w * 0.75f, w * 0.35f), w * 0.08f)
@@ -475,13 +503,30 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                     close()
                 }
                 drawPath(path, tint)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(c.x, w * 0.38f), Offset(c.x, w * 0.62f), w * 0.07f, cap = StrokeCap.Round)
+                drawCircle(androidx.compose.ui.graphics.Color.Black, w * 0.045f, Offset(c.x, w * 0.72f))
             }
             "checkmark.circle.fill" -> {
                 drawCircle(tint, w * 0.4f, c)
-                line(Offset(w * 0.3f, c.y), Offset(w * 0.45f, w * 0.66f), w * 0.08f)
-                line(Offset(w * 0.45f, w * 0.66f), Offset(w * 0.72f, w * 0.36f), w * 0.08f)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.3f, c.y), Offset(w * 0.45f, w * 0.66f), w * 0.08f, cap = StrokeCap.Round)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.45f, w * 0.66f), Offset(w * 0.72f, w * 0.36f), w * 0.08f, cap = StrokeCap.Round)
             }
-            "xmark.octagon.fill" -> drawCircle(tint, w * 0.4f, c)
+            "xmark.octagon.fill" -> {
+                val octagon = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.32f, w * 0.08f)
+                    lineTo(w * 0.68f, w * 0.08f)
+                    lineTo(w * 0.92f, w * 0.32f)
+                    lineTo(w * 0.92f, w * 0.68f)
+                    lineTo(w * 0.68f, w * 0.92f)
+                    lineTo(w * 0.32f, w * 0.92f)
+                    lineTo(w * 0.08f, w * 0.68f)
+                    lineTo(w * 0.08f, w * 0.32f)
+                    close()
+                }
+                drawPath(octagon, tint)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.34f, w * 0.34f), Offset(w * 0.66f, w * 0.66f), w * 0.07f, cap = StrokeCap.Round)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.66f, w * 0.34f), Offset(w * 0.34f, w * 0.66f), w * 0.07f, cap = StrokeCap.Round)
+            }
             "questionmark.circle" -> {
                 drawCircle(tint, w * 0.38f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
                 drawCircle(tint, w * 0.05f, Offset(c.x, w * 0.7f))
@@ -491,16 +536,41 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 drawOval(tint, Offset(w * 0.1f, w * 0.32f), androidx.compose.ui.geometry.Size(w * 0.8f, w * 0.36f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
                 drawCircle(tint, w * 0.1f, c)
             }
-            "video.fill" -> drawRoundRect(tint, Offset(w * 0.12f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.56f, w * 0.44f), androidx.compose.ui.geometry.CornerRadius(w * 0.08f))
-            "person.2.wave.2.fill", "person.3.fill" -> {
-                drawCircle(tint, w * 0.1f, Offset(w * 0.35f, w * 0.28f))
-                drawCircle(tint, w * 0.1f, Offset(w * 0.62f, w * 0.28f))
-                line(Offset(w * 0.22f, w * 0.78f), Offset(w * 0.48f, w * 0.48f))
-                line(Offset(w * 0.5f, w * 0.48f), Offset(w * 0.78f, w * 0.78f))
+            "video.fill" -> {
+                drawRoundRect(tint, Offset(w * 0.08f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.58f, w * 0.44f), androidx.compose.ui.geometry.CornerRadius(w * 0.08f))
+                val lens = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.66f, w * 0.38f)
+                    lineTo(w * 0.9f, w * 0.28f)
+                    lineTo(w * 0.9f, w * 0.72f)
+                    lineTo(w * 0.66f, w * 0.62f)
+                    close()
+                }
+                drawPath(lens, tint)
             }
-            "cloud.sun.fill" -> {
-                drawCircle(tint, w * 0.16f, Offset(w * 0.68f, w * 0.32f))
-                drawCircle(tint, w * 0.22f, Offset(w * 0.4f, w * 0.58f))
+            "person.2.wave.2.fill" -> {
+                drawCircle(tint, w * 0.09f, Offset(w * 0.32f, w * 0.3f))
+                drawCircle(tint, w * 0.09f, Offset(w * 0.55f, w * 0.3f))
+                line(Offset(w * 0.2f, w * 0.78f), Offset(w * 0.4f, w * 0.5f))
+                line(Offset(w * 0.46f, w * 0.5f), Offset(w * 0.66f, w * 0.78f))
+                drawArc(tint, -40f, 80f, false, Offset(w * 0.62f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.28f, w * 0.36f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.05f))
+                drawArc(tint, -40f, 80f, false, Offset(w * 0.7f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.22f, w * 0.28f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.05f))
+            }
+            "person.3.fill" -> {
+                drawCircle(tint, w * 0.08f, Offset(w * 0.28f, w * 0.32f))
+                drawCircle(tint, w * 0.1f, Offset(w * 0.5f, w * 0.26f))
+                drawCircle(tint, w * 0.08f, Offset(w * 0.72f, w * 0.32f))
+                line(Offset(w * 0.16f, w * 0.8f), Offset(w * 0.36f, w * 0.52f))
+                line(Offset(w * 0.38f, w * 0.48f), Offset(w * 0.62f, w * 0.48f))
+                line(Offset(w * 0.64f, w * 0.52f), Offset(w * 0.84f, w * 0.8f))
+            }
+            "cloud.sun.fill", "cloud.sun" -> {
+                drawCircle(tint, w * 0.12f, Offset(w * 0.7f, w * 0.3f))
+                line(Offset(w * 0.7f, w * 0.08f), Offset(w * 0.7f, w * 0.16f), w * 0.05f)
+                line(Offset(w * 0.88f, w * 0.3f), Offset(w * 0.82f, w * 0.3f), w * 0.05f)
+                line(Offset(w * 0.82f, w * 0.14f), Offset(w * 0.76f, w * 0.18f), w * 0.05f)
+                drawCircle(tint, w * 0.16f, Offset(w * 0.32f, w * 0.58f))
+                drawCircle(tint, w * 0.2f, Offset(w * 0.5f, w * 0.62f))
+                drawCircle(tint, w * 0.14f, Offset(w * 0.66f, w * 0.58f))
             }
             "checklist" -> {
                 repeat(3) { i ->
@@ -531,8 +601,15 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 line(Offset(w * 0.68f, w * 0.28f), Offset(w * 0.62f, w * 0.82f))
             }
             "speaker.slash.fill" -> {
-                line(Offset(w * 0.22f, w * 0.4f), Offset(w * 0.22f, w * 0.6f), w * 0.12f)
-                line(Offset(w * 0.28f, w * 0.22f), Offset(w * 0.78f, w * 0.78f), w * 0.07f)
+                val cone = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.14f, w * 0.4f)
+                    lineTo(w * 0.14f, w * 0.6f)
+                    lineTo(w * 0.32f, w * 0.72f)
+                    lineTo(w * 0.32f, w * 0.28f)
+                    close()
+                }
+                drawPath(cone, tint)
+                line(Offset(w * 0.42f, w * 0.28f), Offset(w * 0.82f, w * 0.72f), w * 0.07f)
             }
             "bolt.fill" -> {
                 val path = androidx.compose.ui.graphics.Path().apply {
@@ -546,7 +623,15 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 }
                 drawPath(path, tint)
             }
-            "cpu" -> drawRoundRect(tint, Offset(w * 0.28f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.44f, w * 0.44f), androidx.compose.ui.geometry.CornerRadius(w * 0.06f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+            "cpu" -> {
+                drawRoundRect(tint, Offset(w * 0.28f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.44f, w * 0.44f), androidx.compose.ui.geometry.CornerRadius(w * 0.04f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                listOf(0.38f, 0.5f, 0.62f).forEach { t ->
+                    line(Offset(w * t, w * 0.18f), Offset(w * t, w * 0.28f), w * 0.05f)
+                    line(Offset(w * t, w * 0.72f), Offset(w * t, w * 0.82f), w * 0.05f)
+                    line(Offset(w * 0.18f, w * t), Offset(w * 0.28f, w * t), w * 0.05f)
+                    line(Offset(w * 0.72f, w * t), Offset(w * 0.82f, w * t), w * 0.05f)
+                }
+            }
             "iphone.radiowaves.left.and.right", "antenna.radiowaves.left.and.right" -> {
                 drawRoundRect(tint, Offset(w * 0.38f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.24f, w * 0.56f), androidx.compose.ui.geometry.CornerRadius(w * 0.04f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
                 drawCircle(tint, w * 0.28f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.05f))
@@ -556,7 +641,10 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 line(Offset(c.x, w * 0.12f), Offset(c.x, w * 0.28f))
                 line(Offset(c.x, w * 0.72f), Offset(c.x, w * 0.88f))
             }
-            "lock.fill" -> drawRoundRect(tint, Offset(w * 0.28f, w * 0.42f), androidx.compose.ui.geometry.Size(w * 0.44f, w * 0.36f), androidx.compose.ui.geometry.CornerRadius(w * 0.06f))
+            "lock.fill" -> {
+                drawArc(tint, 180f, 180f, false, Offset(w * 0.3f, w * 0.16f), androidx.compose.ui.geometry.Size(w * 0.4f, w * 0.4f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                drawRoundRect(tint, Offset(w * 0.26f, w * 0.42f), androidx.compose.ui.geometry.Size(w * 0.48f, w * 0.4f), androidx.compose.ui.geometry.CornerRadius(w * 0.06f))
+            }
             "square.grid.2x2" -> {
                 val s = w * 0.28f
                 listOf(0.18f to 0.18f, 0.54f to 0.18f, 0.18f to 0.54f, 0.54f to 0.54f).forEach { (x, y) ->
@@ -565,8 +653,8 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
             }
             "plus.circle.fill" -> {
                 drawCircle(tint, w * 0.4f, c)
-                line(Offset(c.x, w * 0.32f), Offset(c.x, w * 0.68f), w * 0.08f)
-                line(Offset(w * 0.32f, c.y), Offset(w * 0.68f, c.y), w * 0.08f)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(c.x, w * 0.32f), Offset(c.x, w * 0.68f), w * 0.08f, cap = StrokeCap.Round)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.32f, c.y), Offset(w * 0.68f, c.y), w * 0.08f, cap = StrokeCap.Round)
             }
             "trophy.fill", "trophy" -> {
                 line(Offset(w * 0.3f, w * 0.22f), Offset(w * 0.7f, w * 0.22f), w * 0.08f)
@@ -577,15 +665,48 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 drawCircle(tint, w * 0.36f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
                 line(Offset(w * 0.28f, w * 0.72f), Offset(w * 0.72f, w * 0.28f), w * 0.07f)
             }
-            "tv" -> drawRoundRect(tint, Offset(w * 0.12f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.76f, w * 0.48f), androidx.compose.ui.geometry.CornerRadius(w * 0.06f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
-            "checkmark.seal.fill" -> drawCircle(tint, w * 0.36f, c)
-            "externaldrive.fill" -> drawRoundRect(tint, Offset(w * 0.22f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.56f, w * 0.56f), androidx.compose.ui.geometry.CornerRadius(w * 0.08f))
-            "wrench.and.screwdriver.fill" -> line(Offset(w * 0.22f, w * 0.78f), Offset(w * 0.78f, w * 0.22f), w * 0.08f)
+            "tv" -> {
+                drawRoundRect(tint, Offset(w * 0.1f, w * 0.18f), androidx.compose.ui.geometry.Size(w * 0.8f, w * 0.5f), androidx.compose.ui.geometry.CornerRadius(w * 0.06f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                line(Offset(c.x, w * 0.68f), Offset(c.x, w * 0.8f), w * 0.07f)
+                line(Offset(w * 0.32f, w * 0.82f), Offset(w * 0.68f, w * 0.82f), w * 0.07f)
+            }
+            "checkmark.seal.fill" -> {
+                val seal = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(c.x, w * 0.08f)
+                    lineTo(w * 0.62f, w * 0.18f)
+                    lineTo(w * 0.82f, w * 0.38f)
+                    lineTo(w * 0.92f, w * 0.62f)
+                    lineTo(w * 0.72f, w * 0.82f)
+                    lineTo(c.x, w * 0.92f)
+                    lineTo(w * 0.28f, w * 0.82f)
+                    lineTo(w * 0.08f, w * 0.62f)
+                    lineTo(w * 0.18f, w * 0.38f)
+                    lineTo(w * 0.38f, w * 0.18f)
+                    close()
+                }
+                drawPath(seal, tint)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.34f, w * 0.52f), Offset(w * 0.46f, w * 0.66f), w * 0.07f, cap = StrokeCap.Round)
+                drawLine(androidx.compose.ui.graphics.Color.Black, Offset(w * 0.46f, w * 0.66f), Offset(w * 0.68f, w * 0.38f), w * 0.07f, cap = StrokeCap.Round)
+            }
+            "externaldrive.fill" -> {
+                drawRoundRect(tint, Offset(w * 0.18f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.64f, w * 0.5f), androidx.compose.ui.geometry.CornerRadius(w * 0.08f))
+                drawCircle(androidx.compose.ui.graphics.Color.Black, w * 0.06f, Offset(w * 0.38f, w * 0.47f))
+                line(Offset(w * 0.28f, w * 0.78f), Offset(w * 0.72f, w * 0.78f), w * 0.06f)
+            }
+            "wrench.and.screwdriver.fill" -> {
+                line(Offset(w * 0.22f, w * 0.78f), Offset(w * 0.62f, w * 0.38f), w * 0.08f)
+                drawCircle(tint, w * 0.1f, Offset(w * 0.7f, w * 0.28f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
+                line(Offset(w * 0.72f, w * 0.78f), Offset(w * 0.42f, w * 0.32f), w * 0.06f)
+                line(Offset(w * 0.36f, w * 0.26f), Offset(w * 0.5f, w * 0.4f), w * 0.06f)
+            }
             "lightbulb.fill" -> {
                 drawCircle(tint, w * 0.22f, Offset(c.x, w * 0.38f))
                 line(Offset(w * 0.4f, w * 0.72f), Offset(w * 0.6f, w * 0.72f), w * 0.08f)
             }
-            "book" -> drawRoundRect(tint, Offset(w * 0.22f, w * 0.16f), androidx.compose.ui.geometry.Size(w * 0.56f, w * 0.68f), androidx.compose.ui.geometry.CornerRadius(w * 0.04f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+            "book" -> {
+                drawRoundRect(tint, Offset(w * 0.22f, w * 0.16f), androidx.compose.ui.geometry.Size(w * 0.56f, w * 0.68f), androidx.compose.ui.geometry.CornerRadius(w * 0.04f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                line(Offset(w * 0.36f, w * 0.16f), Offset(w * 0.36f, w * 0.84f), w * 0.05f)
+            }
             "camera.viewfinder" -> {
                 drawRoundRect(tint, Offset(w * 0.18f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.64f, w * 0.46f), androidx.compose.ui.geometry.CornerRadius(w * 0.08f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
                 drawCircle(tint, w * 0.12f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
@@ -594,7 +715,26 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 drawRect(tint, Offset(w * 0.28f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.14f, w * 0.56f))
                 drawRect(tint, Offset(w * 0.58f, w * 0.22f), androidx.compose.ui.geometry.Size(w * 0.14f, w * 0.56f))
             }
-            "backward.frame.fill", "forward.frame.fill" -> line(Offset(w * 0.3f, c.y), Offset(w * 0.7f, c.y), w * 0.1f)
+            "backward.frame.fill" -> {
+                line(Offset(w * 0.28f, w * 0.22f), Offset(w * 0.28f, w * 0.78f), w * 0.08f)
+                val head = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.78f, w * 0.22f)
+                    lineTo(w * 0.4f, c.y)
+                    lineTo(w * 0.78f, w * 0.78f)
+                    close()
+                }
+                drawPath(head, tint)
+            }
+            "forward.frame.fill" -> {
+                line(Offset(w * 0.72f, w * 0.22f), Offset(w * 0.72f, w * 0.78f), w * 0.08f)
+                val head = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.22f, w * 0.22f)
+                    lineTo(w * 0.6f, c.y)
+                    lineTo(w * 0.22f, w * 0.78f)
+                    close()
+                }
+                drawPath(head, tint)
+            }
             "xmark" -> {
                 line(Offset(w * 0.28f, w * 0.28f), Offset(w * 0.72f, w * 0.72f), w * 0.08f)
                 line(Offset(w * 0.72f, w * 0.28f), Offset(w * 0.28f, w * 0.72f), w * 0.08f)

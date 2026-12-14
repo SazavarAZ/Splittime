@@ -87,7 +87,7 @@ fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
         Text(caption, color = RaceColors.text, fontSize = 18.sp)
         val stable = caption.removePrefix("№ ").toIntOrNull()
         if (stable != null) SmallAction("Поставить № %03d".format(stable), RaceColors.accent) { onPick(stable) }
-        SmallAction("Закрыть", RaceColors.cardHi) { onClose() }
+        SmallAction("Закрыть", RaceColors.cardHi, mark = "xmark") { onClose() }
     }
 }
 
@@ -164,7 +164,7 @@ fun FinishCamera(latestId: Long?, latestAt: Long?, total: Double?, fileName: Str
         AndroidView(factory = { preview }, modifier = Modifier.fillMaxWidth().height(previewHeight))
         Text(status, color = RaceColors.secondary, fontSize = 13.sp)
         SmallAction(if (armed) "Стоп" else "Писать кусками", RaceColors.accent) { armed = !armed }
-        SmallAction("Закрыть", RaceColors.cardHi) {
+        SmallAction("Закрыть", RaceColors.cardHi, mark = "xmark") {
             armed = false
             onClose()
         }
@@ -217,7 +217,7 @@ fun CourseRunCamera(
                 active = null
             }
         }
-        SmallAction("Закрыть", RaceColors.cardHi) {
+        SmallAction("Закрыть", RaceColors.cardHi, mark = "xmark") {
             active?.stop()
             active = null
             onClose()

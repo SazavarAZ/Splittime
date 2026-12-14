@@ -277,7 +277,7 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
 fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.splittime.protocol.Athlete) -> Unit = {}, onDelete: (Int) -> Unit = {}) {
     var edit by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
     edit?.let { athlete ->
-        AthleteEditor(athlete, onCancel = { edit = null }, onSave = {
+        AthleteEditor(athlete, onCancel = { edit = null }, title = "В список «Все спортсмены»", onSave = {
             onSave(it)
             edit = null
         })
@@ -381,7 +381,7 @@ fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Un
     InfoPage("Видео трассы", onBack) {
         val names = (clips.map { it.file } + files).distinct()
         if (names.isEmpty()) {
-            Text("Роликов ещё нет. «Снять заезд» пишет один заезд целиком.", color = RaceColors.secondary)
+            Text(ru.fotofinish.splittime.protocol.ScreenCopy.CLIPS_EMPTY, color = RaceColors.secondary)
         } else {
             names.forEach { name ->
                 val on = name in picked
@@ -416,8 +416,8 @@ fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Un
 }
 
 @Composable
-fun ParentsQrPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onSetup: () -> Unit = {}) {
-    InfoPage("Для родителей", onBack) {
+fun ParentsQrPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onSetup: () -> Unit = {}, sheet: Boolean = false) {
+    InfoPage("Для родителей", onBack, sheet = sheet) {
         if (ui.localUrl.isNotBlank()) {
             Text("В локальной сети", color = RaceColors.secondary, fontSize = 12.sp)
             QrBlock(ui.localUrl)
@@ -485,6 +485,7 @@ fun StartListPage(vm: ConsoleViewModel, onBack: () -> Unit) {
                 order.sortBy { bib -> people.firstOrNull { it.bib == bib }?.name.orEmpty() }
             }
         }
+        if (order.isEmpty()) Text(ru.fotofinish.splittime.protocol.ScreenCopy.START_ORDER_EMPTY, color = RaceColors.secondary)
         order.forEachIndexed { index, bib ->
             val name = people.firstOrNull { it.bib == bib }?.name.orEmpty()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -566,6 +567,7 @@ fun TwoCoursesPage(vm: ConsoleViewModel, onBack: () -> Unit) {
         SmallAction(if (live) "Обе трассы обновляются" else "Смотреть обе трассы", if (ready) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
             if (ready) live = true
         }
+        if (live && merged.isBlank()) Text(ru.fotofinish.splittime.protocol.ScreenCopy.TWO_COURSES_EMPTY, color = RaceColors.secondary)
         if (merged.isNotEmpty()) Text(merged, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
     }
 }
@@ -606,45 +608,31 @@ fun PultIntervalBlock(ui: UiState, vm: ConsoleViewModel) {
 }
 
 @Composable
-fun DsqDialog(onCancel: () -> Unit, onConfirm: (String) -> Unit) {
+fun DsqDialog(onCancel: () -> Unit, onConfirm: (String) -> Unit, headline: String = "") {
     var reason by remember { mutableStateOf(DsqReason.presets.first()) }
     var gate by remember { mutableIntStateOf(0) }
     var custom by remember { mutableStateOf("") }
     val ready = DsqReason.text(reason, gate, custom)
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text("Дисквалификация") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DsqReason.presets.forEach { item ->
-                    TextButton(onClick = { reason = item }) {
-                        Text(if (item == reason) "● $item" else item, color = if (item == reason) RaceColors.accent else RaceColors.text)
-                    }
-                }
-                if (reason.contains("ворот")) {
-                    Text(if (gate == 0) "Номер ворот: не указан" else "Ворота № $gate", color = RaceColors.text)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SmallAction("−", RaceColors.cardHi) { gate = (gate - 1).coerceIn(0, 99) }
-                        SmallAction("+", RaceColors.accent) { gate = (gate + 1).coerceIn(0, 99) }
-                    }
-                }
-                if (reason == "Другое") Field("Причина", custom) { custom = it }
-                Text(
-                    "Время попытки сохраняется. Места у этой попытки не будет. Причина попадает в протокол.",
-                    color = RaceColors.secondary,
-                    fontSize = 12.sp,
-                )
+    RaceSheet(onDismiss = onCancel, title = "Дисквалификация", dismissLabel = "Отмена") {
+        if (headline.isNotBlank()) Text(headline, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+        DsqReason.presets.forEach { item ->
+            TextButton(onClick = { reason = item }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (item == reason) "● $item" else item, color = if (item == reason) RaceColors.accent else RaceColors.text)
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { ready?.let(onConfirm) }, enabled = ready != null) {
-                Text("DSQ", color = if (ready == null) RaceColors.secondary else RaceColors.worst)
+        }
+        if (reason.contains("ворот")) {
+            Text(if (gate == 0) "Номер ворот: не указан" else "Ворота № $gate", color = RaceColors.text)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallAction("−", RaceColors.cardHi) { gate = (gate - 1).coerceIn(0, 99) }
+                SmallAction("+", RaceColors.accent) { gate = (gate + 1).coerceIn(0, 99) }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary) }
-        },
-    )
+        }
+        if (reason == "Другое") Field("Причина", custom) { custom = it }
+        Text(ru.fotofinish.splittime.protocol.ScreenCopy.DSQ_FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
+        TextButton(onClick = { ready?.let(onConfirm) }, enabled = ready != null, modifier = Modifier.fillMaxWidth()) {
+            Text("DSQ", color = if (ready == null) RaceColors.secondary else RaceColors.worst)
+        }
+    }
 }
 
 @Composable

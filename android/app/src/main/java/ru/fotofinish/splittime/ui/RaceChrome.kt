@@ -4,6 +4,7 @@ import android.graphics.Typeface
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.TextButton
@@ -75,25 +76,43 @@ fun SectionLabel(text: String, color: Color = RaceColors.secondary) {
     )
 }
 
-/** Нижний лист, как sheet на iPhone: средняя высота и на весь экран. */
+/**
+ * Нижний лист, как sheet на iPhone. Заголовок и кнопка закрытия остаются на месте,
+ * когда тело листа прокручивается. `expanded` — лист на весь экран, без половины.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RaceSheet(onDismiss: () -> Unit, title: String, content: @Composable ColumnScope.() -> Unit) {
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+fun RaceSheet(
+    onDismiss: () -> Unit,
+    title: String,
+    dismissLabel: String = "Закрыть",
+    expanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = expanded)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
         containerColor = RaceColors.card,
         contentColor = RaceColors.text,
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
                 Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("Закрыть", color = RaceColors.accent, fontSize = 17.sp) }
+                TextButton(onClick = onDismiss) { Text(dismissLabel, color = RaceColors.accent, fontSize = 17.sp) }
             }
-            content()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (expanded) Modifier.weight(1f) else Modifier)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 16.dp),
+                content = content,
+            )
         }
     }
 }
