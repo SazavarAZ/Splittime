@@ -49,6 +49,7 @@ import ru.fotofinish.splittime.protocol.CommandHelp
 import ru.fotofinish.splittime.protocol.ConnectWizard
 import ru.fotofinish.splittime.protocol.Gender
 import ru.fotofinish.splittime.protocol.GuideBook
+import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.ResultsBoard
 import ru.fotofinish.splittime.protocol.StartListBook
@@ -118,32 +119,43 @@ fun WizardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onTrial: (
 }
 
 @Composable
-fun ResultsBoardPage(ui: UiState, onBack: () -> Unit) {
+fun ResultsBoardPage(items: List<ru.fotofinish.splittime.protocol.ProtocolEntry>, onBack: () -> Unit) {
     var order by remember { mutableStateOf(ResultsBoard.Order.RANK) }
-    val rows = ResultsBoard.ordered(ui.results, order)
-    InfoPage("Результаты", onBack) {
+    var metric by remember { mutableStateOf(ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME) }
+    val rows = ResultsBoard.ordered(items, order)
+    InfoPage("Весь протокол", onBack) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction("По порядку", if (order == ResultsBoard.Order.NEWEST) RaceColors.accent else RaceColors.cardHi) {
+                order = ResultsBoard.Order.NEWEST
+            }
             SmallAction("Рейтинг", if (order == ResultsBoard.Order.RANK) RaceColors.accent else RaceColors.cardHi) {
                 order = ResultsBoard.Order.RANK
             }
-            SmallAction("По порядку", if (order == ResultsBoard.Order.NEWEST) RaceColors.accent else RaceColors.cardHi) {
-                order = ResultsBoard.Order.NEWEST
+            SmallAction("Время", if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME) RaceColors.accent else RaceColors.cardHi) {
+                metric = ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME
+            }
+            SmallAction("Скорость", if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED) RaceColors.accent else RaceColors.cardHi) {
+                metric = ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED
             }
         }
         if (rows.isEmpty()) {
             Text("Ждём первый финиш: лучший — зелёным, худший — красным, справа — отставание.", color = RaceColors.secondary)
         }
-        val ranked = ResultsBoard.ordered(ui.results, ResultsBoard.Order.RANK)
+        val ranked = ResultsBoard.ordered(items, ResultsBoard.Order.RANK)
         rows.forEachIndexed { index, row ->
             val gap = ResultsBoard.gap(row, ranked)
-            val gapText = gap?.let { if (it > 0.0005) "  +${TimeFormat.format(it)}" else "" }.orEmpty()
+            val gapText = if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME) {
+                gap?.let { if (it > 0.0005) "  +${TimeFormat.format(it)}" else "" }.orEmpty()
+            } else ""
+            val shown = ru.fotofinish.splittime.protocol.BoardPool.shown(row, metric)
+            val unit = if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED && row.seconds != null) " км/ч" else ""
             val color = when {
                 row.display == "DSQ" || row.display == "DNF" -> RaceColors.worst
                 index == 0 && order == ResultsBoard.Order.RANK && row.countsOnBoard() -> RaceColors.best
                 else -> RaceColors.text
             }
             Text(
-                "${index + 1}. ${row.bib?.let { "№${Cmd.pad(it, 3)}" } ?: "—"}  ${row.display}$gapText",
+                "${index + 1}. ${row.bib?.let { "№${Cmd.pad(it, 3)}" } ?: "—"}  $shown$unit$gapText",
                 color = color,
                 fontFamily = FontFamily.Monospace,
             )
@@ -629,56 +641,185 @@ fun StartListPreview(name: String, preview: StartListBook.Preview, onAdd: () -> 
             Text(athlete.name, color = RaceColors.text)
         }
     }
-    SmallAction("Добавить к сегодняшним", RaceColors.accent, Modifier.fillMaxWidth(), onClick = onAdd)
-    SmallAction("Заменить сегодняшний список", RaceColors.cardHi, Modifier.fillMaxWidth(), onClick = onReplace)
+    SmallAction("Добавить в конец старт-листа", RaceColors.accent, Modifier.fillMaxWidth(), onClick = onAdd)
+    SmallAction("Заменить старт-лист", RaceColors.cardHi, Modifier.fillMaxWidth(), onClick = onReplace)
 }
 
 @Composable
-fun CompetitionForm(onStart: (String, Int, Int, Boolean, String, Boolean) -> Unit) {
-    var name by remember { mutableStateOf("Слалом") }
+fun CompetitionForm(
+    athletes: List<ru.fotofinish.splittime.protocol.Athlete>,
+    startList: List<Int>,
+    watching: Boolean,
+    onEditList: (List<Int>) -> Unit,
+    onStart: (String, Int, Int, Boolean, String, Boolean, Int, String?, List<Int>) -> Unit,
+) {
+    var name by remember { mutableStateOf("Соревнование") }
     var attempts by remember { mutableIntStateOf(2) }
-    var reverse by remember { mutableIntStateOf(0) }
-    var best by remember { mutableStateOf(false) }
+    var reverse by remember { mutableIntStateOf(16) }
+    var best by remember { mutableStateOf(true) }
     var group by remember { mutableStateOf("") }
     var dnfContinue by remember { mutableStateOf(false) }
-    var format by remember { mutableStateOf("Слалом / гигант") }
+    var format by remember { mutableStateOf("") }
+    var interval by remember { mutableIntStateOf(0) }
+    var more by remember { mutableStateOf(false) }
+    var queue by remember {
+        mutableStateOf(startList.ifEmpty { ru.fotofinish.splittime.protocol.StartQueue.fill(athletes, null) })
+    }
+    val groups = athletes.map { it.group }.filter { it.isNotBlank() }.distinct().sorted()
+    val knockout = format == "parallel" || format == "cross"
+    val canStart = !watching && queue.isNotEmpty() && name.isNotBlank()
     Text("Новое соревнование", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
     Field("Название", name) { name = it }
-    Field("Группа", group) { group = it }
-    Text("Формат", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("Слалом / гигант", "Параллель на вылет", "Сноуборд-кросс").forEach { item ->
-            SmallAction(item, if (format == item) RaceColors.accent else RaceColors.cardHi) { format = item }
+    if (groups.size > 1) {
+        Text("Группа", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallAction("Все группы", if (group.isEmpty()) RaceColors.accent else RaceColors.cardHi) {
+                group = ""
+                queue = ru.fotofinish.splittime.protocol.StartQueue.fill(athletes, null)
+            }
+            groups.forEach { item ->
+                SmallAction(item, if (group == item) RaceColors.accent else RaceColors.cardHi) {
+                    group = item
+                    queue = ru.fotofinish.splittime.protocol.StartQueue.fill(athletes, item)
+                }
+            }
         }
-    }
-    if (format == "Слалом / гигант") {
         Text(
-            if (best) "Слалом / гигант: места по лучшей попытке." else ru.fotofinish.splittime.protocol.ScreenCopy.FIS_SUM,
+            if (group.isEmpty()) "Места — внутри каждой группы." else "Только эта группа в старт-листе и протоколе.",
             color = RaceColors.secondary,
             fontSize = 12.sp,
         )
-    } else {
-        Text("Сетка на вылет открывается отдельным экраном после старта.", color = RaceColors.secondary, fontSize = 12.sp)
     }
-    Text("Попыток: $attempts", color = RaceColors.text)
+    Text("Формат", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        SmallAction("Время", if (format.isEmpty()) RaceColors.accent else RaceColors.cardHi) {
+            format = ""
+            if (attempts < 2) attempts = 2
+        }
+        SmallAction("Параллель", if (format == "parallel") RaceColors.accent else RaceColors.cardHi) { format = "parallel" }
+        SmallAction("Кросс", if (format == "cross") RaceColors.accent else RaceColors.cardHi) { format = "cross" }
+    }
+    Text(
+        if (format == "parallel") "Параллель на вылет: квалификация, затем сетка."
+        else if (format == "cross") "Сноуборд-кросс: квалификация, затем сетка."
+        else "Слалом / гигант: места по сумме попыток.",
+        color = RaceColors.secondary,
+        fontSize = 12.sp,
+    )
+    Text(if (knockout) "Попытки квалификации" else "Попытки", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallAction("1", if (attempts == 1) RaceColors.accent else RaceColors.cardHi) { attempts = 1 }
+        if (knockout) SmallAction("1", if (attempts == 1) RaceColors.accent else RaceColors.cardHi) { attempts = 1 }
         SmallAction("2", if (attempts == 2) RaceColors.accent else RaceColors.cardHi) { attempts = 2 }
         SmallAction("3", if (attempts == 3) RaceColors.accent else RaceColors.cardHi) { attempts = 3 }
     }
-    Text(if (reverse == 0) "Без переворота" else "Лучших наоборот: $reverse", color = RaceColors.text)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(0, 5, 8, 16, 32).forEach { value ->
-            SmallAction(value.toString(), if (reverse == value) RaceColors.accent else RaceColors.cardHi) { reverse = value }
+    Text(
+        if (attempts == 1) "Одна попытка." else if (best) "Места по лучшей попытке." else ru.fotofinish.splittime.protocol.ScreenCopy.FIS_SUM,
+        color = RaceColors.secondary,
+        fontSize = 12.sp,
+    )
+    if (knockout && attempts > 1) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction("Лучшая попытка", if (best) RaceColors.accent else RaceColors.cardHi) { best = true }
+            SmallAction("Сумма попыток", if (!best) RaceColors.accent else RaceColors.cardHi) { best = false }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallAction(if (best) "По лучшей попытке" else "По сумме попыток", if (best) RaceColors.accent else RaceColors.cardHi) { best = !best }
-        SmallAction(if (dnfContinue) "DNF: продолжать" else "DNF: стоп", if (dnfContinue) RaceColors.accent else RaceColors.cardHi) {
-            dnfContinue = !dnfContinue
+    SmallAction(if (more) "Дополнительно ▴" else "Дополнительно ▾", RaceColors.cardHi, Modifier.fillMaxWidth()) { more = !more }
+    if (!more) {
+        val summary = listOf(
+            if (interval == 0) "без интервала" else "интервал $interval с",
+            if (attempts > 1 && reverse == 0) "без переворота" else if (attempts > 1) "обратный $reverse" else null,
+            if (attempts > 1) if (dnfContinue) "сошедшие стартуют" else "сошедшие не стартуют" else null,
+        ).filterNotNull().joinToString(" · ")
+        Text(summary, color = RaceColors.secondary, fontSize = 12.sp)
+    }
+    if (more) {
+        Text(if (interval == 0) "Без интервала" else "Интервал старта $interval с", color = RaceColors.text)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction("−5 с", RaceColors.cardHi) { interval = (interval - 5).coerceIn(0, 180) }
+            SmallAction("+5 с", RaceColors.accent) { interval = (interval + 5).coerceIn(0, 180) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Нет", 30 to "30 с", 40 to "40 с", 60 to "60 с").forEach { (value, label) ->
+                SmallAction(label, if (interval == value) RaceColors.accent else RaceColors.cardHi) { interval = value }
+            }
+        }
+        Text("Отсчёт до следующего старта на карточке.", color = RaceColors.secondary, fontSize = 12.sp)
+        if (attempts > 1) {
+            Text(if (reverse == 0) "Без переворота" else "Первые $reverse — в обратном порядке", color = RaceColors.text)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0, 8, 16, 32).forEach { value ->
+                    SmallAction(if (value == 0) "Нет" else value.toString(), if (reverse == value) RaceColors.accent else RaceColors.cardHi) {
+                        reverse = value
+                    }
+                }
+            }
+            SmallAction(
+                if (dnfContinue) "Сошедшие стартуют в следующей попытке" else "Сошедшие не стартуют",
+                if (dnfContinue) RaceColors.accent else RaceColors.cardHi,
+                Modifier.fillMaxWidth(),
+            ) { dnfContinue = !dnfContinue }
         }
     }
-    SmallAction("Начать соревнование", RaceColors.accent, Modifier.fillMaxWidth()) {
-        onStart(name, attempts, reverse, best, group, dnfContinue)
+    Text("Старт-лист первой попытки · ${queue.size}", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    SmallAction(if (queue.isEmpty()) "Составить старт-лист" else "Изменить старт-лист", RaceColors.cardHi, Modifier.fillMaxWidth()) {
+        onEditList(queue)
+    }
+    if (queue.isNotEmpty()) {
+        Text(
+            queue.take(20).joinToString("  ") { Cmd.pad(it, 3) } + if (queue.size > 20) " …" else "",
+            color = RaceColors.secondary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+        )
+    }
+    Text(
+        if (group.isEmpty()) "Весь список «${ru.fotofinish.splittime.protocol.StartQueue.LIST_TITLE}» по номерам." else "Группа «$group» по номерам.",
+        color = RaceColors.secondary,
+        fontSize = 12.sp,
+    )
+    SmallAction("Начать соревнование", if (canStart) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
+        if (canStart) onStart(name, attempts, reverse, if (knockout) best else false, group, dnfContinue, interval, format.ifBlank { null }, queue)
+    }
+    Text(
+        if (watching) {
+            "Роль «Я смотрю»: начать соревнование нельзя. Смените роль на вкладке «Тренировка»."
+        } else {
+            "Табло и «На трассе» — заново, дальше — вкладка «Тренировка»."
+        },
+        color = RaceColors.secondary,
+        fontSize = 12.sp,
+    )
+}
+
+@Composable
+fun CompetitionProtocolPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Standing>, onBack: () -> Unit) {
+    InfoPage("Протокол соревнования", onBack) {
+        Text(ui.competitionName, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        Text("Места по группам. Время до сотых (FIS), равный итог — одно место.", color = RaceColors.secondary, fontSize = 12.sp)
+        if (ui.role == PhoneRole.WATCH) {
+            Text(
+                "Роль «Я смотрю»: протокол только для просмотра. Чтобы исправить попытку, смените роль на вкладке «Тренировка».",
+                color = RaceColors.secondary,
+                fontSize = 12.sp,
+            )
+        }
+        if (rows.isEmpty()) Text("В протоколе соревнования пока нет строк.", color = RaceColors.secondary)
+        rows.forEach { row ->
+            val who = ui.athletes.firstOrNull { it.bib == row.bib }?.name?.takeIf { it.isNotBlank() }
+            Text(
+                "${row.place?.toString() ?: "—"}  ${ru.fotofinish.splittime.protocol.ClipCard.title(row.bib, who)}  ${row.total?.let { ru.fotofinish.splittime.protocol.FisTime.format(it) }.orEmpty()}",
+                color = if (row.place == 1) RaceColors.best else RaceColors.text,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                row.runs.mapIndexed { index, attempt ->
+                    val mark = attempt?.seconds?.let { ru.fotofinish.splittime.protocol.FisTime.format(it) } ?: attempt?.display ?: "—"
+                    "${index + 1}: $mark"
+                }.joinToString("   "),
+                color = RaceColors.secondary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+            )
+        }
     }
 }

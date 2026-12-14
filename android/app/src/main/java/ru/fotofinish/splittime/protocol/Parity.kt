@@ -85,6 +85,43 @@ object ShownProtocol {
     }
 }
 
+/**
+ * Вкладка «Протокол» открывается на текущей тренировке.
+ * Сегодня было пусто — на последнем дне, и переезжает на «Текущую», когда тренировка началась.
+ */
+object ProtocolWindow {
+    data class Opening(val current: Boolean, val day: Long?, val autoDay: Long?)
+
+    fun opening(trainingStart: Long?, hasCurrentItems: Boolean, boardNotEmpty: Boolean, latestDay: Long?): Opening {
+        val started = trainingStart != null
+        val hasCurrent = if (started) hasCurrentItems else boardNotEmpty
+        if (hasCurrent || started) return Opening(true, null, null)
+        return Opening(false, latestDay, latestDay)
+    }
+
+    fun follow(
+        opening: Opening,
+        userMoved: Boolean,
+        trainingStart: Long?,
+        trainingLive: Boolean,
+        hasCurrentItems: Boolean,
+        boardNotEmpty: Boolean,
+    ): Opening {
+        val auto = opening.autoDay ?: return opening
+        if (userMoved || opening.current || opening.day != auto) return opening.copy(autoDay = null)
+        val started = trainingStart != null
+        val hasCurrent = if (started) hasCurrentItems || trainingLive else boardNotEmpty
+        if (!hasCurrent) return opening
+        return Opening(true, null, null)
+    }
+
+    /** Части дня режутся по выбранному виду. «Все» — по всем результатам дня. */
+    fun partTimes(rows: List<ProtocolEntry>, mode: String): List<Long> {
+        val pool = if (mode == "Все") rows else rows.filter { it.mode == mode }
+        return pool.filter { it.bib != Cmd.TRIAL_BIB }.map { it.at }
+    }
+}
+
 /** «Invalid action» после #T или #n пульта — карточка на две минуты. */
 object PultRefusal {
     const val CARD_MS = 120_000L
@@ -119,7 +156,8 @@ object ModeChoice {
         if (switching) return Step(false, false, 0, false)
         val sensorDiffers = sensorMode != null && sensorMode != want
         if (same && !sensorDiffers) return Step(false, false, 0, false)
-        if (watching) return Step(!same, false, 0, false)
+        // «Я смотрю» снимает людей с трассы у себя и датчику ничего не шлёт.
+        if (watching) return Step(!same, !same, 0, false)
         val clear = !same && !courseEmpty
         val send = !same || sensorDiffers
         if (send && !courseEmpty && same) return Step(false, false, 0, false)

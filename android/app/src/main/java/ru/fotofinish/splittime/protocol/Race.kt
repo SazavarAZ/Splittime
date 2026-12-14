@@ -1177,19 +1177,28 @@ class JudgeConsole(
                 if (late != null && late.resultId == null) heat.recordPrevious(id, shown, display, late.id)
                 return emptyList()
             }
-            val lane = if (bridgeSeq != null) {
+            val raw = heat.laneFor(line)
+            val fromJournal = bridgeSeq != null
+            val journalLane = if (fromJournal) {
                 ParallelHeat.journalLane(line, fresh = clock() - arrived < 600_000, variant = variant, heat = heat)
             } else {
-                heat.laneFor(line)
+                raw
             }
+            val closed = raw != null && heat.lanes.firstOrNull { it.id == raw }?.resultId != null
+            val lane = if (fromJournal && journalLane == null && !closed) null else raw
             val bib = lane?.let { heat.bib(it) }?.takeIf { it > 0 }
             val note = when {
                 lane == null -> "дорожка не определена"
+                closed -> "у дорожки уже есть финиш в этом заезде"
                 heat.laneIsFromSensor(line) -> heat.name(lane)
                 else -> heat.name(lane) + " — первая свободная"
             }
-            val id = addResult(arrived, bib, shown, display, line, false, note, bridgeSeq, lane = lane, laneName = lane?.let { heat.name(it) }, splits = takeSplits(seconds))
-            if (lane != null) heat.record(id, shown, display, lane)
+            val shownLane = if (closed) null else lane
+            val id = addResult(
+                arrived, bib, shown, display, line, false, note, bridgeSeq,
+                lane = shownLane, laneName = shownLane?.let { heat.name(it) }, splits = takeSplits(seconds),
+            )
+            if (shownLane != null) heat.record(id, shown, display, shownLane)
             if (bib != null) finishRemove(bib, arrived)
             return emptyList()
         }

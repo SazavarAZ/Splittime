@@ -261,6 +261,17 @@ data class UiState(
     val laneSeconds: List<Double?> = emptyList(),
     val pultRefusedAt: Long? = null,
     val sharedSession: String? = null,
+    val competitionGroup: String = "",
+    val competitionStartCount: Int = 0,
+    val competitionFormat: String = "",
+    val competitionRun: Int = 1,
+    val competitionField: Int = 0,
+    val competitionStartedCount: Int = 0,
+    val competitionWaiting: List<Int> = emptyList(),
+    val cloudOn: Boolean = false,
+    val cloudReady: Boolean = false,
+    val publicUrl: String = "",
+    val trainingEnded: Long? = null,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -752,11 +763,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
         }
         if (step.clearCourse) {
-            sendSequence(console.clearCourse())
+            val reset = console.clearCourse()
+            if (reset.isNotEmpty()) sendSequence(reset)
             saveRace()
-            viewModelScope.launch {
-                delay(3_000)
-                applyMode()
+            if (step.send) {
+                viewModelScope.launch {
+                    delay(3_000)
+                    applyMode()
+                }
             }
             return
         }
@@ -1021,6 +1035,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("live.lan", on).apply()
         publish()
     }
+
+    fun enableCloudPublish() {
+        prefs.edit().putBoolean("cloud.on", true).apply()
+        if (cloudKeysReady()) publishCloud()
+        publish()
+    }
+
+    fun boardItems(): List<ProtocolEntry> = ru.fotofinish.splittime.protocol.BoardPool.of(
+        console.results,
+        console.variant.title,
+        trainingStart(),
+        endedAt(),
+        bounds(),
+        System.currentTimeMillis(),
+    )
 
     fun snoozeBackup() {
         prefs.edit().putLong("backup.remindAt", System.currentTimeMillis() + 7L * 24 * 3600_000).apply()
@@ -1589,6 +1618,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putBoolean("pult.seen", true).apply()
         }
         val trial = trialStep()
+        val meet = console.competition
+        val competitionOrder = if (meet == null) emptyList() else CompetitionRules.order(meet, console.results, meet.run)
+        val competitionWaitingList = if (meet == null || meet.ended) {
+            emptyList()
+        } else {
+            CompetitionRules.waiting(meet, console.results, console.course.map { it.bib })
+        }
         state.value = UiState(
             linkTitle = screenText(
                 when {
@@ -1746,6 +1782,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             laneSeconds = console.heat.lanes.map { it.seconds },
             pultRefusedAt = console.pultStartRefusedAt,
             sharedSession = console.sharedSession,
+            competitionGroup = screenText(console.competition?.group.orEmpty()),
+            competitionStartCount = console.competition?.startList?.size ?: 0,
+            competitionFormat = screenText(console.competition?.format.orEmpty()),
+            competitionRun = console.competition?.run ?: 1,
+            competitionField = competitionOrder.size,
+            competitionStartedCount = (competitionOrder.size - competitionWaitingList.size).coerceAtLeast(0),
+            competitionWaiting = competitionWaitingList,
+            cloudOn = prefs.getBoolean("cloud.on", false),
+            cloudReady = cloudKeysReady(),
+            publicUrl = screenText(parentsPageUrl()),
+            trainingEnded = endedAt(),
         )
         speakLatest()
         refreshLiveBoard()
@@ -2673,26 +2720,58 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         interval: Int = 0,
         group: String? = null,
         dnfContinue: Boolean = false,
+        startList: List<Int> = emptyList(),
+        format: String? = null,
     ) {
-        val queued = roster.queue().map { it.bib }
-        val list = if (roster.exclusiveOrder) queued else queued.ifEmpty { roster.today.map { it.bib } }
-        if (list.isEmpty()) {
-            console.banner = "Сначала отметьте спортсменов на сегодня"
+        if (console.role == PhoneRole.WATCH) {
+            console.banner = "Роль «Я смотрю»: начать соревнование нельзя. Смените роль на вкладке «Тренировка»."
             publish()
             return
         }
+        val queued = if (startList.isNotEmpty()) startList else if (roster.exclusiveOrder) roster.order else emptyList()
+        if (queued.isEmpty() || name.isBlank()) {
+            console.banner = "Сначала составьте старт-лист"
+            publish()
+            return
+        }
+        val knockout = format == "parallel" || format == "cross"
+        val runs = if (knockout) attempts.coerceIn(1, 3) else attempts.coerceIn(2, 3)
         console.competition = Competition(
             id = java.util.UUID.randomUUID().toString(),
-            name = name.ifBlank { "Соревнование" },
-            attempts = attempts.coerceIn(1, 3),
+            name = name.trim().ifBlank { "Соревнование" },
+            attempts = runs,
             reverseTop = reverseTop.coerceAtLeast(0),
-            startList = list,
-            ranksByBest = byBest || attempts <= 1,
+            startList = queued,
+            ranksByBest = byBest || runs <= 1,
             interval = interval.takeIf { it > 0 },
             group = group?.trim()?.ifBlank { null },
             dnfContinue = dnfContinue,
+            format = format?.takeIf { it == "parallel" || it == "cross" },
         )
         compName = console.competition?.name ?: compName
+        roster.rememberOrder(queued, exclusive = true)
+        saveRoster()
+        publish()
+    }
+
+    /** Очередь старта: идущее соревнование, иначе составленный старт-лист, иначе весь список по номерам. */
+    fun draftStartBibs(): List<Int> {
+        console.competition?.let { return it.startList }
+        if (roster.exclusiveOrder && roster.order.isNotEmpty()) return roster.order
+        return roster.master.map { it.bib }.sorted()
+    }
+
+    fun saveStartList(bibs: List<Int>) {
+        val meet = console.competition
+        if (meet != null) {
+            console.competition = meet.copy(startList = bibs)
+            saveRace()
+            console.banner = "Старт-лист: ${bibs.size}."
+        } else {
+            roster.rememberOrder(bibs, exclusive = true)
+            saveRoster()
+            console.banner = "Старт-лист: ${bibs.size}. Порядок записан, соревнование не начато."
+        }
         publish()
     }
 
@@ -2971,6 +3050,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCompName(name: String) {
         compName = name
+    }
+
+    fun competitionStandings(): List<ru.fotofinish.splittime.protocol.Standing> {
+        val meet = console.competition ?: return emptyList()
+        return CompetitionRules.standings(meet, console.results) { bib -> roster.athlete(bib)?.group }
     }
 
     private fun standingsText(): String {
@@ -3440,13 +3524,22 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun exportDir() = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
 
-    private fun cloudReady(): Boolean {
-        if (!prefs.getBoolean("cloud.on", false)) return false
+    private fun cloudKeysReady(): Boolean {
         val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
         val access = prefs.getString("cloud.key", "").orEmpty().trim()
         val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
         return bucket.isNotEmpty() && access.isNotEmpty() && secret.isNotEmpty()
     }
+
+    private fun parentsPageUrl(): String {
+        if (!cloudKeysReady()) return ""
+        return ru.fotofinish.splittime.protocol.ParentsLink.url(
+            prefs.getString("cloud.bucket", "").orEmpty(),
+            prefs.getString("cloud.folder", "live").orEmpty(),
+        ).orEmpty()
+    }
+
+    private fun cloudReady(): Boolean = prefs.getBoolean("cloud.on", false) && cloudKeysReady()
 
     private fun shareSummary(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page): ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page {
         if (!cloudReady()) return page
