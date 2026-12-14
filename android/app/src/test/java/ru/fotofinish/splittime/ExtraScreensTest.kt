@@ -66,8 +66,16 @@ class ExtraScreensTest {
         assertNull(rows[2].place)
         assertEquals(1, rows[2].dnf)
         assertEquals(41.0, rows[0].average!!, 0.001)
+        assertEquals(kotlin.math.sqrt(2.0), rows[0].spread!!, 0.0001)
+        assertEquals(2, rows[0].tries)
+        val withDns = AthleteCompare.rows(
+            mapOf(7 to listOf(AthleteCompare.Attempt(40.0, false), AthleteCompare.Attempt(null, false, dns = true))),
+        )
+        assertEquals(1, withDns.single().tries)
         assertTrue(AthleteCompare.showsGraph(listOf(listOf(40.0, 42.0), listOf(40.0))))
         assertFalse(AthleteCompare.showsGraph(listOf(listOf(40.0), emptyList())))
+        assertEquals(listOf("№ 007" to listOf(40.0)), AthleteCompare.chartSeries(listOf("№ 007" to listOf(40.0), "№ 008" to emptyList())))
+        assertEquals(listOf(1, 2, 3), AthleteCompare.attemptAxis(3))
     }
 
     @Test

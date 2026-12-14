@@ -465,6 +465,12 @@ object TimeFormat {
         else "%d.%02d".format(rest / 100, rest % 100)
     }
 
+    /** Среднее и медиана: округление до сотых, как `TimeParser.rounded`. */
+    fun rounded(seconds: Double): String {
+        val safe = seconds.coerceIn(0.0, MAX_SECONDS)
+        return format(kotlin.math.round(safe * 100.0) / 100.0)
+    }
+
     /** Строка датчика в его формате: 31.48 → «Fin: 00-00-31-48». */
     fun demoFin(seconds: Double): String {
         val cs = kotlin.math.round(seconds * 100).toInt().coerceAtLeast(0)

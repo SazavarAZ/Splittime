@@ -1364,16 +1364,18 @@ private fun ProtocolExportMenu(enabled: Boolean, onPick: (String) -> Unit) {
             SymbolMark("square.and.arrow.up", if (enabled) RaceColors.accent else RaceColors.secondary, 22.dp)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = RaceColors.card) {
-            ProtocolMenu.export.forEach { label ->
+            ProtocolMenu.export.forEachIndexed { index, label ->
                 DropdownMenuItem(
                     text = { Text(label, color = RaceColors.text) },
+                    leadingIcon = { SymbolMark(ProtocolMenu.exportIcon[index], RaceColors.text, 18.dp) },
                     onClick = { open = false; onPick(label) },
                 )
             }
             HorizontalDivider(color = RaceColors.text.copy(alpha = 0.12f))
-            ProtocolMenu.exportCloud.forEach { label ->
+            ProtocolMenu.exportCloud.forEachIndexed { index, label ->
                 DropdownMenuItem(
                     text = { Text(label, color = RaceColors.text) },
+                    leadingIcon = { SymbolMark(ProtocolMenu.exportCloudIcon[index], RaceColors.text, 18.dp) },
                     onClick = { open = false; onPick(label) },
                 )
             }
@@ -1506,6 +1508,8 @@ private fun ProtocolScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     var confirmClear by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
+    var awaitingDisk by remember { mutableStateOf(false) }
+    var diskAlert by remember { mutableStateOf<String?>(null) }
     var bySum by remember { mutableStateOf(false) }
     var editConditions by remember { mutableStateOf(false) }
     var deleteId by remember { mutableStateOf<Long?>(null) }
@@ -1628,6 +1632,40 @@ private fun ProtocolScreen(
     }
     val conditions = vm.conditionsFor(conditionKey)
     val conditionsLine = ProtocolMenu.conditionsSummary(conditions)
+    LaunchedEffect(ui.diskMessage, awaitingDisk) {
+        if (awaitingDisk && ui.diskMessage.isNotEmpty()) {
+            diskAlert = ui.diskMessage
+            awaitingDisk = false
+        }
+    }
+    diskAlert?.let { message ->
+        val link = Regex("https?://\\S+").find(message)?.value?.trimEnd('.', ',')
+        val published = message.startsWith("Ссылка на протокол:")
+        AlertDialog(
+            onDismissRequest = { diskAlert = null },
+            containerColor = RaceColors.card,
+            title = { Text(if (published) ProtocolMenu.PUBLISH_TITLE else ProtocolMenu.DISK_ALERT, color = RaceColors.text) },
+            text = { Text(message, color = RaceColors.secondary) },
+            confirmButton = {
+                Row {
+                    if (published && link != null) {
+                        TextButton(onClick = {
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("протокол", link))
+                        }) { Text(ProtocolMenu.COPY_LINK, color = RaceColors.accent) }
+                        TextButton(onClick = {
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_TEXT, link)
+                            }
+                            context.startActivity(android.content.Intent.createChooser(send, ProtocolMenu.SHARE_LINK))
+                        }) { Text(ProtocolMenu.SHARE_LINK, color = RaceColors.accent) }
+                    }
+                    TextButton(onClick = { diskAlert = null }) { Text("OK", color = RaceColors.accent) }
+                }
+            },
+        )
+    }
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1644,8 +1682,16 @@ private fun ProtocolScreen(
                                 context.startActivity(android.content.Intent.createChooser(send, label))
                             }
                             ProtocolMenu.export[3] -> vm.exportShare("fis", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
-                            ProtocolMenu.exportCloud[0] -> vm.uploadToDisk(ids = exportIds)
-                            ProtocolMenu.exportCloud[1] -> vm.uploadToDisk(true, exportIds)
+                            ProtocolMenu.exportCloud[0] -> {
+                                awaitingDisk = true
+                                vm.clearDiskMessage()
+                                vm.uploadToDisk(ids = exportIds)
+                            }
+                            ProtocolMenu.exportCloud[1] -> {
+                                awaitingDisk = true
+                                vm.clearDiskMessage()
+                                vm.uploadToDisk(true, exportIds)
+                            }
                         }
                     }
                 }
@@ -1693,9 +1739,6 @@ private fun ProtocolScreen(
                         }
                     }
                 }
-                if (ui.diskMessage.isNotEmpty()) {
-                    Text(ui.diskMessage, color = RaceColors.secondary, fontSize = 13.sp)
-                }
                 if (attemptCount == 0) {
                     Column(
                         Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp),
@@ -1706,7 +1749,7 @@ private fun ProtocolScreen(
                         val endedRecently = endStamp != null && System.currentTimeMillis() - endStamp < 50 * 60_000
                         val recentReal = ui.results.any { !it.demo && it.bib != Cmd.TRIAL_BIB && System.currentTimeMillis() - it.at < 50 * 60_000 }
                         if (ScreenCopy.canShowSample(live, recentReal, endedRecently)) {
-                            SmallAction(ProtocolMenu.DEMO, RaceColors.accent, Modifier.fillMaxWidth(), minHeight = 44.dp, onClick = vm::addSampleTraining)
+                            SmallAction(ProtocolMenu.DEMO, RaceColors.accent, Modifier.fillMaxWidth(), mark = "wand.and.stars", minHeight = 44.dp, onClick = vm::addSampleTraining)
                         }
                     }
                 } else {
@@ -1714,6 +1757,7 @@ private fun ProtocolScreen(
                         if (showStats) ProtocolMenu.HIDE_STATS else ProtocolMenu.SHOW_STATS,
                         RaceColors.accent,
                         Modifier.fillMaxWidth(),
+                        mark = if (showStats) "chart.bar.xaxis" else "chart.bar.fill",
                         minHeight = 44.dp,
                     ) { showStats = !showStats }
                 }
@@ -2293,8 +2337,8 @@ private fun StatsBody(
         "Попыток" to board.attempts.toString(),
         "Спортсменов" to board.athleteCount.toString(),
         "DNF" to board.dnf.toString(),
-        "Среднее" to (board.average?.let { TimeFormat.format(it) } ?: "—"),
-        "Медиана" to (board.median?.let { TimeFormat.format(it) } ?: "—"),
+        "Среднее" to (board.average?.let { TimeFormat.rounded(it) } ?: "—"),
+        "Медиана" to (board.median?.let { TimeFormat.rounded(it) } ?: "—"),
         "Разброс" to (board.spread?.let { "±${"%.2f".format(java.util.Locale.US, it)}" } ?: "—"),
     )
     tiles.chunked(3).forEach { row ->
@@ -2312,7 +2356,7 @@ private fun StatsBody(
     if (board.times.size > 1) {
         Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel(ProtocolMenu.TRACK)
-            TrackTrendChart(rows)
+            TrackTrendChart(rows) { bib -> ui.athletes.firstOrNull { it.bib == bib }?.name }
         }
     }
     Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2428,7 +2472,11 @@ private fun StatsBody(
 private fun CompareChosen(ui: UiState, shown: List<ProtocolEntry>, picked: Set<Int>) {
     val selected = picked.associateWith { bib ->
         shown.filter { (it.bib ?: -1) == bib }.sortedBy { it.at }.map { row ->
-            AthleteCompare.Attempt(row.seconds, row.display.equals("DNF", ignoreCase = true))
+            AthleteCompare.Attempt(
+                row.seconds,
+                row.display.equals("DNF", ignoreCase = true),
+                row.seconds == null && row.display.equals("DNS", ignoreCase = true),
+            )
         }
     }
     val rows = AthleteCompare.rows(selected)
@@ -2501,7 +2549,7 @@ private fun AthleteAttemptPage(ui: UiState, results: List<ProtocolEntry>, bib: I
     val trend = if (times.size >= 2) times.last() - times.first() else null
     val tiles = listOf(
         "Лучшее" to (best?.let { TimeFormat.format(it) } ?: "—"),
-        "Среднее" to (average?.let { TimeFormat.format(it) } ?: "—"),
+        "Среднее" to (average?.let { TimeFormat.rounded(it) } ?: "—"),
         "Разброс" to (spread?.let { "±${"%.2f".format(java.util.Locale.US, it)}" } ?: "—"),
         "Прогресс" to (trend?.let { "%+.2f".format(java.util.Locale.US, it) } ?: "—"),
     )
@@ -4187,12 +4235,22 @@ internal fun Field(
     digits: Boolean = false,
     decimal: Boolean = false,
     lines: Int = 1,
+    hint: String = "",
     onChange: (String) -> Unit,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
-        label = { Text(label) },
+        label = if (label.isNotEmpty()) {
+            { Text(label) }
+        } else {
+            null
+        },
+        placeholder = if (hint.isNotEmpty()) {
+            { Text(hint, color = RaceColors.secondary) }
+        } else {
+            null
+        },
         singleLine = lines <= 1,
         minLines = lines,
         maxLines = lines,
@@ -4840,76 +4898,96 @@ private fun TodayPage(
 
 @Composable
 private fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, key: String? = null) {
-    val saved = remember(key) { if (key == null) vm.conditions() else vm.conditionsFor(key) }
+    val saved = remember(key) { if (key == null) vm.conditions() + vm.conditionsNote() else vm.conditionsFor(key) }
     var track by remember { mutableStateOf(saved.getOrElse(0) { "" }) }
     var weather by remember { mutableStateOf(saved.getOrElse(1) { "" }) }
     var temperature by remember { mutableStateOf(saved.getOrElse(2) { "" }) }
     var wax by remember { mutableStateOf(saved.getOrElse(3) { "" }) }
-    var memo by remember(key) { mutableStateOf(if (key == null) vm.conditionsNote() else saved.getOrElse(4) { "" }) }
-    var savedNote by remember { mutableStateOf("") }
+    var memo by remember(key) { mutableStateOf(saved.getOrElse(4) { "" }) }
     var weatherNote by remember { mutableStateOf("") }
-    val day = remember {
-        java.text.SimpleDateFormat("d MMMM", java.util.Locale("ru")).format(java.util.Date())
+    var weatherBusy by remember { mutableStateOf(false) }
+    var autoFilled by remember { mutableStateOf(false) }
+    val stamp = key?.substringBefore("|")?.toLongOrNull()?.takeIf { it > 0L } ?: System.currentTimeMillis()
+    val day = remember(stamp) {
+        java.text.SimpleDateFormat("d MMMM", java.util.Locale("ru")).format(java.util.Date(stamp))
     }
+    val partLine = remember(stamp) { vm.sessionBounds().title(vm.sessionBounds().key(stamp)) }
     fun keepSnow(nextWeather: String): String {
         val snow = listOf("жёсткий", "лёд", "свежий", "мягкий", "мокрый").filter { weather.contains(it) && !nextWeather.contains(it) }
         return (listOf(nextWeather) + snow).filter { it.isNotBlank() }.joinToString(", ")
     }
+    fun applyWeather(now: ru.fotofinish.splittime.protocol.WeatherNow.Now?, error: String?, fromButton: Boolean) {
+        weatherBusy = false
+        if (now == null) {
+            if (fromButton) weatherNote = error ?: ProtocolMenu.WEATHER_NO_PLACE
+            return
+        }
+        if (!fromButton && weather.isNotBlank()) return
+        weather = keepSnow(ru.fotofinish.splittime.protocol.WeatherNow.weatherText(now))
+        temperature = ru.fotofinish.splittime.protocol.WeatherNow.temperatureText(now)
+        autoFilled = true
+        weatherNote = ""
+    }
     LaunchedEffect(Unit) {
-        if (weather.isBlank()) {
-            vm.fetchWeather { now ->
-                if (now != null && weather.isBlank()) {
-                    weather = WeatherNow.weatherText(now)
-                    temperature = WeatherNow.temperatureText(now)
-                }
-            }
+        if (weather.isBlank() && temperature.isBlank()) {
+            weatherBusy = true
+            vm.fetchWeather { now, error -> applyWeather(now, error, fromButton = false) }
         }
     }
-    InfoPage("Условия · $day", onBack, sheet = true) {
-        Text("Трасса, погода, снег и мазь этой тренировки.", color = RaceColors.secondary, fontSize = 13.sp)
-        Text("Трасса", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Field("Трасса", track) { track = it }
-        Text("Погода", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Field("Погода", weather) { weather = it }
-        Field("Температура", temperature) { temperature = it }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("солнце", "облачно", "снегопад", "туман", "ветер").forEach { chip ->
-                TextButton(onClick = { weather = appendChip(weather, chip) }) {
-                    Text(chip, color = if (weather.contains(chip)) RaceColors.accent else RaceColors.text)
+    Column(Modifier.fillMaxSize()) {
+        InlineBar("Условия · $day", onBack = onBack, backLabel = "Отмена") {
+            TextButton(onClick = {
+                if (key == null) vm.saveConditions(track, weather, temperature, wax, memo)
+                else vm.saveConditionsFor(key, track, weather, temperature, wax, memo)
+                onBack()
+            }) { Text("Сохранить", color = RaceColors.accent, fontSize = 17.sp) }
+        }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(partLine, color = RaceColors.secondary, fontSize = 13.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            Text("Трасса", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Field("", track, hint = ProtocolMenu.TRACK_HINT) { track = it }
+            Text("Погода", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Field("", weather, hint = ProtocolMenu.WEATHER_HINT, lines = 2) { weather = it }
+            Field("", temperature, hint = ProtocolMenu.TEMP_HINT) { temperature = it }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("солнце", "облачно", "снегопад", "туман", "ветер").forEach { chip ->
+                    TextButton(onClick = { weather = appendChip(weather, chip) }) {
+                        Text(chip, color = if (weather.contains(chip)) RaceColors.accent else RaceColors.text)
+                    }
                 }
             }
-        }
-        Text("Снег", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("жёсткий", "лёд", "свежий", "мягкий", "мокрый").forEach { chip ->
-                TextButton(onClick = { weather = appendChip(weather, chip) }) {
-                    Text(chip, color = if (weather.contains(chip)) RaceColors.accent else RaceColors.text)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("жёсткий", "лёд", "свежий", "мягкий", "мокрый").forEach { chip ->
+                    TextButton(onClick = { weather = appendChip(weather, chip) }) {
+                        Text(chip, color = if (weather.contains(chip)) RaceColors.accent else RaceColors.text)
+                    }
                 }
             }
-        }
-        SmallAction("Погода сейчас — подставить автоматически", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-            weatherNote = "Запрос погоды…"
-            vm.fetchWeather { now ->
-                if (now == null) {
-                    weatherNote = "Место телефона ещё не известно или сервис погоды не ответил"
-                } else {
-                    weather = keepSnow(WeatherNow.weatherText(now))
-                    temperature = WeatherNow.temperatureText(now)
-                    weatherNote = "Погода подставлена, её можно поправить"
-                }
+            SmallAction(
+                if (weatherBusy) ProtocolMenu.WEATHER_BUSY else ProtocolMenu.WEATHER_BUTTON,
+                RaceColors.cardHi,
+                Modifier.fillMaxWidth(),
+                mark = "location.circle",
+            ) {
+                if (weatherBusy) return@SmallAction
+                weatherBusy = true
+                weatherNote = ""
+                vm.fetchWeather { now, error -> applyWeather(now, error, fromButton = true) }
             }
+            if (weatherNote.isNotEmpty()) Text(weatherNote, color = RaceColors.wait, fontSize = 13.sp)
+            Text(
+                if (autoFilled) ProtocolMenu.WEATHER_FILLED else ProtocolMenu.WEATHER_FOOTER,
+                color = RaceColors.secondary,
+                fontSize = 12.sp,
+            )
+            Text("Мазь / подготовка", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Field("", wax, hint = ProtocolMenu.WAX_HINT, lines = 2) { wax = it }
+            Text("Заметка", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Field("", memo, hint = "Заметка", lines = 4) { memo = it }
         }
-        Text("Мазь / подготовка", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Field("Мазь", wax) { wax = it }
-        Text("Заметка", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Field("Заметка", memo) { memo = it }
-        SmallAction("Сохранить", RaceColors.accent, Modifier.fillMaxWidth()) {
-            if (key == null) vm.saveConditions(track, weather, temperature, wax, memo)
-            else vm.saveConditionsFor(key, track, weather, temperature, wax, memo)
-            savedNote = "Условия записаны"
-        }
-        if (weatherNote.isNotEmpty()) Text(weatherNote, color = RaceColors.secondary, fontSize = 13.sp)
-        if (savedNote.isNotEmpty()) Text(savedNote, color = RaceColors.best, fontWeight = FontWeight.SemiBold)
     }
 }
 

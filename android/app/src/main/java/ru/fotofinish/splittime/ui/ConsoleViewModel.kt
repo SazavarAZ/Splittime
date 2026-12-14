@@ -75,6 +75,7 @@ import ru.fotofinish.splittime.protocol.OperatorGate
 import ru.fotofinish.splittime.protocol.RunComparison
 import ru.fotofinish.splittime.protocol.PersistedRace
 import ru.fotofinish.splittime.protocol.PhoneRole
+import ru.fotofinish.splittime.protocol.ProtocolMenu
 import ru.fotofinish.splittime.protocol.ProtocolTable
 import ru.fotofinish.splittime.protocol.SessionCodes
 import ru.fotofinish.splittime.protocol.StartList
@@ -404,6 +405,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var modeBusyUntil = 0L
     private var crashTestSent = false
     private var diskMessage = ""
+
+    internal fun clearDiskMessage() {
+        diskMessage = ""
+        publish()
+    }
     private var intervalLine = ""
     private var intervalTone = ""
     private val crashGate = CrashReports.Gate()
@@ -2840,13 +2846,22 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { java.net.URL(url).openStream().bufferedReader().use { it.readText() } }.getOrDefault("")
 
     /** Кнопка погоды. Тесты и сборка APK Open-Meteo не вызывают. */
-    fun fetchWeather(done: (WeatherNow.Now?) -> Unit) {
+    fun fetchWeather(done: (WeatherNow.Now?, String?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val spot = lastLocation()
-            val parsed = spot?.let { (lat, lon) ->
-                runCatching { java.net.URL(WeatherNow.url(lat, lon)).readText() }.getOrNull()?.let { WeatherNow.parse(it) }
+            if (spot == null) {
+                withContext(Dispatchers.Main) { done(null, ProtocolMenu.WEATHER_NO_PLACE) }
+                return@launch
             }
-            withContext(Dispatchers.Main) { done(parsed) }
+            val (lat, lon) = spot
+            val body = runCatching { java.net.URL(WeatherNow.url(lat, lon)).readText() }.getOrNull()
+            val parsed = body?.let { WeatherNow.parse(it) }
+            val error = when {
+                body == null -> ProtocolMenu.WEATHER_OFFLINE
+                parsed == null -> ProtocolMenu.WEATHER_BAD
+                else -> null
+            }
+            withContext(Dispatchers.Main) { done(parsed, error) }
         }
     }
 
@@ -4127,7 +4142,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val got = diskExchange(look.method, look.url, token, null)
         if (got.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
         val url = YandexDiskApi.publicUrl(got.second)
-        return if (url.isNullOrEmpty()) uploaded else "Протокол опубликован: $url"
+        return if (url.isNullOrEmpty()) uploaded else ProtocolMenu.publishBody(url)
     }
 
     private fun diskFailure(reply: YandexDiskApi.Reply): String = when (reply) {

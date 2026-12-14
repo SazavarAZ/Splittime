@@ -747,6 +747,62 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 drawRoundRect(tint, Offset(w * 0.16f, w * 0.3f), androidx.compose.ui.geometry.Size(w * 0.6f, w * 0.4f), androidx.compose.ui.geometry.CornerRadius(w * 0.06f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
                 drawRect(tint, Offset(w * 0.22f, w * 0.38f), androidx.compose.ui.geometry.Size(w * 0.42f, w * 0.24f))
             }
+            "tablecells" -> {
+                drawRoundRect(tint, Offset(w * 0.16f, w * 0.18f), androidx.compose.ui.geometry.Size(w * 0.68f, w * 0.64f), androidx.compose.ui.geometry.CornerRadius(w * 0.04f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
+                line(Offset(w * 0.5f, w * 0.18f), Offset(w * 0.5f, w * 0.82f), w * 0.05f)
+                line(Offset(w * 0.16f, w * 0.5f), Offset(w * 0.84f, w * 0.5f), w * 0.05f)
+            }
+            "doc.richtext" -> {
+                drawRoundRect(tint, Offset(w * 0.24f, w * 0.12f), androidx.compose.ui.geometry.Size(w * 0.52f, w * 0.76f), androidx.compose.ui.geometry.CornerRadius(w * 0.04f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
+                line(Offset(w * 0.34f, w * 0.32f), Offset(w * 0.66f, w * 0.32f), w * 0.05f)
+                line(Offset(w * 0.34f, w * 0.46f), Offset(w * 0.66f, w * 0.46f), w * 0.05f)
+                line(Offset(w * 0.34f, w * 0.6f), Offset(w * 0.54f, w * 0.6f), w * 0.05f)
+            }
+            "doc.plaintext" -> {
+                drawRoundRect(tint, Offset(w * 0.24f, w * 0.12f), androidx.compose.ui.geometry.Size(w * 0.52f, w * 0.76f), androidx.compose.ui.geometry.CornerRadius(w * 0.04f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
+                line(Offset(w * 0.34f, w * 0.4f), Offset(w * 0.66f, w * 0.4f), w * 0.05f)
+                line(Offset(w * 0.34f, w * 0.56f), Offset(w * 0.66f, w * 0.56f), w * 0.05f)
+            }
+            "chevron.left.forwardslash.chevron.right" -> {
+                line(Offset(w * 0.28f, w * 0.32f), Offset(w * 0.16f, c.y), w * 0.07f)
+                line(Offset(w * 0.16f, c.y), Offset(w * 0.28f, w * 0.68f), w * 0.07f)
+                line(Offset(w * 0.58f, w * 0.28f), Offset(w * 0.42f, w * 0.72f), w * 0.07f)
+                line(Offset(w * 0.72f, w * 0.32f), Offset(w * 0.84f, c.y), w * 0.07f)
+                line(Offset(w * 0.84f, c.y), Offset(w * 0.72f, w * 0.68f), w * 0.07f)
+            }
+            "icloud.and.arrow.up" -> {
+                drawCircle(tint, w * 0.16f, Offset(w * 0.38f, w * 0.58f))
+                drawCircle(tint, w * 0.12f, Offset(w * 0.58f, w * 0.62f))
+                line(Offset(c.x, w * 0.22f), Offset(c.x, w * 0.48f), w * 0.07f)
+                line(Offset(w * 0.4f, w * 0.34f), Offset(c.x, w * 0.18f), w * 0.07f)
+                line(Offset(w * 0.6f, w * 0.34f), Offset(c.x, w * 0.18f), w * 0.07f)
+            }
+            "link" -> {
+                drawRoundRect(tint, Offset(w * 0.12f, w * 0.38f), androidx.compose.ui.geometry.Size(w * 0.36f, w * 0.24f), androidx.compose.ui.geometry.CornerRadius(w * 0.1f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                drawRoundRect(tint, Offset(w * 0.52f, w * 0.38f), androidx.compose.ui.geometry.Size(w * 0.36f, w * 0.24f), androidx.compose.ui.geometry.CornerRadius(w * 0.1f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+            }
+            "chart.bar.fill" -> {
+                drawRect(tint, Offset(w * 0.18f, w * 0.48f), androidx.compose.ui.geometry.Size(w * 0.16f, w * 0.34f))
+                drawRect(tint, Offset(w * 0.42f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.16f, w * 0.54f))
+                drawRect(tint, Offset(w * 0.66f, w * 0.4f), androidx.compose.ui.geometry.Size(w * 0.16f, w * 0.42f))
+            }
+            "chart.bar.xaxis" -> {
+                line(Offset(w * 0.14f, w * 0.82f), Offset(w * 0.88f, w * 0.82f), w * 0.06f)
+                drawRect(tint, Offset(w * 0.22f, w * 0.46f), androidx.compose.ui.geometry.Size(w * 0.14f, w * 0.36f))
+                drawRect(tint, Offset(w * 0.44f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.14f, w * 0.54f))
+                drawRect(tint, Offset(w * 0.66f, w * 0.4f), androidx.compose.ui.geometry.Size(w * 0.14f, w * 0.42f))
+            }
+            "wand.and.stars" -> {
+                line(Offset(w * 0.22f, w * 0.78f), Offset(w * 0.62f, w * 0.28f), w * 0.08f)
+                drawCircle(tint, w * 0.06f, Offset(w * 0.74f, w * 0.24f))
+                drawCircle(tint, w * 0.04f, Offset(w * 0.58f, w * 0.16f))
+                drawCircle(tint, w * 0.035f, Offset(w * 0.82f, w * 0.4f))
+            }
+            "location.circle" -> {
+                drawCircle(tint, w * 0.34f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
+                drawCircle(tint, w * 0.08f, Offset(c.x, w * 0.4f))
+                line(Offset(c.x, w * 0.48f), Offset(c.x, w * 0.7f), w * 0.06f)
+            }
             else -> drawCircle(tint, w * 0.28f, c)
         }
     }
