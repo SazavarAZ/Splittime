@@ -79,6 +79,33 @@ class TodayRoster {
      */
     var exclusiveOrder: Boolean = false
 
+    /** Эталон и те, кто отмечен на сегодня, но в эталон ещё не вписан. */
+    fun checklist(): List<Athlete> {
+        val known = master.map { it.bib }.toSet()
+        return (master.toList() + today.filter { it.bib !in known }).sortedBy { it.bib }
+    }
+
+    /** Карточка открытого списка. Тот же номер в другом списке её не подменяет. */
+    fun card(bib: Int): Athlete? =
+        activePeople().firstOrNull { it.bib == bib }
+            ?: today.firstOrNull { it.bib == bib }
+            ?: master.firstOrNull { it.bib == bib }
+            ?: saved.firstNotNullOfOrNull { list -> list.athletes.firstOrNull { it.bib == bib } }
+
+    /** Вставка в тот список, который сейчас открыт: эталон, сегодня или сохранённый. */
+    fun writeInto(target: String, list: List<Athlete>): Int = when (target) {
+        "master" -> writeMaster(list)
+        "today" -> writeToday(list)
+        else -> writeSaved(target, list, replace = false)
+    }
+
+    /** «Отметить всех» ставит эталон. «Снять все» очищает сегодня, включая тех, кого в эталоне нет. */
+    fun markAllToday(on: Boolean) {
+        today.clear()
+        if (on) today += master.map { it }
+        today.sortBy { it.bib }
+    }
+
     /** Открытый список: «На сегодня» или выбранный предварительный. */
     fun activePeople(): List<Athlete> {
         if (source == RosterSource.SAVED) {
@@ -206,12 +233,14 @@ class TodayRoster {
         clean.complete && clean.bib != Cmd.TRIAL_BIB && clean.bib in 1..998
 
     fun setToday(bib: Int, on: Boolean) {
+        if (!on) {
+            today.removeAll { it.bib == bib }
+            return
+        }
         val known = master.firstOrNull { it.bib == bib } ?: return
         today.removeAll { it.bib == bib }
-        if (on) {
-            today += known
-            today.sortBy { it.bib }
-        }
+        today += known
+        today.sortBy { it.bib }
     }
 
     /** Новый или исправленный спортсмен попадает и в общий список, и на сегодня. */
@@ -285,7 +314,7 @@ class TodayRoster {
                     birthYear = born,
                     gender = gender,
                     rank = parts.getOrNull(5).orEmpty(),
-                    club = parts.getOrNull(6).orEmpty(),
+                    club = parts.drop(6).filter { !it.contains("г.р.") }.joinToString(" ").trim(),
                 ).trimmed()
                 if (!athlete.complete) {
                     skipped += 1

@@ -154,8 +154,9 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
 
 @Composable
 fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.ProtocolEntry> = ui.results.filter { it.bib != Cmd.TRIAL_BIB }, metric: ru.fotofinish.splittime.protocol.BoardPool.Metric = ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME, onClose: () -> Unit) {
-    val attempts = rows
-    val heroRow = attempts.maxByOrNull { it.at }?.takeIf { it.countsOnBoard() && it.seconds != null } ?: attempts.firstOrNull { it.countsOnBoard() && it.seconds != null }
+    val heroRow = ru.fotofinish.splittime.protocol.BoardFace.latest(rows)
+    val ranked = ru.fotofinish.splittime.protocol.BoardFace.list(rows)
+    val heroPlace = heroRow?.let { ru.fotofinish.splittime.protocol.BoardFace.place(it, rows) }
     fun who(bib: Int?): String {
         val name = ui.athletes.firstOrNull { it.bib == bib }?.name?.takeIf { it.isNotBlank() }
         val number = bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "без номера"
@@ -180,15 +181,32 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
                         Color.White,
                     )
                     Text(who(heroRow.bib), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    if (heroPlace != null) {
+                        Text(
+                            ru.fotofinish.splittime.protocol.BoardFace.placeLine(heroPlace),
+                            color = if (heroPlace.place == 1) RaceColors.best else RaceColors.accent,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        heroPlace.gap?.let { gap ->
+                            Text(
+                                ru.fotofinish.splittime.protocol.BoardFace.gapLine(gap),
+                                color = RaceColors.worst,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = RaceType.face,
+                            )
+                        }
+                    }
                 }
             }
         }
         val list: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-                if (attempts.isEmpty()) {
+                if (ranked.isEmpty()) {
                     Text("Ждём первый результат", color = Color.White.copy(alpha = 0.7f), fontSize = 18.sp)
                 }
-                attempts.forEach { row ->
+                ranked.forEach { row ->
                     val tone = when {
                         row.display == "DNF" || row.display == "DSQ" -> RaceColors.worst
                         row.id == heroRow?.id -> RaceColors.best
@@ -284,7 +302,13 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.splittime.protocol.Athlete) -> Unit = {}, onDelete: (Int) -> Unit = {}) {
+fun MasterRosterPage(
+    ui: UiState,
+    onBack: () -> Unit,
+    onSave: (ru.fotofinish.splittime.protocol.Athlete) -> Unit = {},
+    onDelete: (Int) -> Unit = {},
+    onPaste: () -> Unit = {},
+) {
     var edit by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
     edit?.let { athlete ->
         AthleteEditor(athlete, onCancel = { edit = null }, title = "В список «Все спортсмены»", onSave = {
@@ -294,6 +318,7 @@ fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.spl
     }
     InfoPage("Все спортсмены", onBack) {
         Text("Эталон: ${ui.athletes.size}. Нажмите строку, чтобы поправить карточку.", color = RaceColors.secondary)
+        SmallAction("Вставить списком (из Excel или заметок)", RaceColors.cardHi, Modifier.fillMaxWidth(), onClick = onPaste)
         ui.athletes.forEach { athlete ->
             val today = if (athlete.bib in ui.todayBibs) " · сегодня" else ""
             SwipeRow("Удалить", onSwipe = { onDelete(athlete.bib) }) {
@@ -309,16 +334,24 @@ fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.spl
 }
 
 @Composable
-fun PasteRosterPage(vm: ConsoleViewModel, onBack: () -> Unit) {
+fun PasteRosterPage(vm: ConsoleViewModel, into: String, onBack: () -> Unit) {
     var raw by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
-    val found = remember(raw) { ru.fotofinish.splittime.protocol.TodayRoster.parse(raw).first.size }
+    val parsed = remember(raw) { ru.fotofinish.splittime.protocol.TodayRoster.parse(raw) }
+    val found = parsed.first.size
+    val skipped = parsed.second
     InfoPage("Вставить списком", onBack) {
         Text("номер; Фамилия; Имя; год; пол; разряд; клуб", color = RaceColors.secondary, fontSize = 13.sp)
-        Text("Найдено: $found", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
+        Text("7; Иванов; Пётр; 2012; М; 1 юн; Лыжная свобода", color = RaceColors.secondary, fontSize = 13.sp)
+        Text(
+            if (found == 0) "Спортсмены не найдены" else "Найдено: $found" + if (skipped > 0) " · пропущено строк: $skipped" else "",
+            color = RaceColors.text,
+            fontWeight = FontWeight.SemiBold,
+        )
         Field("Список", raw) { raw = it }
-        SmallAction("Вставить списком (из Excel или заметок)", RaceColors.accent, Modifier.fillMaxWidth()) {
-            val count = vm.importAthletes(raw)
+        SmallAction("Добавить", if (found == 0) RaceColors.cardHi else RaceColors.accent, Modifier.fillMaxWidth()) {
+            if (found == 0) return@SmallAction
+            val count = vm.importAthletes(raw, into)
             note = if (count == 0) "Разобрано строк: 0" else vm.state.value.banner.orEmpty()
         }
         if (note.isNotEmpty()) Text(note, color = if (note.startsWith("Разобрано")) RaceColors.secondary else RaceColors.best)
@@ -713,51 +746,66 @@ fun StartListPage(vm: ConsoleViewModel, group: String? = null, onBack: () -> Uni
 fun TwoCoursesPage(vm: ConsoleViewModel, onBack: () -> Unit) {
     var first by remember { mutableStateOf(vm.courseCode(1)) }
     var second by remember { mutableStateOf(vm.courseCode(2)) }
-    var merged by remember { mutableStateOf(emptyList<ru.fotofinish.splittime.protocol.TwoCoursesMerge.Line>()) }
+    var view by remember { mutableStateOf<ru.fotofinish.splittime.protocol.TwoCoursesMerge.View?>(null) }
+    var live by remember { mutableStateOf(false) }
     val ready = SessionCodes.urls(first).isNotEmpty() && SessionCodes.urls(second).isNotEmpty()
+    LaunchedEffect(live, first, second) {
+        if (!live) return@LaunchedEffect
+        while (true) {
+            vm.loadTwoCourses(first, second) { loaded -> view = loaded }
+            delay(3_000)
+        }
+    }
     InfoPage("Две трассы", onBack) {
         Text(
             "У каждой трассы свой телефон и свой мост. Вместе они видны только через интернет.",
             color = RaceColors.secondary,
             fontSize = 13.sp,
         )
-        Field("Код трассы 1", first) {
-            first = it
-            vm.saveCourseCode(1, it)
-        }
-        Field("Код трассы 2", second) {
-            second = it
-            vm.saveCourseCode(2, it)
-        }
-        var live by remember { mutableStateOf(false) }
-        LaunchedEffect(live, first, second) {
-            if (!live) return@LaunchedEffect
-            while (true) {
-                vm.loadTwoCourses(first, second) { rows -> merged = rows }
-                delay(3_000)
+        if (!live) {
+            Field("Код трассы 1", first) {
+                first = it
+                vm.saveCourseCode(1, it)
             }
-        }
-        SmallAction(if (live) "Обе трассы обновляются" else "Смотреть обе трассы", if (ready) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
-            if (ready) live = true
-        }
-        if (live && merged.isEmpty()) Text(ru.fotofinish.splittime.protocol.ScreenCopy.TWO_COURSES_EMPTY, color = RaceColors.secondary)
-        listOf(1, 2).forEach { course ->
-            val rows = merged.filter { it.course == course }
-            if (rows.isEmpty()) return@forEach
-            Text("Трасса $course", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Field("Код трассы 2", second) {
+                second = it
+                vm.saveCourseCode(2, it)
+            }
+            SmallAction("Смотреть обе трассы", if (ready) RaceColors.accent else RaceColors.cardHi, Modifier.fillMaxWidth()) {
+                if (ready) live = true
+            }
+        } else {
+            view?.sides?.forEach { side ->
+                Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp)) {
+                    Text(side.title.ifBlank { "Трасса ${side.course}" }, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    if (side.coach.isNotBlank()) Text(side.coach, color = RaceColors.secondary, fontSize = 13.sp)
+                    Text(
+                        if (side.onCourse == 0) "На трассе никого" else "На трассе: ${side.onCourse}",
+                        color = if (side.onCourse == 0) RaceColors.secondary else RaceColors.accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Text("Финиши", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            val rows = view?.rows.orEmpty()
+            if (rows.isEmpty()) Text(ru.fotofinish.splittime.protocol.ScreenCopy.TWO_COURSES_EMPTY, color = RaceColors.secondary)
             rows.forEach { row ->
                 Row(
                     Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—",
+                        "Трасса ${row.course}  " + (row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—"),
                         color = RaceColors.text,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
                     Text(row.text, color = RaceColors.text, fontFamily = RaceType.face, fontWeight = FontWeight.SemiBold)
                 }
+            }
+            SmallAction("Другие коды", RaceColors.cardHi, Modifier.fillMaxWidth()) {
+                live = false
+                view = null
             }
         }
     }

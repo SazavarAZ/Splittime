@@ -66,7 +66,7 @@ data class ProtocolEntry(
     val uuid: String? = null,
     /** Секунды по часам телефона от старта до финиша. Расхождение с датчиком помечает «Проверить». */
     val backup: Double? = null,
-    /** Текст до DSQ: время остаётся в `seconds`, показ заменяется на DSQ. */
+    /** Текст до DSQ. Пока стоит DSQ, `seconds` пустые — в рейтинг время не входит. */
     val dsqFrom: String? = null,
     val dsqReason: String? = null,
     val splits: List<Double>? = null,
@@ -469,7 +469,7 @@ class JudgeConsole(
         results.removeAll { it.id == id }
     }
 
-    /** DSQ оставляет секунды в записи, чтобы «Снять DSQ» вернуло время. № 999 в протокол не пишется. */
+    /** DSQ снимает время из рейтинга. «Снять DSQ» возвращает его из `dsqFrom`. № 999 в протокол не пишется. */
     fun setDsq(id: Long, on: Boolean, reason: String? = null): Boolean {
         if (role == PhoneRole.WATCH) return false
         val item = results.firstOrNull { it.id == id } ?: return false
@@ -477,10 +477,12 @@ class JudgeConsole(
         if (on) {
             val why = reason?.trim()?.takeIf { it.isNotEmpty() }
             val from = if (item.display.equals("DSQ", ignoreCase = true)) item.dsqFrom else item.display
-            replace(item.copy(display = "DSQ", dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
+            replace(item.copy(display = "DSQ", seconds = null, dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
         } else {
             val time = item.dsqFrom ?: item.seconds?.let { TimeFormat.format(it) } ?: item.raw.ifBlank { item.display }
-            replace(item.copy(display = time, dsqFrom = null, dsqReason = null, note = ""))
+            val seconds = TimeFormat.seconds(time)
+            val shown = seconds?.let { TimeFormat.format(it) } ?: time
+            replace(item.copy(display = shown, seconds = seconds, dsqFrom = null, dsqReason = null, note = ""))
         }
         return true
     }
@@ -619,9 +621,9 @@ class JudgeConsole(
                 val item = findResult(edit.id) ?: return false
                 val why = edit.reason?.trim()?.takeIf { it.isNotEmpty() }
                 val from = if (item.display.equals("DSQ", ignoreCase = true)) item.dsqFrom else item.display
-                replace(item.copy(display = "DSQ", dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
+                replace(item.copy(display = "DSQ", seconds = null, dsqFrom = from, dsqReason = why, note = why?.let { "DSQ: $it" } ?: "DSQ"))
                 val lane = heat.lanes.firstOrNull { it.resultId == item.id }
-                if (lane != null) heat.record(item.id, item.seconds, "DSQ", lane.id)
+                if (lane != null) heat.record(item.id, null, "DSQ", lane.id)
                 true
             }
             else -> false
@@ -1121,11 +1123,9 @@ class JudgeConsole(
         }
         val waiting = course.any { it.crossedAt == null && !it.passedOver }
         if (variant == RaceVariant.TURN && number != null) {
-            val idx = course.indexOfLast { it.bib == number && it.crossedAt == null && !it.passedOver }
-            if (idx >= 0) markCrossed(idx, crossed) else {
-                course.removeAll { it.bib == number }
-                course.add(Starter(number, crossed, crossed))
-            }
+            // Подтверждение ставит номер в конец: первым у датчика становится тот, кто ушёл раньше.
+            course.removeAll { it.bib == number }
+            course.add(Starter(number, crossed, crossed))
             lastIntervalStart = crossed
         } else if (!waiting && !gateArmedForNobody && number != null && number != Cmd.TRIAL_BIB &&
             (pult.waitingGate == number || pult.queue.any { it.bib == number })

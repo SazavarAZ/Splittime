@@ -182,6 +182,26 @@ class RaceTest {
     }
 
     @Test
+    fun outOfOrderTurnStartPutsTheFirstSensorHeadFirst() {
+        var now = 40_000_000L
+        val c = JudgeConsole { now }
+        c.variant = RaceVariant.TURN
+        c.linkReady = true
+        c.bridgeState = BridgeSensorState.Connected("x")
+        c.sensorConfig = SensorConfig(mode = 4, number = 1, total = 2)
+        arm(c, 1)
+        arm(c, 2)
+        c.ingest("Start 2: x")
+        now += 3_000
+        c.ingest("Start 1: x")
+        assertEquals(listOf(2, 1), c.course.map { it.bib })
+        assertEquals(2, c.nextFinisher())
+        assertEquals(2, c.sensorHead())
+        assertEquals(listOf(Cmd.dnf), c.recordDnf(2))
+        assertTrue(c.results.isEmpty())
+    }
+
+    @Test
     fun turnHeadDnfWaitsForSensorReply() {
         var now = 30_000_000L
         val c = JudgeConsole { now }

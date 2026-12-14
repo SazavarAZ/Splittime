@@ -129,6 +129,19 @@ object TwoCoursesMerge {
         val date: Long = 0,
     )
 
+    data class Side(val course: Int, val title: String, val coach: String, val onCourse: Int, val rows: List<Line>)
+
+    data class View(val sides: List<Side>, val rows: List<Line>)
+
+    fun side(json: String, course: Int): Side {
+        val root = runCatching { com.google.gson.JsonParser.parseString(json).asJsonObject }.getOrNull()
+            ?: return Side(course, "", "", 0, emptyList())
+        val title = root.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        val coach = root.get("coach")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        val riding = root.getAsJsonArray("onCourse")?.size() ?: 0
+        return Side(course, title, coach, riding, fromSession(json, course))
+    }
+
     fun fromSession(json: String, course: Int): List<Line> {
         val file = runCatching { Gson().fromJson(json, File::class.java) }.getOrNull() ?: return emptyList()
         return file.results.orEmpty().map { row ->

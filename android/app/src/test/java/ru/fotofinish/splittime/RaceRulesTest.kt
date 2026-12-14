@@ -273,7 +273,7 @@ class RaceRulesTest {
         assertTrue(c.setDsq(1, true, "воротца"))
         val dsq = c.results.first { it.id == 1L }
         assertEquals("DSQ", dsq.display)
-        assertEquals(31.25, dsq.seconds)
+        assertNull(dsq.seconds)
         assertEquals("31.25", dsq.dsqFrom)
         assertEquals("воротца", dsq.dsqReason)
         assertFalse(dsq.countsOnBoard())
@@ -285,7 +285,7 @@ class RaceRulesTest {
         assertTrue(c.applyRemoteEdit(FinishEdit(action = "dsq", id = "2", reason = "фальстарт")))
         val remote = c.results.first { it.id == 2L }
         assertEquals("DSQ", remote.display)
-        assertEquals(32.00, remote.seconds)
+        assertNull(remote.seconds)
         assertEquals("фальстарт", remote.dsqReason)
     }
 

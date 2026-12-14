@@ -284,6 +284,8 @@ data class UiState(
     val sensorMode: Int? = null,
     val bracketHeats: List<String> = emptyList(),
     val bracketSize: Int = 8,
+    val sensorBatteryLine: String = "",
+    val todayChecklist: List<Athlete> = emptyList(),
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -768,6 +770,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             courseEmpty = console.course.isEmpty(),
             watching = console.role == PhoneRole.WATCH,
             switching = System.currentTimeMillis() < modeBusyUntil,
+            commands = console.modeCommands(variant).size,
         )
         if (!step.applyVariant && !step.send) return
         if (step.applyVariant) setVariant(variant)
@@ -1845,6 +1848,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 if (console.pult.onCourse.isEmpty()) "" else console.pult.onCourse.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" },
             ),
             sensorMode = console.sensorConfig?.mode,
+            sensorBatteryLine = screenText(
+                ru.fotofinish.splittime.protocol.SensorCharge.warning(
+                    console.sensorBattery,
+                    console.sensorConfig?.roleTitle,
+                ).orEmpty(),
+            ),
+            todayChecklist = roster.checklist(),
             bracketHeats = bracket?.rounds()?.flatMap { round ->
                 round.heats.map { heat ->
                     val line = heat.bibs.joinToString("–") { Cmd.pad(it, 3) }.ifEmpty { "нет пары" }
@@ -2246,23 +2256,70 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    fun importAthletes(text: String): Int {
+    fun importAthletes(text: String, into: String = openPasteTarget()): Int {
         val (list, skipped) = TodayRoster.parse(text)
-        val savedId = roster.selectedSaved
-        val wrote = if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED && savedId != null) {
-            roster.writeSaved(savedId, list, replace = false)
-        } else {
-            roster.writeMaster(list)
-        }
-        val where = if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED) {
-            "В список «${roster.activeTitle().substringBefore(" · ")}»: $wrote"
-        } else {
-            "В эталон: $wrote"
+        val wrote = roster.writeInto(into, list)
+        val where = when (into) {
+            "master" -> "В эталон: $wrote"
+            "today" -> "На сегодня: $wrote"
+            else -> "В список «${roster.saved.firstOrNull { it.id == into }?.title ?: roster.activeTitle().substringBefore(" · ")}»: $wrote"
         }
         console.banner = where + if (skipped > 0) ", строк без обязательных полей: $skipped" else ""
         if (wrote > 0) saveRoster()
         publish()
         return wrote
+    }
+
+    /** Куда пишет «Вставить списком», если экран не назвал список. */
+    fun openPasteTarget(): String = when (roster.source) {
+        ru.fotofinish.splittime.protocol.RosterSource.SAVED -> roster.selectedSaved ?: "master"
+        ru.fotofinish.splittime.protocol.RosterSource.TODAY -> "today"
+    }
+
+    fun markEveryoneToday(on: Boolean) {
+        roster.markAllToday(on)
+        saveRoster()
+        publish()
+    }
+
+    /** Карточка эталона не ставит номер на сегодня. */
+    fun saveMaster(athlete: ru.fotofinish.splittime.protocol.Athlete) {
+        roster.writeMaster(listOf(athlete.trimmed()))
+        saveRoster()
+        publish()
+    }
+
+    fun saveSavedAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete) {
+        val id = roster.selectedSaved ?: return
+        roster.writeSaved(id, listOf(athlete.trimmed()), replace = false)
+        saveRoster()
+        publish()
+    }
+
+    fun deleteSavedAthlete(bib: Int) {
+        val id = roster.selectedSaved ?: return
+        val left = roster.saved.firstOrNull { it.id == id }?.athletes?.filter { it.bib != bib }.orEmpty()
+        roster.writeSaved(id, left, replace = true)
+        saveRoster()
+        publish()
+    }
+
+    /** Правка чужой сессии уходит на стартовый телефон по сети моста. */
+    fun sendWatchedEdit(sessionUrl: String, edit: FinishEdit, done: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val reply = deliver(edit.copy(by = editorName(), editor = editorKey), sessionUrl)
+            val line = when (reply) {
+                "ok" -> ""
+                "wait" -> "Правка не принята: на стартовом телефоне ещё не нажали «Разрешить». После разрешения повторите правку."
+                "denied" -> "Правка не принята: стартовый телефон не разрешил правки с этого телефона."
+                else -> if (sessionUrl.trim().startsWith("http://")) {
+                    "Правка не дошла до стартового телефона — повторите"
+                } else {
+                    "Правки уходят только по сети моста, рядом со стартом"
+                }
+            }
+            withContext(Dispatchers.Main) { done(line) }
+        }
     }
 
     fun useRosterToday() {
@@ -2652,15 +2709,16 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Кнопка «Смотреть обе трассы». Тесты и сборка APK этот запрос не вызывают. */
-    fun loadTwoCourses(first: String, second: String, done: (List<TwoCoursesMerge.Line>) -> Unit) {
+    fun loadTwoCourses(first: String, second: String, done: (TwoCoursesMerge.View) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val left = SessionCodes.urls(first).firstOrNull()?.let { readSession(it) }.orEmpty()
             val right = SessionCodes.urls(second).firstOrNull()?.let { readSession(it) }.orEmpty()
-            val rows = TwoCoursesMerge.rows(
-                TwoCoursesMerge.fromSession(left, 1),
-                TwoCoursesMerge.fromSession(right, 2),
+            val sides = listOf(TwoCoursesMerge.side(left, 1), TwoCoursesMerge.side(right, 2))
+            val view = TwoCoursesMerge.View(
+                sides,
+                TwoCoursesMerge.rows(sides[0].rows, sides[1].rows),
             )
-            withContext(Dispatchers.Main) { done(rows) }
+            withContext(Dispatchers.Main) { done(view) }
         }
     }
 
@@ -3197,7 +3255,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         coach = editorName(),
         updated = System.currentTimeMillis(),
         results = console.results,
-        course = console.course,
+        course = ru.fotofinish.splittime.protocol.SharedCourse.snapshot(
+            console.variant,
+            console.course,
+            console.heat.lanes,
+            console.lastIntervalStart ?: console.heat.heatStartedAt ?: System.currentTimeMillis(),
+        ),
         competition = console.competition?.name,
         roster = roster.master,
         today = roster.today.map { it.bib },
@@ -3776,7 +3839,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "fis" -> File(dir, "FIS_$stamp.xml").also {
-                it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, at, bySum))
+                it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, at, bySum, event = title))
             }
             else -> File(dir, "Протокол_$stamp.csv").also { it.writeText(protocolCsv(ids)) }
         }

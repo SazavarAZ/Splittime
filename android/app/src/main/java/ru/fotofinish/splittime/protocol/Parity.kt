@@ -167,6 +167,7 @@ object ModeChoice {
         courseEmpty: Boolean,
         watching: Boolean,
         switching: Boolean,
+        commands: Int = 0,
     ): Step {
         if (switching) return Step(false, false, 0, false)
         val sensorDiffers = sensorMode != null && sensorMode != want
@@ -176,9 +177,13 @@ object ModeChoice {
         val clear = !same && !courseEmpty
         val send = !same || sensorDiffers
         if (send && !courseEmpty && same) return Step(false, false, 0, false)
-        val hold = if (clear) 7_000L else 0L
+        // После сброса датчик занят 3 с, затем уходит пачка команд. «СТАРТ» закрыт всё это время.
+        val hold = if (clear) lockMs(commands) else 0L
         return Step(!same, clear, hold, send && (courseEmpty || clear))
     }
+
+    /** 3 с после сброса и хвост пачки: 0,4 с между командами и 0,5 с после последней. */
+    fun lockMs(commands: Int): Long = 3_000L + 400L * maxOf(0, commands - 1) + 500L
 }
 
 /** Ролик трассы: снять заезд, зафиксировать пару, открыть со строки протокола и показать скорость. */

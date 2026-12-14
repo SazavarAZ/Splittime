@@ -7,7 +7,13 @@ import java.util.Calendar
  * Время — `TimeFormat.format`. Пробный номер 999 в файл не входит.
  */
 object FisXml {
-    fun make(results: List<ProtocolEntry>, athlete: (Int) -> Athlete?, at: Long, bySum: Boolean = false): String {
+    fun make(
+        results: List<ProtocolEntry>,
+        athlete: (Int) -> Athlete?,
+        at: Long,
+        bySum: Boolean = false,
+        event: String = "",
+    ): String {
         val cal = Calendar.getInstance()
         cal.timeInMillis = at
         val year = cal.get(Calendar.YEAR)
@@ -44,6 +50,10 @@ object FisXml {
         xml.append("    <Season>$season</Season>\n    <Codex></Codex>\n    <Nation>RUS</Nation>\n")
         xml.append("    <Discipline>GS</Discipline>\n    <Category></Category>\n    <Type>Unofficial</Type>\n")
         xml.append("    <Racedate><Day>$day</Day><Month>$month</Month><Year>$year</Year></Racedate>\n")
+        val eventName = event.trim()
+        if (eventName.isNotEmpty() && eventName != "Все виды") {
+            xml.append("    <Eventname>${esc(eventName)}</Eventname>\n")
+        }
         xml.append("  </Raceheader>\n  <AL_race>\n    <AL_classified>\n")
         var rank = 0
         var prev: Double? = null
