@@ -106,6 +106,9 @@ object AthleteCompare {
         val rest = built.filter { it.best == null }.sortedBy { it.bib }
         return ranked + rest
     }
+
+    /** График «Время по попыткам» есть, если хотя бы у одного выбранного больше одной попытки со временем. */
+    fun showsGraph(times: Iterable<List<Double>>): Boolean = times.any { it.size > 1 }
 }
 
 /** Две трассы: оба списка, без демо, новые сверху, не больше 60. */

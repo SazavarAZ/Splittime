@@ -66,6 +66,8 @@ class ExtraScreensTest {
         assertNull(rows[2].place)
         assertEquals(1, rows[2].dnf)
         assertEquals(41.0, rows[0].average!!, 0.001)
+        assertTrue(AthleteCompare.showsGraph(listOf(listOf(40.0, 42.0), listOf(40.0))))
+        assertFalse(AthleteCompare.showsGraph(listOf(listOf(40.0), emptyList())))
     }
 
     @Test

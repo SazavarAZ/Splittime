@@ -70,15 +70,15 @@ object ShownProtocol {
         rows.map { it.mode }.filter { it.isNotBlank() && it !in SERVICE }.distinct()
 
     /**
-     * Чипы вида: каждый режим гонки, «Все виды» только когда в периоде не больше одного настоящего вида,
-     * затем служебные «Копия · протокол на старте» и «Журнал моста», если такие строки есть.
+     * Меню вида, как фильтр «Протокола» на iPhone: «Все виды» первым и только когда в периоде
+     * не больше одного настоящего вида, затем все режимы гонки, затем служебные записи по алфавиту.
      */
     fun chips(rows: List<ProtocolEntry>): List<String> {
         val real = modes(rows)
         val kinds = RaceVariant.entries.map { it.title }
-        val all = if (real.size <= 1) listOf("Все виды") else emptyList()
-        val service = rows.map { it.mode }.filter { it in SERVICE }.distinct()
-        return kinds + all + service
+        val head = if (real.size <= 1) listOf("Все виды") else emptyList()
+        val service = rows.map { it.mode }.filter { it in SERVICE }.distinct().sorted()
+        return head + kinds + service
     }
 
     /** Несколько видов не складываются в один зачёт: «Все» оставляет вид последнего финиша. */
@@ -97,6 +97,65 @@ object ShownProtocol {
         if (discipline in SERVICE) return rows.filter { it.mode == discipline }
         val pool = dropService(rows)
         return if (discipline == "Все" || discipline == "Все виды") pool else pool.filter { it.mode == discipline }
+    }
+}
+
+/** Подписи меню «Протокола» и «Статистики»: тот же порядок и те же слова, что `StatsView` на iPhone. */
+object ProtocolMenu {
+    const val EXPORT_ACCESS = "Выгрузить статистику"
+    val export = listOf(
+        "Excel (.xlsx) — статистика и графики",
+        "PDF — протокол с логотипом",
+        "CSV — протокол (номера и попытки)",
+        "FIS XML — для программ соревнований",
+    )
+    val exportCloud = listOf(
+        "Отправить на Яндекс Диск",
+        "Опубликовать протокол (ссылка)",
+    )
+    const val SHOW_STATS = "Показать статистику"
+    const val HIDE_STATS = "Убрать статистику"
+    const val COMPARE = "Сравнить"
+    const val COMPARE_GO = "Сравнить выбранных"
+    const val COMPARE_NEED = "Отметьте двух и больше спортсменов"
+    const val COMPARE_TITLE = "Сравнение спортсменов"
+    const val CHART = "Время по попыткам"
+    const val CHART_AXIS = "попытка"
+    const val CHART_NOTE = "Ниже — быстрее."
+    const val DELETE_PROTOCOL = "Удалить этот протокол"
+    const val DELETE_DEMO = "Удалить демо-результаты"
+    const val CONDITIONS = "Условия тренировки"
+    const val CONDITIONS_EMPTY = "Не записаны: трасса, погода, снег, мазь."
+    const val ADD_CONDITIONS = "Добавить"
+    const val EDIT_CONDITIONS = "Изменить"
+    const val DEMO = "Показать пример тренировки (демо)"
+    const val ALL_KINDS = "Все виды"
+    const val ATHLETES_BEST = "Спортсмены · по лучшему времени"
+    const val ATHLETES_SUM = "Спортсмены · по сумме двух лучших"
+    const val BY_BEST = "По лучшей"
+    const val BY_SUM = "Сумма 2 лучших"
+    const val TRACK = "Ход трассы за тренировку"
+    const val BEST = "Лучшее время тренировки"
+    const val TREND_FOOTER =
+        "Стрелка — прогресс: последняя попытка быстрее первой (зелёная вниз) или медленнее (красная вверх). Нажмите на спортсмена, чтобы увидеть все попытки."
+
+    fun chosenCount(count: Int) = "Выбрано: $count"
+    fun attemptsTitle(count: Int) = "Попытки · $count"
+    fun allAttemptsTitle(count: Int) = "Все попытки · $count"
+    fun chosenTitle(count: Int) = "Только выбранные · $count"
+
+    fun conditionsSummary(parts: List<String>): String {
+        val labels = listOf("Трасса", "Погода и снег", "Температура", "Мазь / подготовка", "Заметка")
+        return labels.mapIndexedNotNull { index, label ->
+            val value = parts.getOrNull(index)?.trim().orEmpty()
+            if (value.isEmpty()) null else "$label: $value"
+        }.joinToString("; ")
+    }
+
+    fun athleteLabel(bib: Int?, name: String?): String {
+        if (bib == null) return "без номера"
+        val short = "№ ${Cmd.pad(bib, 3)}"
+        return if (name.isNullOrBlank()) short else "$short · $name"
     }
 }
 
