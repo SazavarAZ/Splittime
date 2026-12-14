@@ -52,14 +52,26 @@ data class Athlete(
     }
 }
 
+enum class RosterSource { TODAY, SAVED }
+
+/** Предварительный список группы. В очередь старта попадает выбранный, а не весь эталон. */
+data class SavedList(
+    val id: String = "",
+    val title: String = "",
+    val athletes: List<Athlete> = emptyList(),
+)
+
 /**
- * Список на сегодня и очередь старта. Как на iPhone: отмеченные на сегодня идут по сохранённому
- * порядку, новые — в конце по номерам. В блок встаёт первый, кого ещё нет на трассе.
+ * Список на сегодня и очередь старта. Как на iPhone: открытый список — «На сегодня» или
+ * предварительный — идёт по сохранённому порядку, новые — в конце по номерам.
  */
 class TodayRoster {
     val master = ArrayList<Athlete>()
     val today = ArrayList<Athlete>()
+    val saved = ArrayList<SavedList>()
     var order: List<Int> = emptyList()
+    var source: RosterSource = RosterSource.TODAY
+    var selectedSaved: String? = null
 
     /**
      * Старт-лист записан как очередь старта: в ней только этот порядок.
@@ -67,11 +79,29 @@ class TodayRoster {
      */
     var exclusiveOrder: Boolean = false
 
+    /** Открытый список: «На сегодня» или выбранный предварительный. */
+    fun activePeople(): List<Athlete> {
+        if (source == RosterSource.SAVED) {
+            return saved.firstOrNull { it.id == selectedSaved }?.athletes.orEmpty()
+        }
+        return today.toList()
+    }
+
+    fun activeTitle(): String {
+        if (source == RosterSource.SAVED) {
+            val list = saved.firstOrNull { it.id == selectedSaved }
+                ?: return "Предварительный список не выбран"
+            return "${list.title} · ${list.athletes.size}"
+        }
+        return "На сегодня · ${today.size}"
+    }
+
     fun queue(): List<Athlete> {
         if (exclusiveOrder) return order.map { bib -> athlete(bib) ?: bare(bib) }
-        if (today.isEmpty()) return emptyList()
+        val people = activePeople()
+        if (people.isEmpty()) return emptyList()
         val byBib = LinkedHashMap<Int, Athlete>()
-        today.forEach { byBib.putIfAbsent(it.bib, it) }
+        people.forEach { byBib.putIfAbsent(it.bib, it) }
         val out = ArrayList<Athlete>()
         for (bib in order) byBib.remove(bib)?.let { out += it }
         out += byBib.values.sortedBy { it.bib }
@@ -84,7 +114,96 @@ class TodayRoster {
     fun nextBib(onCourse: Set<Int>): Int? =
         queue().firstOrNull { it.bib !in onCourse }?.bib
 
-    fun athlete(bib: Int): Athlete? = today.firstOrNull { it.bib == bib } ?: master.firstOrNull { it.bib == bib }
+    fun athlete(bib: Int): Athlete? =
+        today.firstOrNull { it.bib == bib }
+            ?: master.firstOrNull { it.bib == bib }
+            ?: saved.firstNotNullOfOrNull { list -> list.athletes.firstOrNull { it.bib == bib } }
+
+    /** Вставка в эталон: карточки, которые уже на сегодня, обновляются. Новые номера на сегодня не ставятся. */
+    fun writeMaster(list: List<Athlete>): Int {
+        var wrote = 0
+        list.forEach { raw ->
+            val clean = raw.trimmed()
+            if (!acceptable(clean)) return@forEach
+            master.removeAll { it.bib == clean.bib }
+            master += clean
+            val onToday = today.indexOfFirst { it.bib == clean.bib }
+            if (onToday >= 0) today[onToday] = clean
+            wrote += 1
+        }
+        master.sortBy { it.bib }
+        today.sortBy { it.bib }
+        return wrote
+    }
+
+    /** Вставка в список на сегодня. В эталон попадает только карточка, которая там уже была. */
+    fun writeToday(list: List<Athlete>): Int {
+        var wrote = 0
+        list.forEach { raw ->
+            val clean = raw.trimmed()
+            if (!acceptable(clean)) return@forEach
+            today.removeAll { it.bib == clean.bib }
+            today += clean
+            val known = master.indexOfFirst { it.bib == clean.bib }
+            if (known >= 0) master[known] = clean
+            wrote += 1
+        }
+        today.sortBy { it.bib }
+        master.sortBy { it.bib }
+        return wrote
+    }
+
+    fun writeSaved(id: String, list: List<Athlete>, replace: Boolean): Int {
+        val index = saved.indexOfFirst { it.id == id }
+        if (index < 0) return 0
+        val current = if (replace) ArrayList() else ArrayList(saved[index].athletes)
+        var wrote = 0
+        list.forEach { raw ->
+            val clean = raw.trimmed()
+            if (!acceptable(clean)) return@forEach
+            current.removeAll { it.bib == clean.bib }
+            current += clean
+            wrote += 1
+        }
+        current.sortBy { it.bib }
+        saved[index] = saved[index].copy(athletes = current)
+        return wrote
+    }
+
+    fun addSaved(title: String): String {
+        val id = java.util.UUID.randomUUID().toString()
+        val name = title.trim().ifBlank { "Список ${saved.size + 1}" }
+        saved += SavedList(id, name, emptyList())
+        selectedSaved = id
+        source = RosterSource.SAVED
+        return id
+    }
+
+    fun selectSaved(id: String) {
+        if (saved.none { it.id == id }) return
+        selectedSaved = id
+        source = RosterSource.SAVED
+    }
+
+    fun useToday() {
+        source = RosterSource.TODAY
+    }
+
+    /** «Группа целиком»: открытый список — выбранный предварительный, даже если его ещё нет. */
+    fun useSaved() {
+        source = RosterSource.SAVED
+        if (selectedSaved == null || saved.none { it.id == selectedSaved }) {
+            selectedSaved = saved.firstOrNull()?.id
+        }
+    }
+
+    fun removeSaved(id: String) {
+        saved.removeAll { it.id == id }
+        if (selectedSaved == id) selectedSaved = saved.firstOrNull()?.id
+    }
+
+    private fun acceptable(clean: Athlete): Boolean =
+        clean.complete && clean.bib != Cmd.TRIAL_BIB && clean.bib in 1..998
 
     fun setToday(bib: Int, on: Boolean) {
         val known = master.firstOrNull { it.bib == bib } ?: return
@@ -199,4 +318,7 @@ data class StoredRoster(
     val today: List<Athlete> = emptyList(),
     val order: List<Int> = emptyList(),
     val exclusive: Boolean = false,
+    val saved: List<SavedList>? = emptyList(),
+    val source: String? = "today",
+    val selectedSaved: String? = null,
 )

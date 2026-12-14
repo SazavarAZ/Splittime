@@ -24,14 +24,15 @@ object FisXml {
         }
         val people = byBib.map { (bib, runs) ->
             val ordered = runs.sortedBy { it.at }
-            val times = ordered.mapNotNull { it.seconds }
+            val times = ordered.mapNotNull { it.seconds }.map { FisTime.hundredths(it) }
             val dsq = ordered.any { it.display == "DSQ" }
             Person(bib, times, dsq)
         }
         fun total(times: List<Double>): Double? {
             if (times.isEmpty()) return null
             if (!bySum) return times.min()
-            return if (times.size >= 2) times[0] + times[1] else times[0]
+            val best = times.sorted().take(2)
+            return if (best.size >= 2) best[0] + best[1] else times[0]
         }
         val ranked = people.mapNotNull { person -> total(person.times)?.let { person to it } }
             .sortedBy { it.second }

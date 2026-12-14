@@ -56,6 +56,17 @@ data class Competition(
             attempts == 2 -> "по сумме двух попыток"
             else -> "по сумме двух лучших из трёх"
         }
+
+    /**
+     * Новый старт-лист. В первой попытке меняется порядок.
+     * Со второй новые номера помечаются как присоединившиеся к текущей попытке и стартуют в конце.
+     */
+    fun withStartList(bibs: List<Int>): Competition {
+        val added = bibs.filter { it !in startList }
+        val next = joined.toMutableMap()
+        if (run > 1) added.forEach { next[it] = run }
+        return copy(startList = bibs, joined = next)
+    }
 }
 
 data class Standing(

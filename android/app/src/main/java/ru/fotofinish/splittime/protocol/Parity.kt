@@ -69,8 +69,22 @@ object ShownProtocol {
     fun modes(rows: List<ProtocolEntry>): List<String> =
         rows.map { it.mode }.filter { it.isNotBlank() && it !in SERVICE }.distinct()
 
-    /** Несколько видов не складываются в один зачёт: остаётся вид последнего финиша. */
+    /**
+     * Чипы вида: каждый режим гонки, «Все виды» только когда в периоде не больше одного настоящего вида,
+     * затем служебные «Копия · протокол на старте» и «Журнал моста», если такие строки есть.
+     */
+    fun chips(rows: List<ProtocolEntry>): List<String> {
+        val real = modes(rows)
+        val kinds = RaceVariant.entries.map { it.title }
+        val all = if (real.size <= 1) listOf("Все виды") else emptyList()
+        val service = rows.map { it.mode }.filter { it in SERVICE }.distinct()
+        return kinds + all + service
+    }
+
+    /** Несколько видов не складываются в один зачёт: «Все» оставляет вид последнего финиша. */
     fun discipline(rows: List<ProtocolEntry>, chosen: String): String {
+        if (chosen in SERVICE) return chosen
+        if (chosen in RaceVariant.entries.map { it.title }) return chosen
         val modes = modes(rows)
         if (modes.size > 1) {
             if (chosen in modes) return chosen
@@ -80,8 +94,9 @@ object ShownProtocol {
     }
 
     fun ranked(rows: List<ProtocolEntry>, discipline: String): List<ProtocolEntry> {
+        if (discipline in SERVICE) return rows.filter { it.mode == discipline }
         val pool = dropService(rows)
-        return if (discipline == "Все") pool else pool.filter { it.mode == discipline }
+        return if (discipline == "Все" || discipline == "Все виды") pool else pool.filter { it.mode == discipline }
     }
 }
 
@@ -140,7 +155,7 @@ object PultRefusal {
 
 /**
  * Повторный выбор того же режима трассу не чистит.
- * Пока датчик переключается, «СТАРТ» остаётся закрыт — и в три секунды после сброса.
+ * «СТАРТ» закрывается только после сброса тех, кто реально был на трассе.
  */
 object ModeChoice {
     data class Step(val applyVariant: Boolean, val clearCourse: Boolean, val holdMs: Long, val send: Boolean)
@@ -161,11 +176,7 @@ object ModeChoice {
         val clear = !same && !courseEmpty
         val send = !same || sensorDiffers
         if (send && !courseEmpty && same) return Step(false, false, 0, false)
-        val hold = when {
-            clear -> 7_000L
-            send -> 4_000L
-            else -> 0L
-        }
+        val hold = if (clear) 7_000L else 0L
         return Step(!same, clear, hold, send && (courseEmpty || clear))
     }
 }
@@ -207,6 +218,23 @@ object CourseRuns {
 
 /** Короткий текст сессии с другого телефона: кто на трассе и последние финиши. */
 object SessionGlance {
+    data class Card(val title: String, val course: List<Int>, val results: List<Pair<Int?, String>>)
+
+    fun card(json: String): Card? {
+        val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return null
+        val title = root.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty().ifBlank { "Тренировка" }
+        val course = root.getAsJsonArray("onCourse")?.mapNotNull { item ->
+            runCatching { item.asJsonObject.get("bib")?.asInt }.getOrNull()
+        }.orEmpty()
+        val results = root.getAsJsonArray("results")?.mapNotNull { item ->
+            val row = item.asJsonObject
+            val bib = row.get("athlete")?.takeIf { !it.isJsonNull }?.asInt
+            val text = row.get("text")?.asString.orEmpty()
+            if (text.isBlank() && bib == null) null else bib to text
+        }.orEmpty()
+        return Card(title, course, results)
+    }
+
     fun lines(json: String): String {
         val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
             ?: return "Сессия ещё не открылась"
