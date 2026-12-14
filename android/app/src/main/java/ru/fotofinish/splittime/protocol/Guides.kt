@@ -526,6 +526,38 @@ object GuideBook {
 
     fun find(id: String): Guide? = all.firstOrNull { it.id == id }
 
+    /** Знак строки инструкции. Имена совпадают с SF Symbol на iPhone. */
+    fun mark(id: String): String = when (id) {
+        "quick" -> "bolt.fill"
+        "demo" -> "play.circle.fill"
+        "flash" -> "cpu"
+        "wifi" -> "wifi"
+        "phones" -> "iphone.radiowaves.left.and.right"
+        "bt" -> "antenna.radiowaves.left.and.right"
+        "ap" -> "dot.radiowaves.left.and.right"
+        "range" -> "antenna.radiowaves.left.and.right"
+        "pass" -> "lock.fill"
+        "ski" -> "figure.skiing.downhill"
+        "roster" -> "list.number"
+        "modes" -> "square.grid.2x2"
+        "newtraining" -> "plus.circle.fill"
+        "courseVideo" -> "video.fill"
+        "weather" -> "cloud.sun.fill"
+        "pult" -> "keyboard"
+        "competition" -> "trophy.fill"
+        "startlist" -> "checklist"
+        "knockout" -> "trophy"
+        "judging" -> "scope"
+        "stats" -> "chart.xyaxis.line"
+        "journal" -> "book"
+        "parents" -> "qrcode"
+        "coachSession" -> "person.2.wave.2.fill"
+        "board" -> "tv"
+        "readiness" -> "checkmark.seal.fill"
+        "trouble" -> "wrench.and.screwdriver.fill"
+        else -> "book"
+    }
+
     /** Шаг по точному названию, как `Guides.step` на iPhone. */
     fun hint(title: String): Pair<Guide, Step>? {
         for (guide in all) {

@@ -47,6 +47,7 @@ import ru.fotofinish.splittime.protocol.BuiltinRoster
 import ru.fotofinish.splittime.protocol.BRIDGE_NAME
 import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
+import ru.fotofinish.splittime.protocol.IdleTraining
 import ru.fotofinish.splittime.protocol.LinkWatch
 import ru.fotofinish.splittime.protocol.Competition
 import ru.fotofinish.splittime.protocol.CompetitionRules
@@ -193,6 +194,8 @@ data class UiState(
     val trialDemoFinish: Boolean = false,
     val lanes: List<String> = emptyList(),
     val competitionLine: String = "",
+    val competitionName: String = "",
+    val nextAttemptBody: String = "",
     val standings: String = "",
     val operatorAsk: String? = null,
     val federation: String? = null,
@@ -1004,21 +1007,156 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** «Не надо»: заезды до этой минуты остаются вне тренировки. Плашка о конце остаётся. */
     fun dismissAutoEnd() {
-        prefs.edit().remove("training.autoEnded").apply()
+        if (!prefs.contains("training.autoEnded")) return
+        val now = System.currentTimeMillis()
+        val end = prefs.getLong("training.end", 0L)
+        val ids = IdleTraining.ownAfter(console.results, end, now, trainings.past(), false).map { it.id }
+        val riders = if (console.demo) emptyList() else console.course.map { it.bib }
+        prefs.edit()
+            .putLong("training.afterEndDismissed", now)
+            .putString("training.afterEndDismissedIDs", ids.joinToString(","))
+            .putString("training.afterEndDismissedRiders", riders.joinToString(","))
+            .apply()
         publish()
     }
 
-    /** Два тихих часа без финиша и без людей на трассе заканчивают тренировку сами. */
+    /**
+     * Цепочка как на iPhone: конец — последний заезд перед паузой больше 2 часов.
+     * Поздний финиш той же цепочки снова открывает тренировку. Чужая тренировка поверх
+     * своей не даёт ей продолжиться: конец только сдвигается до её начала.
+     */
     fun considerIdleEnd() {
         if (console.role == PhoneRole.WATCH) return
         val start = trainingStart() ?: return
-        if (prefs.contains("training.end") || console.course.isNotEmpty()) return
-        val last = console.results.maxOfOrNull { it.at } ?: start
-        if (System.currentTimeMillis() - maxOf(last, start) < 2L * 3600_000) return
-        prefs.edit().putLong("training.autoEnded", last).apply()
-        endTraining()
+        val now = System.currentTimeMillis()
+        noteCourseStarts(start, now)
+        val remembered = longList("training.starts")
+        val courseStarts = if (console.demo) emptyList() else console.course.map { it.armedAt }
+        val activities = IdleTraining.ownActivityDates(console.results) + remembered + courseStarts
+        val active = !prefs.contains("training.end")
+        if (active) {
+            val idle = IdleTraining.endIfIdle(start, longOrNull("training.verifiedUntil"), activities, now, true)
+            if (idle.verified != null) prefs.edit().putLong("training.verifiedUntil", idle.verified).apply()
+            if (idle.ended) {
+                val end = maxOf(idle.end, start)
+                trainings.remember(ru.fotofinish.splittime.protocol.TrainingBounds.Span(start, end))
+                prefs.edit().putLong("training.end", end).putLong("training.autoEnded", end).apply()
+                publish()
+            }
+            return
+        }
+        if (!prefs.contains("training.autoEnded")) return
+        val end = prefs.getLong("training.end", start)
+        val reopen = IdleTraining.reopen(
+            start, end, true, false, console.results, remembered + courseStarts, trainings.past(),
+            longOrNull("training.verifiedUntil"), now,
+        )
+        if (reopen.reopened) {
+            trainings.drop(start)
+            prefs.edit().remove("training.end").remove("training.autoEnded").apply()
+            reopen.verified?.let { prefs.edit().putLong("training.verifiedUntil", it).apply() }
+            publish()
+            return
+        }
+        val shifted = reopen.shiftedEnd
+        if (shifted != null && shifted > end) {
+            trainings.remember(ru.fotofinish.splittime.protocol.TrainingBounds.Span(start, shifted))
+            prefs.edit().putLong("training.end", shifted).putLong("training.autoEnded", shifted).apply()
+            publish()
+        }
     }
+
+    /** Серия заездов после автоматического конца, с которой можно начать новую тренировку. */
+    fun laterAfterAutoEnd(): IdleTraining.Later {
+        val start = trainingStart() ?: return IdleTraining.Later(emptyList(), 0, null)
+        val now = System.currentTimeMillis()
+        val starts = if (console.demo) emptyList() else console.course.map { it.armedAt }
+        return IdleTraining.runsAfter(
+            start,
+            if (prefs.contains("training.end")) prefs.getLong("training.end", start) else null,
+            prefs.contains("training.autoEnded"),
+            !prefs.contains("training.end"),
+            console.results,
+            longList("training.starts") + starts,
+            trainings.past(),
+            longOrNull("training.afterEndDismissed"),
+            longList("training.afterEndDismissedIDs").toSet(),
+            now,
+        )
+    }
+
+    /** Новая тренировка с первой серии после автоматического конца. Забытые на трассе снимаются. */
+    fun startAfterAutoEnd() {
+        val now = System.currentTimeMillis()
+        val later = laterAfterAutoEnd()
+        val series = later.start ?: return
+        val previous = trainingStart() ?: return
+        val end = if (prefs.contains("training.end")) prefs.getLong("training.end", previous) else previous
+        if (!console.demo) {
+            console.course.filter { rider ->
+                val beforeSeries = rider.armedAt < series
+                rider.armedAt <= end || (beforeSeries && now - rider.armedAt > IdleTraining.LIMIT_MS)
+            }.map { it.bib }.forEach { console.pullOff(it) }
+        }
+        trainings.remember(ru.fotofinish.splittime.protocol.TrainingBounds.Span(previous, maxOf(end, previous)))
+        prefs.edit()
+            .putLong("training.start", series)
+            .remove("training.end")
+            .remove("training.autoEnded")
+            .remove("training.afterEndDismissed")
+            .remove("training.afterEndDismissedIDs")
+            .remove("training.afterEndDismissedRiders")
+            .remove("training.verifiedUntil")
+            .apply()
+        publish()
+        saveRace()
+    }
+
+    /** Итог уже законченной тренировки. Повтор не публикует страницу заново с наблюдателя. */
+    fun openAutoSummary() {
+        val start = trainingStart() ?: return
+        val end = if (prefs.contains("training.end")) prefs.getLong("training.end", start) else return
+        val rows = trainingWindow(start, end)
+        summaryIds = rows.map { it.id }.toSet()
+        summaryPage = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
+            items = rows,
+            mode = console.variant.title,
+            trainingStart = start,
+            name = { bib -> roster.athlete(bib)?.name.orEmpty() },
+            logoPng = logoBytes(),
+        )
+        publish()
+    }
+
+    fun summaryResultIds(): Set<Long> = summaryIds
+
+    private var summaryIds: Set<Long> = emptySet()
+
+    private fun trainingWindow(start: Long?, end: Long?): List<ProtocolEntry> {
+        val source = console.results
+        val real = if (source.any { !it.demo }) source.filter { !it.demo } else source
+        return real.filter { row ->
+            row.bib != Cmd.TRIAL_BIB &&
+                (start == null || row.at >= start) &&
+                (end == null || row.at <= end)
+        }
+    }
+
+    private fun noteCourseStarts(start: Long, now: Long) {
+        if (console.demo || prefs.contains("training.end")) return
+        val known = longList("training.starts").toMutableSet()
+        console.course.map { it.armedAt }
+            .filter { it >= start && it <= now + IdleTraining.CLOCK_SLACK_MS }
+            .forEach { known += it }
+        prefs.edit().putString("training.starts", known.sorted().takeLast(2000).joinToString(",")).apply()
+    }
+
+    private fun longList(key: String): List<Long> =
+        prefs.getString(key, "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+
+    private fun longOrNull(key: String): Long? = if (prefs.contains(key)) prefs.getLong(key, 0L) else null
 
     fun editResult(id: Long, bib: String, time: String): Boolean {
         val ok = console.editResult(id, bib, time)
@@ -1426,8 +1564,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         state.value = UiState(
             linkTitle = screenText(
                 when {
-                    console.demo -> "Демо-режим"
-                    phase == "ready" && transportReady() -> "Подключено: $BRIDGE_NAME"
+                    console.demo -> "ДЕМО-РЕЖИМ"
+                    phase == "ready" && transportReady() && console.canSendToSensor() -> "Мост на связи, датчик на связи"
+                    phase == "ready" && transportReady() -> "Мост на связи, датчик не подключен"
                     phase == "connecting" -> "Подключение к $BRIDGE_NAME…"
                     else -> "Не подключено"
                 },
@@ -1499,6 +1638,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             clockPhase = screenText(console.clockPhase),
             clockBusy = clockBusy,
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
+            competitionName = screenText(console.competition?.name.orEmpty()),
+            nextAttemptBody = screenText(console.competition?.let { meet ->
+                val next = meet.run + 1
+                val order = if (meet.reverseTop > 0 && next > 1) {
+                    "Порядок обратный: первые ${meet.reverseTop} едут в конце."
+                } else {
+                    "Порядок как в старт-листе."
+                }
+                val dnf = if (meet.dnfContinue) "Сошедшие продолжают." else "Сошедшие в эту попытку не выходят."
+                "Попытка $next из ${meet.attempts}. $order $dnf"
+            }.orEmpty()),
             standings = screenText(standingsText()),
             operatorAsk = console.operatorRequest,
             federation = federation,
@@ -2942,7 +3092,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val start = trainings.begin(now, trainingStart(), endedAt())
         goals.adopt(now)
         console.course.clear()
-        prefs.edit().putLong("training.start", start).remove("training.end").remove("training.autoEnded").putInt("race.nextBib", 1).apply()
+        prefs.edit()
+            .putLong("training.start", start)
+            .remove("training.end")
+            .remove("training.autoEnded")
+            .remove("training.afterEndDismissed")
+            .remove("training.afterEndDismissedIDs")
+            .remove("training.afterEndDismissedRiders")
+            .remove("training.verifiedUntil")
+            .remove("training.starts")
+            .putInt("race.nextBib", 1)
+            .apply()
         roster.rememberOrder(emptyList())
         saveRoster()
         if (console.resetAllowed()) send(Cmd.reset)
@@ -2953,8 +3113,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (console.role == PhoneRole.WATCH) return
         val hadRiders = console.course.isNotEmpty()
         val start = trainingStart()
+        val rows = trainingWindow(start, null)
+        summaryIds = rows.map { it.id }.toSet()
         val built = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
-            items = console.results,
+            items = rows,
             mode = console.variant.title,
             trainingStart = start,
             name = { bib -> roster.athlete(bib)?.name.orEmpty() },
@@ -3079,7 +3241,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (bib == 0) return emptyList()
         val me = roster.athlete(bib)?.birthYear ?: 0
         val others = AthleteBenchmark.sortedOthers(me, roster.master.toList(), bib)
-        return listOf(BenchmarkChoice(0, "Ровесник")) + others.map { athlete ->
+        return listOf(BenchmarkChoice(0, "Ровесник (выберет приложение)")) + others.map { athlete ->
             BenchmarkChoice(athlete.bib, "№ ${Cmd.pad(athlete.bib, 3)} ${athlete.name}")
         }
     }

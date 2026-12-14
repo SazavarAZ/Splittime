@@ -110,10 +110,10 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onSkip, modifier = Modifier.height(44.dp)) { Text("Пропустить", color = RaceColors.secondary) }
+            TextButton(onClick = onSkip, modifier = Modifier.height(44.dp)) { Text("Пропустить", color = RaceColors.secondary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
         }
-        Box(Modifier.size(96.dp).background(RaceColors.accent, RaceShape.card), contentAlignment = Alignment.Center) {
-            Text(listOf("⏱", "📶", "☎")[page], color = Color.White, fontSize = 36.sp)
+        Box(Modifier.size(108.dp).background(RaceColors.accent, RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
+            SymbolMark(listOf("stopwatch", "wifi", "iphone.and.arrow.forward")[page], Color.White, 54.dp)
         }
         Spacer(Modifier.height(8.dp))
         Text(item.first, color = RaceColors.text, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp)
@@ -134,10 +134,15 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
                 onClick = { page += 1 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.White),
-            ) { Text("Дальше", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) }
+            ) { Text("Дальше", fontWeight = FontWeight.SemiBold, fontSize = 20.sp) }
         }
         if (page == FirstRun.pages.lastIndex) {
-            SmallAction("Подключить по шагам", RaceColors.accent, Modifier.fillMaxWidth(), onConnect)
+            Button(
+                onClick = onConnect,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = RaceColors.accent, contentColor = Color.Black),
+            ) { Text("Подключить по шагам", fontWeight = FontWeight.SemiBold, fontSize = 20.sp) }
             TextButton(onClick = onLater, modifier = Modifier.fillMaxWidth()) {
                 Text("Позже — посмотреть приложение", color = RaceColors.secondary)
             }

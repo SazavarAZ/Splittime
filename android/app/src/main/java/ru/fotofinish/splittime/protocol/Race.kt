@@ -1047,7 +1047,14 @@ class JudgeConsole(
             }
             is SensorReply.Battery -> sensorBattery = reply.volts
             is SensorReply.Version -> sensorVersion = reply.text
-            is SensorReply.Radio -> radioText = "RSSI ${reply.rssi} · SNR ${reply.snr}"
+            is SensorReply.Radio -> {
+                val word = when {
+                    reply.rssi >= -70 && reply.snr >= 10 -> "отличный"
+                    reply.rssi >= -85 && reply.snr >= 5 -> "хороший"
+                    else -> "слабый"
+                }
+                radioText = "Радиосвязь: ${reply.rssi} дБм, SNR ${reply.snr} — $word"
+            }
             SensorReply.Ok, SensorReply.Err1, SensorReply.Err2 -> Unit
             SensorReply.InvalidAction -> {
                 if (clockPhase == "sending") clockRefused()
