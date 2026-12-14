@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -149,35 +150,53 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
 fun ScoreboardPage(ui: UiState, onClose: () -> Unit) {
     val ranked = BoardRank.ranking(ui.results).take(10)
     val last = ui.results.lastOrNull { it.countsOnBoard() && it.seconds != null }
-    Column(Modifier.fillMaxSize().background(Color.Black).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("На трассе: ${ui.course.size}", color = Color.White, modifier = Modifier.weight(1f))
-            TextButton(onClick = onClose) { Text("Закрыть", color = Color.White) }
-        }
-        ui.course.take(6).forEach { starter ->
-            Text("№ ${Cmd.pad(starter.bib, 3)}", color = Color.White, fontFamily = FontFamily.Monospace)
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.weight(1f)) {
-            BoxWithConstraints(Modifier.weight(1.2f)) {
-                val hero = minOf(maxWidth, maxHeight) * 0.30f
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-                    Text("Последний финиш", color = Color.Gray, fontSize = 14.sp)
-                    DigitText(last?.let { Cmd.pad(it.bib ?: 0, 3) } ?: "—", hero.value.sp, Color.White)
-                    DigitText(last?.display ?: "", (hero.value * 0.45f).sp, Color.White)
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val wide = maxWidth > maxHeight
+        val heroSize = minOf(maxWidth, maxHeight) * 0.30f
+        val hero: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row {
+                    Text(last?.mode?.ifBlank { null } ?: "Все виды", color = RaceColors.accent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (ui.course.isNotEmpty()) Text("На трассе: ${ui.course.size}", color = Color.White.copy(alpha = 0.7f))
                 }
+                DigitText(last?.display ?: "—", heroSize.value.sp, if (ranked.firstOrNull()?.id == last?.id) RaceColors.best else Color.White)
+                Text(last?.let { "№ ${Cmd.pad(it.bib ?: 0, 3)}" } ?: "—", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        }
+        val list: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
                 ranked.forEachIndexed { index, row ->
-                    Text(
-                        "${index + 1}. ${Cmd.pad(row.bib ?: 0, 3)}  ${row.display}",
-                        color = Color.White,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 16.sp,
-                    )
+                    val tone = when {
+                        row.display == "DNF" || row.display == "DSQ" -> RaceColors.worst
+                        index == 0 -> RaceColors.best
+                        else -> Color.White
+                    }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${index + 1}", color = Color.White.copy(alpha = 0.7f), modifier = Modifier.width(28.dp))
+                        Text("№ ${Cmd.pad(row.bib ?: 0, 3)}", color = Color.White, modifier = Modifier.weight(1f))
+                        DigitText(row.display, 26.sp, tone)
+                    }
                 }
             }
         }
+        if (wide) {
+            Row(Modifier.fillMaxSize().padding(top = 48.dp)) {
+                Box(Modifier.weight(1.2f)) { hero() }
+                Box(Modifier.weight(1f)) { list() }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().padding(top = 48.dp)) {
+                hero()
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.15f)))
+                Box(Modifier.weight(1f)) { list() }
+            }
+        }
+        Text(
+            "×",
+            color = Color.White,
+            fontSize = 34.sp,
+            modifier = Modifier.align(Alignment.TopEnd).clickable(onClick = onClose).padding(16.dp),
+        )
     }
 }
 
@@ -240,7 +259,7 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.splittime.protocol.Athlete) -> Unit = {}) {
+fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.splittime.protocol.Athlete) -> Unit = {}, onDelete: (Int) -> Unit = {}) {
     var edit by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
     edit?.let { athlete ->
         AthleteEditor(athlete, onCancel = { edit = null }, onSave = {
@@ -252,11 +271,13 @@ fun MasterRosterPage(ui: UiState, onBack: () -> Unit, onSave: (ru.fotofinish.spl
         Text("Эталон: ${ui.athletes.size}. Нажмите строку, чтобы поправить карточку.", color = RaceColors.secondary)
         ui.athletes.forEach { athlete ->
             val today = if (athlete.bib in ui.todayBibs) " · сегодня" else ""
-            TextButton(onClick = { edit = athlete }, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}  ${athlete.birthYear}  ${athlete.gender.mark}$today",
-                    color = RaceColors.text,
-                )
+            SwipeRow("Удалить", onSwipe = { onDelete(athlete.bib) }) {
+                TextButton(onClick = { edit = athlete }, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "${Cmd.pad(athlete.bib, 3)}  ${athlete.name}  ${athlete.birthYear}  ${athlete.gender.mark}$today",
+                        color = RaceColors.text,
+                    )
+                }
             }
         }
     }

@@ -54,6 +54,32 @@ class TrainingBounds(
 
     fun same(a: Long, b: Long): Boolean = key(a) == key(b)
 
+    /** Части дня, в которых есть результаты: тренировки и промежутки вне них, по времени. */
+    fun parts(day: Long, times: List<Long>): List<Key> {
+        val firstAt = LinkedHashMap<Key, Long>()
+        for (ms in times) {
+            if (!sameDay(ms, day)) continue
+            val found = key(ms)
+            val known = firstAt[found]
+            if (known == null || ms < known) firstAt[found] = ms
+        }
+        return firstAt.entries.sortedBy { it.value }.map { it.key }
+    }
+
+    /** «Тренировка 9:00–11:00», «Тренировка с 18:00», «Вне тренировок, после 11:00». */
+    fun title(key: Key): String {
+        val clock = SimpleDateFormat("H:mm", Locale("ru", "RU"))
+        val both = SimpleDateFormat("dd.MM H:mm", Locale("ru", "RU"))
+        fun at(ms: Long) = if (sameDay(ms, key.day)) clock.format(Date(ms)) else both.format(Date(ms))
+        val start = key.trainingStart ?: return key.after?.let { "Вне тренировок, после ${at(it)}" } ?: "Вне тренировок"
+        val span = spans.firstOrNull { it.start == start }
+        return if (span != null && span.end > span.start && span.end < Long.MAX_VALUE) {
+            "Тренировка ${at(start)}–${at(span.end)}"
+        } else {
+            "Тренировка с ${at(start)}"
+        }
+    }
+
     fun seasonKey(ms: Long): String {
         val found = key(ms)
         val day = ymd(found.day)

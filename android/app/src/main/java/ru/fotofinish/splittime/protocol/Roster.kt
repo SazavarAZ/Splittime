@@ -99,6 +99,12 @@ class TodayRoster {
         return true
     }
 
+    fun remove(bib: Int) {
+        master.removeAll { it.bib == bib }
+        today.removeAll { it.bib == bib }
+        order = order.filter { it != bib }
+    }
+
     fun rememberOrder(bibs: List<Int>) {
         order = bibs
     }

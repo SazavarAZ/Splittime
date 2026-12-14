@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -243,23 +245,80 @@ fun SettingHint(step: String) {
 }
 
 @Composable
-fun AttemptChart(times: List<Double>, modifier: Modifier = Modifier) {
+fun GapSparkline(values: List<Double>, modifier: Modifier = Modifier) {
+    if (values.size < 2) return
+    val lo = minOf(0.0, values.min())
+    val hi = maxOf(0.0, values.max()).coerceAtLeast(lo + 0.01)
+    Canvas(modifier) {
+        val span = (hi - lo).toFloat()
+        fun y(v: Double) = 4f + ((v - lo) / span).toFloat() * (size.height - 8f)
+        fun x(i: Int) = i * size.width / (values.size - 1).coerceAtLeast(1)
+        val y0 = y(0.0)
+        drawLine(
+            RaceColors.secondary.copy(alpha = 0.6f),
+            Offset(0f, y0),
+            Offset(size.width, y0),
+            strokeWidth = 2f,
+            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+        )
+        val pts = values.indices.map { Offset(x(it), y(values[it])) }
+        for (i in 0 until pts.lastIndex) drawLine(RaceColors.accent, pts[i], pts[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
+        pts.forEach { drawCircle(RaceColors.accent, 4f, it) }
+    }
+}
+
+@Composable
+fun AttemptChart(times: List<Double>, modifier: Modifier = Modifier, average: Double? = null) {
     if (times.size < 2) return
+    var selected by remember { mutableStateOf<Int?>(null) }
     val lo = times.min()
     val hi = times.max().coerceAtLeast(lo + 0.01)
-    Canvas(modifier.fillMaxWidth().height(120.dp)) {
-        val pad = 8.dp.toPx()
-        val span = (hi - lo).toFloat()
-        val step = if (times.size == 1) 0f else (size.width - pad * 2) / (times.size - 1)
-        val points = times.mapIndexed { index, value ->
-            val x = pad + step * index
-            val y = size.height - pad - ((value - lo) / span).toFloat() * (size.height - pad * 2)
-            Offset(x, y)
+    val padValue = maxOf(0.05, (hi - lo) * 0.15)
+    val low = lo - padValue
+    val high = hi + padValue
+    Column(modifier) {
+        Text(
+            selected?.let { index -> "Попытка ${index + 1}: ${TimeFormat.format(times[index])}" }
+                ?: "Коснитесь графика, чтобы увидеть время",
+            color = RaceColors.secondary,
+            fontSize = 12.sp,
+            fontFamily = RaceType.face,
+        )
+        average?.let { Text("среднее ${TimeFormat.format(it)}", color = RaceColors.secondary, fontSize = 12.sp) }
+        Canvas(
+            Modifier.fillMaxWidth().height(160.dp).pointerInput(times) {
+                detectTapGestures { offset ->
+                    val span = size.width.toFloat().coerceAtLeast(1f)
+                    val index = ((offset.x / span) * (times.size - 1)).toInt().coerceIn(0, times.lastIndex)
+                    selected = index
+                }
+            },
+        ) {
+            val pad = 8.dp.toPx()
+            val span = (high - low).toFloat()
+            val step = if (times.size == 1) 0f else (size.width - pad * 2) / (times.size - 1)
+            fun point(index: Int, value: Double) = Offset(
+                pad + step * index,
+                size.height - pad - ((value - low) / span).toFloat() * (size.height - pad * 2),
+            )
+            if (average != null) {
+                val y = size.height - pad - ((average - low) / span).toFloat() * (size.height - pad * 2)
+                drawLine(
+                    Color.White.copy(alpha = 0.35f),
+                    Offset(pad, y),
+                    Offset(size.width - pad, y),
+                    strokeWidth = 2f,
+                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+                )
+            }
+            val points = times.mapIndexed { index, value -> point(index, value) }
+            for (i in 0 until points.lastIndex) {
+                drawLine(RaceColors.accent, points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
+            }
+            points.forEachIndexed { index, pt ->
+                drawCircle(if (selected == index) Color.White else RaceColors.accent, if (selected == index) 8f else 5f, pt)
+            }
         }
-        for (i in 0 until points.lastIndex) {
-            drawLine(Color(0xFF3DDC97), points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
-        }
-        points.forEach { drawCircle(Color(0xFF3DDC97), 6f, it) }
     }
 }
 

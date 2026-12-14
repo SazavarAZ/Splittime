@@ -2238,6 +2238,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return console.banner.orEmpty()
     }
 
+    fun deleteAthlete(bib: Int) {
+        roster.remove(bib)
+        saveRoster()
+        publish()
+    }
+
     fun saveAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete) {
         roster.upsert(athlete.trimmed())
         saveRoster()
@@ -2831,6 +2837,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private fun trainingStart(): Long? = prefs.getLong("training.start", 0L).takeIf { it > 0L }
 
     private fun endedAt(): Long? = prefs.getLong("training.end", 0L).takeIf { it > 0L }
+
+    internal fun sessionBounds(): TrainingBounds = bounds()
+
+    internal fun currentTrainingStart(): Long? = trainingStart()
+
+    internal fun currentTrainingEnd(): Long? = endedAt()
 
     private fun bounds(): TrainingBounds = trainings.bounds(trainingStart(), endedAt())
 

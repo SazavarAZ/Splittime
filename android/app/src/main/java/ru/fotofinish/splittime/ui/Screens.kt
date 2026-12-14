@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -785,23 +787,29 @@ private fun TrainingScreen(
         }
         if (ui.role == PhoneRole.FINISH && ui.finishVideo && (!ui.gloves || gloveMore)) {
             Column(
-                Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp),
+                Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Видео финиша", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                SmallAction("Снять заезд", RaceColors.accent, Modifier.fillMaxWidth()) { openTool("video") }
-                if (tool == "video") {
-                    Dialog(onDismissRequest = { tool = "" }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                        Column(Modifier.fillMaxSize().background(RaceColors.background).padding(16.dp)) {
-                            val latest = ui.results.maxByOrNull { it.id }
-                            FinishCamera(
-                                latest?.id,
-                                latest?.at,
-                                latest?.seconds,
-                                latest?.let { FinishClip.fileName(ResultIds.of(it)) },
-                            ) { tool = "" }
-                        }
+                Text("Видео финиша", color = RaceColors.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                if (tool != "video") {
+                    SmallAction("Включить видео финиша", RaceColors.accent, Modifier.fillMaxWidth()) { openTool("video") }
+                } else {
+                    val latest = ui.results.maxByOrNull { it.id }
+                    Box(Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(12.dp))) {
+                        FinishCamera(
+                            latest?.id,
+                            latest?.at,
+                            latest?.seconds,
+                            latest?.let { FinishClip.fileName(ResultIds.of(it)) },
+                            previewHeight = 260.dp,
+                        ) { tool = "" }
                     }
+                    Text(
+                        "Наведите камеру на линию финиша. Вокруг каждого финиша сохраняется ролик.",
+                        color = RaceColors.secondary,
+                        fontSize = 12.sp,
+                    )
+                    SmallAction("Выключить видео", RaceColors.worst, Modifier.fillMaxWidth()) { tool = "" }
                 }
             }
         }
@@ -921,9 +929,10 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel, onGuides: () -> Un
     }
     var editId by remember { mutableStateOf<Long?>(null) }
     var deleteId by remember { mutableStateOf<Long?>(null) }
-    var period by remember { mutableStateOf("Текущая") }
-    var part by remember { mutableStateOf("Весь день") }
-    val rows = filteredResults(ui, period, "Все", part)
+    var sessionCurrent by remember { mutableStateOf(true) }
+    var sessionDay by remember { mutableStateOf<Long?>(null) }
+    var sessionPart by remember { mutableStateOf<String?>(null) }
+    val rows = sessionResults(ui, vm, sessionCurrent, sessionDay, sessionPart, "Все")
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -978,8 +987,15 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel, onGuides: () -> Un
                     }
                 }
                 Text("Результаты этой тренировки.", color = RaceColors.secondary, fontSize = 13.sp)
-                Segmented(listOf("Текущая", "Прошлая", "День"), period) { period = it }
-                Segmented(listOf("Весь день", "Утро", "День", "Вечер"), part) { part = it }
+                SessionFilterBar(ui, vm, sessionCurrent, sessionDay, sessionPart, onCurrent = {
+                    sessionCurrent = true
+                    sessionDay = null
+                    sessionPart = null
+                }, onDay = {
+                    sessionCurrent = false
+                    sessionDay = it
+                    sessionPart = null
+                }, onPart = { sessionPart = it })
                 val conditions = vm.conditions()
                 val conditionsLine = listOf(conditions.getOrNull(0), conditions.getOrNull(2), conditions.getOrNull(1))
                     .map { it?.trim().orEmpty() }
@@ -1019,7 +1035,7 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel, onGuides: () -> Un
                 if (row.manual) "Изменено вручную" else null,
                 if (row.note.contains("Проверить")) "Проверить" else null,
             )
-            Column(
+            SwipeRow("Удалить", onSwipe = { deleteId = row.id }) { Column(
                 Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).pointerInput(row.id) {
                     detectTapGestures(
                         onTap = { editId = row.id },
@@ -1051,7 +1067,7 @@ private fun ProtocolScreen(ui: UiState, vm: ConsoleViewModel, onGuides: () -> Un
                 if (row.note.isNotEmpty()) {
                     Text(row.note, color = if (row.note.contains("Проверить")) RaceColors.wait else RaceColors.secondary, fontSize = 13.sp)
                 }
-            }
+            } }
         }
     }
 }
@@ -1083,7 +1099,7 @@ private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel, pending: String? =
         return
     }
     if (page == "master") {
-        MasterRosterPage(ui, onBack = { page = "lists" }, onSave = vm::saveAthlete)
+        MasterRosterPage(ui, onBack = { page = "lists" }, onSave = vm::saveAthlete, onDelete = vm::deleteAthlete)
         return
     }
     if (page == "paste") {
@@ -1110,7 +1126,6 @@ private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel, pending: String? =
             )
         }
         shown.forEach { athlete ->
-            val times = ui.results.filter { it.bib == athlete.bib }.mapNotNull { it.seconds }
             Row(
                 Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).clickable { cardBib = athlete.bib }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1123,9 +1138,15 @@ private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel, pending: String? =
                     Text(athlete.name.ifBlank { "№ ${Cmd.pad(athlete.bib, 3)}" }, color = RaceColors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text("${Cmd.pad(athlete.bib, 3)} · ${athlete.details}", color = RaceColors.secondary, fontSize = 12.sp, fontFamily = RaceType.face, fontWeight = RaceType.weight)
                 }
-                if (times.size >= 2) AttemptChart(times, Modifier.width(64.dp).height(26.dp))
+                val mine = ui.results.filter { it.bib == athlete.bib && it.seconds != null && !it.demo }.sortedBy { it.at }
+                val bestTime = mine.minOfOrNull { it.seconds!! }
+                val gaps = if (bestTime != null && bestTime > 0 && mine.size >= 2) {
+                    mine.takeLast(8).map { (it.seconds!! / bestTime - 1.0) * 100.0 }
+                } else emptyList()
+                if (gaps.size >= 2) GapSparkline(gaps, Modifier.width(64.dp).height(26.dp))
             }
         }
+        Text("График — отставание от своего лучшего, в процентах. Выше — медленнее.", color = RaceColors.secondary, fontSize = 12.sp)
         Text("Нажмите строку, чтобы открыть карточку.", color = RaceColors.secondary, fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
     }
@@ -1216,7 +1237,7 @@ private fun MoreTabScreen(
                     "parents" -> if (ui.shareUrl.isNotBlank()) "включена" else row.subtitle
                     else -> row.subtitle
                 }
-                HubTile(row.title, live) { push(if (row.id == "settings") "settings" else row.id) }
+                HubTile(row.title, live, row.symbol) { push(if (row.id == "settings") "settings" else row.id) }
             }
         }
         page == "stats" -> InfoPage("Статистика", onBack = { goBack() }) {
@@ -1243,7 +1264,7 @@ private fun MoreTabScreen(
             RosterListsBody(ui, vm, onOpen = ::push)
             SmallAction("Кто сегодня участвует · новый спортсмен", RaceColors.accent, Modifier.fillMaxWidth(), onAthletes)
         }
-        page == "master" -> MasterRosterPage(ui, onBack = { goBack() }, onSave = vm::saveAthlete)
+        page == "master" -> MasterRosterPage(ui, onBack = { goBack() }, onSave = vm::saveAthlete, onDelete = vm::deleteAthlete)
         page == "paste" -> PasteRosterPage(vm) { goBack() }
         page == "compare" -> ComparePage(ui) { goBack() }
         page == "terminal" -> TerminalPage(ui, vm) { goBack() }
@@ -1308,13 +1329,13 @@ private fun MoreHome(ui: UiState, onOpen: (String) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         InlineBar("Ещё", onGuides = { onOpen("hub") })
         tiles.filter { it.wide }.forEach { row ->
-            WideTile(row.title, moreSubtitle(ui, row.id, row.subtitle)) { onOpen(row.id) }
+            WideTile(row.title, moreSubtitle(ui, row.id, row.subtitle), row.symbol) { onOpen(row.id) }
         }
         val grid = tiles.filter { !it.wide }
         grid.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 pair.forEach { row ->
-                    GridTile(row.title, moreSubtitle(ui, row.id, row.subtitle), { onOpen(row.id) }, Modifier.weight(1f))
+                    GridTile(row.title, moreSubtitle(ui, row.id, row.subtitle), row.symbol, { onOpen(row.id) }, Modifier.weight(1f))
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
@@ -1338,13 +1359,13 @@ private fun SettingsHome(pultSeen: Boolean, onBack: () -> Unit, onOpen: (String)
             "До тренировки",
             "Связь с мостом, датчики, табло, часы, режим гонки и списки. Команды из «Мост», «Датчик» и «Часы» уходят на подключённое оборудование.",
         ) {
-            SettingsMenu.before().forEach { row -> SettingsRow(row.title, row.subtitle) { onOpen(row.id) } }
+            SettingsMenu.before().forEach { row -> SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) } }
         }
         GroupedSection("Во время тренировки") {
-            SettingsMenu.during(pultSeen).forEach { row -> SettingsRow(row.title, row.subtitle) { onOpen(row.id) } }
+            SettingsMenu.during(pultSeen).forEach { row -> SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) } }
         }
         GroupedSection("После тренировки", "Протокол, Яндекс Диск, страница для родителей, копия данных.") {
-            SettingsMenu.after().forEach { row -> SettingsRow(row.title, row.subtitle) { onOpen(row.id) } }
+            SettingsMenu.after().forEach { row -> SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) } }
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -1352,10 +1373,12 @@ private fun SettingsHome(pultSeen: Boolean, onBack: () -> Unit, onOpen: (String)
 
 @Composable
 internal fun InfoPage(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = onBack) { Text("Назад", color = RaceColors.accent, fontSize = 17.sp) }
-        Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-        content()
+    Column(Modifier.fillMaxSize()) {
+        InlineBar(title, onBack = onBack)
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) { content() }
     }
 }
 
@@ -1372,14 +1395,13 @@ internal fun MenuCard(title: String, subtitle: String, onClick: () -> Unit) {
 
 @Composable
 private fun StatsBody(ui: UiState, vm: ConsoleViewModel) {
-    var period by remember { mutableStateOf("Текущая") }
+    var sessionCurrent by remember { mutableStateOf(true) }
+    var sessionDay by remember { mutableStateOf<Long?>(null) }
+    var sessionPart by remember { mutableStateOf<String?>(null) }
     var discipline by remember { mutableStateOf("Все") }
-    var part by remember { mutableStateOf("Весь день") }
     var athleteBib by remember { mutableStateOf<Int?>(null) }
     val modes = listOf("Все") + ui.results.map { it.mode }.filter { it.isNotBlank() }.distinct()
-    val filtered = remember(ui.results, period, discipline, part, ui.trainingStarted) {
-        filteredResults(ui, period, discipline, part)
-    }
+    val filtered = sessionResults(ui, vm, sessionCurrent, sessionDay, sessionPart, discipline)
     val board = remember(filtered, ui.athletes) {
         TrainingBoard.of(filtered) { bib -> ui.athletes.firstOrNull { it.bib == bib }?.name }
     }
@@ -1389,7 +1411,15 @@ private fun StatsBody(ui: UiState, vm: ConsoleViewModel) {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Segmented(listOf("Текущая", "Прошлая", "День"), period) { period = it }
+        SessionFilterBar(ui, vm, sessionCurrent, sessionDay, sessionPart, onCurrent = {
+            sessionCurrent = true
+            sessionDay = null
+            sessionPart = null
+        }, onDay = {
+            sessionCurrent = false
+            sessionDay = it
+            sessionPart = null
+        }, onPart = { sessionPart = it })
         if (modes.size > 2) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 modes.forEach { mode ->
@@ -1399,7 +1429,6 @@ private fun StatsBody(ui: UiState, vm: ConsoleViewModel) {
                 }
             }
         }
-        Segmented(listOf("Весь день", "Утро", "День", "Вечер"), part) { part = it }
     }
     val conditions = vm.conditions()
     val conditionsLine = listOf(conditions.getOrNull(0), conditions.getOrNull(2), conditions.getOrNull(1), conditions.getOrNull(3))
@@ -1610,25 +1639,94 @@ private fun CompareChosen(ui: UiState, picked: Set<Int>) {
     MultiAttemptChart(rows.map { row -> selected[row.bib].orEmpty().mapNotNull { it.seconds } })
 }
 
-private fun filteredResults(ui: UiState, period: String, discipline: String, part: String): List<ProtocolEntry> {
+private fun sessionId(key: ru.fotofinish.splittime.protocol.TrainingBounds.Key): String =
+    "${key.trainingStart ?: 0}-${key.day}-${key.after ?: 0}"
+
+/** Одна тренировка, не утро/день/вечер. «Текущая» — идущая или последняя. День с двумя тренировками делится по их границам. */
+private fun sessionResults(
+    ui: UiState,
+    vm: ConsoleViewModel,
+    current: Boolean,
+    day: Long?,
+    part: String?,
+    discipline: String,
+): List<ProtocolEntry> {
+    val bounds = vm.sessionBounds()
+    val start = vm.currentTrainingStart()
+    val end = vm.currentTrainingEnd()
+    val times = ui.results.map { it.at }
+    val chosenDay = day ?: times.maxOrNull()?.let { ru.fotofinish.splittime.protocol.TrainingBounds.startOfDay(it) }
+    val parts = if (!current && chosenDay != null) bounds.parts(chosenDay, times) else emptyList()
+    val active = parts.firstOrNull { sessionId(it) == part }
+        ?: parts.lastOrNull { it.trainingStart != null }
+        ?: parts.lastOrNull()
+    val today = ru.fotofinish.splittime.protocol.TrainingBounds.startOfDay(System.currentTimeMillis())
+    val todayParts = bounds.parts(today, times)
+    val todayKey = todayParts.lastOrNull { it.trainingStart != null } ?: todayParts.lastOrNull()
     return ui.results.filter { row ->
-        val started = ui.trainingStarted
-        val dayOk = when (period) {
-            "Текущая" -> started == null || row.at >= started
-            "Прошлая" -> started != null && row.at < started
-            else -> sameLocalDay(row.at, System.currentTimeMillis())
+        if (row.bib == Cmd.TRIAL_BIB) return@filter false
+        if (discipline != "Все" && row.mode != discipline) return@filter false
+        if (current) {
+            if (start != null && end == null) row.at >= start
+            else if (start != null && end != null) row.at in start..end
+            else ru.fotofinish.splittime.protocol.TrainingBounds.sameDay(row.at, today) &&
+                (todayKey == null || bounds.key(row.at) == todayKey)
+        } else {
+            chosenDay != null && ru.fotofinish.splittime.protocol.TrainingBounds.sameDay(row.at, chosenDay) &&
+                (parts.size <= 1 || active == null || bounds.key(row.at) == active)
         }
-        val modeOk = discipline == "Все" || row.mode == discipline
-        val hour = java.util.Calendar.getInstance().apply { timeInMillis = row.at }.get(java.util.Calendar.HOUR_OF_DAY)
-        val partOk = when (part) {
-            "Утро" -> hour < 12
-            "День" -> hour in 12..16
-            "Вечер" -> hour >= 17
-            else -> true
+    }.let { rows -> if (rows.any { !it.demo }) rows.filter { !it.demo } else rows }
+}
+
+@Composable
+private fun SessionFilterBar(
+    ui: UiState,
+    vm: ConsoleViewModel,
+    current: Boolean,
+    day: Long?,
+    part: String?,
+    onCurrent: () -> Unit,
+    onDay: (Long) -> Unit,
+    onPart: (String) -> Unit,
+) {
+    var dayOpen by remember { mutableStateOf(false) }
+    var partOpen by remember { mutableStateOf(false) }
+    val bounds = vm.sessionBounds()
+    val days = ui.results.map { ru.fotofinish.splittime.protocol.TrainingBounds.startOfDay(it.at) }.distinct().sortedDescending()
+    val dayFormat = java.text.SimpleDateFormat("d MMMM, EEEE", java.util.Locale("ru", "RU"))
+    val open = vm.currentTrainingEnd() == null && vm.currentTrainingStart() != null
+    val currentLabel = if (open) "Текущая тренировка" else "Последняя тренировка"
+    val dayLabel = day?.let { dayFormat.format(java.util.Date(it)) } ?: "Выберите день"
+    val parts = if (!current && day != null) bounds.parts(day, ui.results.map { it.at }) else emptyList()
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { dayOpen = !dayOpen }) {
+            Text((if (current) currentLabel else dayLabel) + " ▾", color = RaceColors.accent, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
-        dayOk && modeOk && partOk && row.bib != Cmd.TRIAL_BIB
-    }.let { rows ->
-        if (rows.any { !it.demo }) rows.filter { !it.demo } else rows
+        if (parts.size > 1) {
+            val active = parts.firstOrNull { sessionId(it) == part } ?: parts.lastOrNull { it.trainingStart != null } ?: parts.last()
+            TextButton(onClick = { partOpen = !partOpen }) {
+                Text(bounds.title(active) + " ▾", color = RaceColors.accent, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+    }
+    if (dayOpen) {
+        Column {
+            TextButton(onClick = { dayOpen = false; onCurrent() }) { Text(currentLabel, color = RaceColors.text) }
+            days.forEach { stamp ->
+                TextButton(onClick = { dayOpen = false; onDay(stamp) }) {
+                    Text(dayFormat.format(java.util.Date(stamp)), color = RaceColors.text)
+                }
+            }
+        }
+    }
+    if (partOpen && parts.size > 1) {
+        Column {
+            parts.forEach { key ->
+                TextButton(onClick = { partOpen = false; onPart(sessionId(key)) }) {
+                    Text(bounds.title(key), color = RaceColors.text)
+                }
+            }
+        }
     }
 }
 
@@ -1668,7 +1766,7 @@ private fun AthleteAttemptPage(ui: UiState, results: List<ProtocolEntry>, bib: I
     }
     if (times.size >= 2) {
         Text("Попытки", color = RaceColors.text, fontWeight = FontWeight.Bold)
-        AttemptChart(times)
+        AttemptChart(times, average = average)
     }
     mine.forEach { row ->
         val gap = if (row.seconds != null && best != null) row.seconds - best else null
@@ -2283,9 +2381,10 @@ private fun BibLine(bib: Int, fromList: Boolean, name: String?, details: String?
 private fun QueueRow(ui: UiState, vm: ConsoleViewModel) {
     val chipW = if (ui.gloves) 88.dp else 72.dp
     val chipH = if (ui.gloves) 78.dp else 64.dp
+    var carried by remember { mutableFloatStateOf(0f) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("ДАЛЬШЕ ПО СПИСКУ", color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        Text("листайте · удержите — переставить", color = RaceColors.secondary, fontSize = 12.sp)
+        Text("листайте · удержите и перетащите", color = RaceColors.secondary, fontSize = 12.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ui.queue.forEach { athlete ->
                 val running = ui.course.any { it.bib == athlete.bib }
@@ -2295,27 +2394,40 @@ private fun QueueRow(ui: UiState, vm: ConsoleViewModel) {
                     Modifier
                         .size(chipW, chipH)
                         .background(if (chosen) RaceColors.accent else RaceColors.cardHi, RaceShape.control)
-                        .border(if (next) 2.5.dp else 0.dp, if (next) RaceColors.best else Color.Transparent, RaceShape.control)
-                        .clickable(enabled = !running) { vm.pickBib(athlete.bib) }
+                        .border(if (next) 2.5.dp else 0.dp, if (next) RaceColors.accent else Color.Transparent, RaceShape.control)
+                        .pointerInput(athlete.bib, running) {
+                            detectTapGestures(onTap = { if (!running) vm.pickBib(athlete.bib) })
+                        }
+                        .pointerInput(athlete.bib) {
+                            detectDragGesturesAfterLongPress(
+                                onDragEnd = { carried = 0f },
+                                onDragCancel = { carried = 0f },
+                            ) { change, drag ->
+                                change.consume()
+                                carried += drag.x
+                                val step = 80f
+                                if (carried > step) {
+                                    carried = 0f
+                                    vm.moveQueue(athlete.bib, "right")
+                                } else if (carried < -step) {
+                                    carried = 0f
+                                    vm.moveQueue(athlete.bib, "left")
+                                }
+                            }
+                        }
                         .padding(4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    DigitText(Cmd.pad(athlete.bib, 3), if (ui.gloves) 28.sp else 22.sp, if (chosen) Color.Black else RaceColors.text)
+                    DigitText(Cmd.pad(athlete.bib, 3), if (ui.gloves) 28.sp else 22.sp, if (chosen) Color.White else RaceColors.text)
                     Text(
                         if (running) "на трассе" else athlete.lastName,
                         fontSize = 11.sp,
                         maxLines = 1,
-                        color = if (chosen) Color.Black else RaceColors.secondary,
+                        color = if (chosen) Color.White else RaceColors.secondary,
                     )
                 }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallAction("В начало", RaceColors.cardHi) { vm.moveQueue(ui.shownBib, "first") }
-            SmallAction("В конец", RaceColors.cardHi) { vm.moveQueue(ui.shownBib, "last") }
-            SmallAction("Левее", RaceColors.cardHi) { vm.moveQueue(ui.shownBib, "left") }
-            SmallAction("Правее", RaceColors.cardHi) { vm.moveQueue(ui.shownBib, "right") }
         }
     }
 }
@@ -2873,12 +2985,31 @@ private fun TrainingHome(
             onCheck = vm::readinessAction,
             onJournal = { vm.loadJournal(true) },
         )
-        Column(
-            Modifier.fillMaxWidth().background(RaceColors.accent, RaceShape.card).clickable(onClick = onSetup).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        listOf(Color(0.18f, 0.35f, 0.74f), Color(0.33f, 0.58f, 0.92f)),
+                    ),
+                    RoundedCornerShape(22.dp),
+                )
+                .clickable(onClick = onSetup)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Новая гонка или тренировка", color = Color.Black, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text("Список участников, режим, старт", color = Color.Black.copy(alpha = 0.7f), fontSize = 15.sp)
+            Box(
+                Modifier.size(58.dp).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) { SymbolMark(ui.variant.storage, Color.White, 30.dp) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("Новая гонка или тренировка", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Список участников, режим, старт", color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp)
+            }
+            Box(Modifier.size(34.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) {
+                Text("+", color = Color(0.20f, 0.42f, 0.82f), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            }
         }
         Text(
             if (ui.results.isEmpty()) {
@@ -3029,7 +3160,7 @@ private fun ModeFlow(
     if (variant == null) {
         InfoPage("Режимы гонки", onBack) {
             RaceVariant.entries.forEach { item ->
-                ModeTile(item.title, item.subtitle, ui.variant == item) { onOpen(item.storage) }
+                ModeTile(item.title, item.subtitle, ui.variant == item, item.storage) { onOpen(item.storage) }
             }
         }
         return
@@ -3368,15 +3499,24 @@ private fun TodayRosterForm(ui: UiState, vm: ConsoleViewModel) {
     if (formNote.isNotEmpty()) {
         Text(formNote, color = if (formNote.startsWith("В списке")) RaceColors.best else RaceColors.wait, fontWeight = FontWeight.SemiBold)
     }
-    ui.athletes.filter { AthleteSearch.matches(it.name, it.bib, rosterQuery) }.forEach { athlete ->
+        var card by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
+        card?.let { athlete ->
+            AthleteEditor(athlete, onCancel = { card = null }, onSave = {
+                vm.saveAthlete(it)
+                card = null
+            })
+        }
+        ui.athletes.filter { AthleteSearch.matches(it.name, it.bib, rosterQuery) }.forEach { athlete ->
         val on = athlete.bib in ui.todayBibs
+        SwipeRow("Карточка", onSwipe = { card = athlete }) {
         Row(
-            Modifier.fillMaxWidth().clickable { vm.setToday(athlete.bib, !on) }.padding(vertical = 6.dp),
+            Modifier.fillMaxWidth().background(RaceColors.card).clickable { vm.setToday(athlete.bib, !on) }.padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(if (on) "✓" else "○", color = if (on) RaceColors.best else RaceColors.secondary, fontSize = 20.sp, modifier = Modifier.width(28.dp))
             Text(Cmd.pad(athlete.bib, 3), color = RaceColors.accent, fontFamily = RaceType.face, fontWeight = RaceType.weight, fontSize = 17.sp, modifier = Modifier.width(48.dp))
             Text(athlete.name, color = RaceColors.text, fontSize = 17.sp)
+        }
         }
     }
 }
