@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -111,8 +113,7 @@ fun GroupedSection(
             )
         }
         Column(
-            Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(horizontal = 16.dp, vertical = 4.dp),
             content = content,
         )
         if (footer != null) {
@@ -161,11 +162,11 @@ fun Segmented(options: List<String>, selected: String, onSelect: (String) -> Uni
 @Composable
 fun SwitchRow(title: String, on: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(onClick = onClick).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, color = RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
-        Text(if (on) "Вкл" else "Выкл", color = if (on) RaceColors.best else RaceColors.secondary, fontWeight = FontWeight.SemiBold)
+        Switch(checked = on, onCheckedChange = { onClick() })
     }
 }
 
@@ -316,8 +317,11 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 drawCircle(tint, w * 0.08f, c)
             }
             "person.crop.circle.badge.plus" -> {
-                drawCircle(tint, w * 0.16f, Offset(c.x, c.y - w * 0.16f))
-                drawCircle(tint, w * 0.28f, Offset(c.x, c.y + w * 0.18f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                drawCircle(tint, w * 0.14f, Offset(c.x - w * 0.06f, c.y - w * 0.16f))
+                drawCircle(tint, w * 0.24f, Offset(c.x - w * 0.06f, c.y + w * 0.16f), style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                drawCircle(tint, w * 0.12f, Offset(w * 0.78f, w * 0.72f))
+                line(Offset(w * 0.78f, w * 0.62f), Offset(w * 0.78f, w * 0.82f), w * 0.05f)
+                line(Offset(w * 0.68f, w * 0.72f), Offset(w * 0.88f, w * 0.72f), w * 0.05f)
             }
             "chart.xyaxis.line" -> {
                 line(Offset(w * 0.15f, w * 0.8f), Offset(w * 0.85f, w * 0.8f))
@@ -325,8 +329,15 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 line(Offset(w * 0.15f, w * 0.7f), Offset(w * 0.85f, w * 0.25f))
             }
             "flag.checkered" -> {
-                line(Offset(w * 0.22f, w * 0.15f), Offset(w * 0.22f, w * 0.85f), w * 0.07f)
-                drawRect(tint, Offset(w * 0.22f, w * 0.18f), androidx.compose.ui.geometry.Size(w * 0.5f, w * 0.32f))
+                line(Offset(w * 0.22f, w * 0.12f), Offset(w * 0.22f, w * 0.88f), w * 0.07f)
+                val cell = w * 0.11f
+                for (row in 0..2) {
+                    for (col in 0..3) {
+                        if ((row + col) % 2 == 0) {
+                            drawRect(tint, Offset(w * 0.28f + col * cell, w * 0.16f + row * cell), androidx.compose.ui.geometry.Size(cell, cell))
+                        }
+                    }
+                }
             }
             "figure.skiing.downhill", "ski" -> {
                 drawCircle(tint, w * 0.1f, Offset(w * 0.62f, w * 0.22f))
@@ -334,8 +345,14 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 line(Offset(w * 0.18f, w * 0.82f), Offset(w * 0.82f, w * 0.55f))
             }
             "checkmark.shield.fill" -> {
-                drawCircle(tint, w * 0.34f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.08f))
-                line(Offset(w * 0.32f, w * 0.52f), Offset(w * 0.7f, w * 0.36f))
+                line(Offset(c.x, w * 0.12f), Offset(w * 0.82f, w * 0.28f), w * 0.08f)
+                line(Offset(w * 0.82f, w * 0.28f), Offset(w * 0.72f, w * 0.72f), w * 0.08f)
+                line(Offset(w * 0.72f, w * 0.72f), Offset(c.x, w * 0.88f), w * 0.08f)
+                line(Offset(c.x, w * 0.88f), Offset(w * 0.28f, w * 0.72f), w * 0.08f)
+                line(Offset(w * 0.28f, w * 0.72f), Offset(w * 0.18f, w * 0.28f), w * 0.08f)
+                line(Offset(w * 0.18f, w * 0.28f), Offset(c.x, w * 0.12f), w * 0.08f)
+                line(Offset(w * 0.38f, w * 0.5f), Offset(w * 0.48f, w * 0.62f), w * 0.07f)
+                line(Offset(w * 0.48f, w * 0.62f), Offset(w * 0.68f, w * 0.38f), w * 0.07f)
             }
             "keyboard" -> repeat(3) { row ->
                 repeat(3) { col ->
@@ -343,8 +360,14 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 }
             }
             "gearshape.fill" -> {
-                drawCircle(tint, w * 0.16f, c)
-                drawCircle(tint, w * 0.34f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.08f))
+                drawCircle(tint, w * 0.12f, c)
+                drawCircle(tint, w * 0.28f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.08f))
+                repeat(8) { i ->
+                    val a = i * 3.14159f / 4f
+                    val x = kotlin.math.cos(a)
+                    val y = kotlin.math.sin(a)
+                    line(Offset(c.x + x * w * 0.28f, c.y + y * w * 0.28f), Offset(c.x + x * w * 0.42f, c.y + y * w * 0.42f), w * 0.08f)
+                }
             }
             "book.fill" -> drawRoundRect(
                 tint, Offset(w * 0.18f, w * 0.15f), androidx.compose.ui.geometry.Size(w * 0.64f, w * 0.7f),
@@ -355,10 +378,28 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 line(Offset(w * 0.15f, y), Offset(w * 0.85f, y))
                 drawCircle(tint, w * 0.08f, Offset(w * (0.3f + i * 0.2f), y))
             }
-            "dot.radiowaves.left.and.right", "wifi" -> {
+            "dot.radiowaves.left.and.right" -> {
                 drawCircle(tint, w * 0.08f, c)
                 drawCircle(tint, w * 0.24f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
                 drawCircle(tint, w * 0.4f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.06f))
+            }
+            "wifi" -> {
+                line(Offset(w * 0.15f, w * 0.62f), Offset(c.x, w * 0.28f), w * 0.08f)
+                line(Offset(c.x, w * 0.28f), Offset(w * 0.85f, w * 0.62f), w * 0.08f)
+                drawCircle(tint, w * 0.08f, Offset(c.x, w * 0.75f))
+            }
+            "battery" -> {
+                drawRoundRect(
+                    tint, Offset(w * 0.18f, w * 0.28f), androidx.compose.ui.geometry.Size(w * 0.58f, w * 0.44f),
+                    androidx.compose.ui.geometry.CornerRadius(w * 0.06f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f),
+                )
+                drawRect(tint, Offset(w * 0.78f, w * 0.4f), androidx.compose.ui.geometry.Size(w * 0.08f, w * 0.2f))
+            }
+            "antenna" -> {
+                line(Offset(c.x, w * 0.85f), Offset(c.x, w * 0.22f), w * 0.07f)
+                line(Offset(c.x, w * 0.22f), Offset(w * 0.72f, w * 0.4f), w * 0.07f)
+                drawCircle(tint, w * 0.08f, Offset(c.x, w * 0.18f))
             }
             "clock.arrow.circlepath" -> {
                 drawCircle(tint, w * 0.34f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
@@ -379,39 +420,98 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
                 androidx.compose.ui.geometry.CornerRadius(w * 0.06f),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f),
             )
-            "timeTrial", "shortTrack" -> {
+            "timeTrial" -> {
                 drawCircle(tint, w * 0.32f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
                 line(c, Offset(c.x, w * 0.22f))
+                line(c, Offset(w * 0.68f, c.y))
             }
-            "shuttle", "turn" -> {
-                line(Offset(w * 0.15f, c.y), Offset(w * 0.75f, c.y), w * 0.1f)
-                line(Offset(w * 0.55f, w * 0.28f), Offset(w * 0.82f, c.y))
-                line(Offset(w * 0.82f, c.y), Offset(w * 0.55f, w * 0.72f))
+            "shortTrack" -> {
+                drawCircle(tint, w * 0.28f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.07f))
+                line(Offset(w * 0.62f, w * 0.22f), Offset(w * 0.82f, c.y), w * 0.08f)
+                line(Offset(w * 0.82f, c.y), Offset(w * 0.62f, w * 0.78f), w * 0.08f)
+            }
+            "shuttle" -> {
+                line(Offset(w * 0.15f, w * 0.35f), Offset(w * 0.75f, w * 0.35f), w * 0.08f)
+                line(Offset(w * 0.55f, w * 0.2f), Offset(w * 0.82f, w * 0.35f))
+                line(Offset(w * 0.82f, w * 0.35f), Offset(w * 0.55f, w * 0.5f))
+                line(Offset(w * 0.85f, w * 0.65f), Offset(w * 0.25f, w * 0.65f), w * 0.08f)
+                line(Offset(w * 0.45f, w * 0.5f), Offset(w * 0.18f, w * 0.65f))
+                line(Offset(w * 0.18f, w * 0.65f), Offset(w * 0.45f, w * 0.8f))
+            }
+            "turn" -> {
+                repeat(3) { i ->
+                    val y = w * (0.28f + i * 0.22f)
+                    line(Offset(w * 0.22f, y), Offset(w * 0.82f, y), w * 0.07f)
+                    drawCircle(tint, w * 0.05f, Offset(w * 0.12f, y))
+                }
             }
             "parallel" -> {
-                line(Offset(w * 0.28f, w * 0.15f), Offset(w * 0.28f, w * 0.85f), w * 0.1f)
-                line(Offset(w * 0.62f, w * 0.15f), Offset(w * 0.62f, w * 0.85f), w * 0.1f)
+                line(Offset(w * 0.22f, c.y), Offset(w * 0.78f, c.y), w * 0.1f)
+                line(Offset(w * 0.22f, w * 0.32f), Offset(w * 0.78f, w * 0.32f), w * 0.1f)
             }
             else -> drawCircle(tint, w * 0.28f, c)
         }
     }
 }
 
-/** Смахивание влево открывает действие. Отпускание раньше порога возвращает строку. */
+/**
+ * Смахивание влево открывает действия справа, вправо — слева.
+ * Кнопки остаются, пока их не нажмут. Короткий жест возвращает строку.
+ */
 @Composable
-fun SwipeRow(label: String, onSwipe: () -> Unit, content: @Composable () -> Unit) {
+fun SwipeRow(
+    label: String,
+    onSwipe: () -> Unit,
+    leading: String? = null,
+    onLeading: (() -> Unit)? = null,
+    second: String? = null,
+    onSecond: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     var offset by remember { mutableFloatStateOf(0f) }
     Box(Modifier.fillMaxWidth().clip(RaceShape.control)) {
-        Box(Modifier.matchParentSize().background(RaceColors.worst), contentAlignment = Alignment.CenterEnd) {
-            Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 16.dp))
+        Row(Modifier.matchParentSize()) {
+            if (leading != null && onLeading != null) {
+                Box(
+                    Modifier.width(120.dp).fillMaxHeight().background(RaceColors.accent).clickable {
+                        onLeading()
+                        offset = 0f
+                    },
+                    contentAlignment = Alignment.Center,
+                ) { Text(leading, color = Color.White, fontWeight = FontWeight.SemiBold) }
+            }
+            Spacer(Modifier.weight(1f))
+            if (second != null && onSecond != null) {
+                Box(
+                    Modifier.width(88.dp).fillMaxHeight().background(RaceColors.wait).clickable {
+                        onSecond()
+                        offset = 0f
+                    },
+                    contentAlignment = Alignment.Center,
+                ) { Text(second, color = Color.Black, fontWeight = FontWeight.SemiBold) }
+            }
+            Box(
+                Modifier.width(100.dp).fillMaxHeight().background(RaceColors.worst).clickable {
+                    onSwipe()
+                    offset = 0f
+                },
+                contentAlignment = Alignment.Center,
+            ) { Text(label, color = Color.White, fontWeight = FontWeight.SemiBold) }
         }
         Box(
-            Modifier.offset { IntOffset(offset.toInt(), 0) }.pointerInput(onSwipe) {
+            Modifier.fillMaxWidth().offset { IntOffset(offset.toInt(), 0) }.background(RaceColors.card).pointerInput(onSwipe, onLeading, onSecond) {
                 detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, dx -> offset = (offset + dx).coerceIn(-220f, 0f) },
+                    onHorizontalDrag = { _, dx ->
+                        val min = if (second != null) -280f else -180f
+                        val max = if (leading != null) 160f else 0f
+                        offset = (offset + dx).coerceIn(min, max)
+                    },
                     onDragEnd = {
-                        if (offset < -120f) onSwipe()
-                        offset = 0f
+                        offset = when {
+                            offset < -80f -> if (second != null) -220f else -140f
+                            offset > 80f && leading != null -> 140f
+                            else -> 0f
+                        }
                     },
                     onDragCancel = { offset = 0f },
                 )

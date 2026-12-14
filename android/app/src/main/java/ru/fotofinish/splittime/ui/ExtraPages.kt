@@ -50,7 +50,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import ru.fotofinish.splittime.protocol.AthleteCompare
 import ru.fotofinish.splittime.protocol.countsOnBoard
-import ru.fotofinish.splittime.protocol.BoardRank
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.DsqReason
 import ru.fotofinish.splittime.protocol.FirstRun
@@ -148,32 +147,43 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
 
 @Composable
 fun ScoreboardPage(ui: UiState, onClose: () -> Unit) {
-    val ranked = BoardRank.ranking(ui.results).take(10)
-    val last = ui.results.lastOrNull { it.countsOnBoard() && it.seconds != null }
+    val attempts = ui.results.filter { it.bib != Cmd.TRIAL_BIB }
+    val heroRow = attempts.firstOrNull { it.countsOnBoard() && it.seconds != null }
+    fun who(bib: Int?): String {
+        val name = ui.athletes.firstOrNull { it.bib == bib }?.name?.takeIf { it.isNotBlank() }
+        val number = bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "без номера"
+        return listOfNotNull(number, name).joinToString(" ")
+    }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val wide = maxWidth > maxHeight
         val heroSize = minOf(maxWidth, maxHeight) * 0.30f
         val hero: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row {
-                    Text(last?.mode?.ifBlank { null } ?: "Все виды", color = RaceColors.accent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(heroRow?.mode?.ifBlank { null } ?: "Все виды", color = RaceColors.accent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     if (ui.course.isNotEmpty()) Text("На трассе: ${ui.course.size}", color = Color.White.copy(alpha = 0.7f))
                 }
-                DigitText(last?.display ?: "—", heroSize.value.sp, if (ranked.firstOrNull()?.id == last?.id) RaceColors.best else Color.White)
-                Text(last?.let { "№ ${Cmd.pad(it.bib ?: 0, 3)}" } ?: "—", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                if (heroRow == null) {
+                    Text("Ждём первый результат", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                } else {
+                    DigitText(heroRow.display, heroSize.value.sp, Color.White)
+                    Text(who(heroRow.bib), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
         val list: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-                ranked.forEachIndexed { index, row ->
+                if (attempts.isEmpty()) {
+                    Text("Ждём первый результат", color = Color.White.copy(alpha = 0.7f), fontSize = 18.sp)
+                }
+                attempts.forEach { row ->
                     val tone = when {
                         row.display == "DNF" || row.display == "DSQ" -> RaceColors.worst
-                        index == 0 -> RaceColors.best
+                        row.id == heroRow?.id -> RaceColors.best
                         else -> Color.White
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${index + 1}", color = Color.White.copy(alpha = 0.7f), modifier = Modifier.width(28.dp))
-                        Text("№ ${Cmd.pad(row.bib ?: 0, 3)}", color = Color.White, modifier = Modifier.weight(1f))
+                        Text(who(row.bib), color = Color.White, modifier = Modifier.weight(1f))
                         DigitText(row.display, 26.sp, tone)
                     }
                 }
@@ -368,14 +378,19 @@ fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Un
 }
 
 @Composable
-fun ParentsQrPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
+fun ParentsQrPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onSetup: () -> Unit = {}) {
     InfoPage("Для родителей", onBack) {
-        if (ui.shareUrl.isBlank()) {
+        if (ui.localUrl.isNotBlank()) {
+            Text("В локальной сети", color = RaceColors.secondary, fontSize = 12.sp)
+            QrBlock(ui.localUrl)
+            Text(ui.localUrl, color = RaceColors.accent, fontSize = 13.sp)
+        }
+        if (ui.shareUrl.isBlank() && ui.localUrl.isBlank()) {
             Text(
                 "Чтобы родители видели результаты по QR-коду через интернет, один раз подключите Яндекс Облако.",
                 color = RaceColors.secondary,
             )
-            TextButton(onClick = { vm.openReadiness(false) }) { Text("Настроить", color = RaceColors.accent) }
+            TextButton(onClick = onSetup) { Text("Настроить", color = RaceColors.accent) }
         } else {
             QrBlock(ui.shareUrl)
             Text(
@@ -404,15 +419,65 @@ fun CoachQrPage(ui: UiState, onBack: () -> Unit) {
 fun StartListPage(vm: ConsoleViewModel, onBack: () -> Unit) {
     var raw by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var addBib by remember { mutableStateOf("") }
     var filePreview by remember { mutableStateOf<Pair<String, ru.fotofinish.splittime.protocol.StartListBook.Preview>?>(null) }
+    val people = vm.state.value.athletes
+    val order = remember {
+        androidx.compose.runtime.mutableStateListOf<Int>().apply {
+            addAll(vm.state.value.queue.map { it.bib })
+        }
+    }
     val preview = StartList.athletes(raw)
     InfoPage("Старт-лист", onBack) {
+        Text("Порядок на сегодня. Запись не начинает соревнование и не шлёт старт датчику.", color = RaceColors.secondary, fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                Field("Номер", addBib, number = true) { addBib = it.filter { ch -> ch.isDigit() }.take(3) }
+            }
+        }
+        SmallAction("Добавить номер", RaceColors.accent) {
+            val bib = addBib.toIntOrNull() ?: return@SmallAction
+            if (bib !in order) order.add(bib)
+            addBib = ""
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallAction("Перемешать", RaceColors.cardHi) { order.shuffle() }
+            SmallAction("По номеру", RaceColors.cardHi) { order.sort() }
+            SmallAction("По фамилии", RaceColors.cardHi) {
+                order.sortBy { bib -> people.firstOrNull { it.bib == bib }?.name.orEmpty() }
+            }
+        }
+        order.forEachIndexed { index, bib ->
+            val name = people.firstOrNull { it.bib == bib }?.name.orEmpty()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${index + 1}. ${Cmd.pad(bib, 3)}  $name", color = RaceColors.text, modifier = Modifier.weight(1f))
+                SmallAction("↑", RaceColors.cardHi) {
+                    if (index > 0) {
+                        val swap = order[index - 1]
+                        order[index - 1] = bib
+                        order[index] = swap
+                    }
+                }
+                SmallAction("↓", RaceColors.cardHi) {
+                    if (index < order.lastIndex) {
+                        val swap = order[index + 1]
+                        order[index + 1] = bib
+                        order[index] = swap
+                    }
+                }
+                SmallAction("×", RaceColors.worst) { order.remove(bib) }
+            }
+        }
+        SmallAction("Готово", RaceColors.accent, Modifier.fillMaxWidth()) {
+            vm.reorderToday(order.toList())
+            note = "Порядок записан, соревнование не начато."
+        }
         Text(
-            "CSV, текст или Excel (.xlsx): №, Фамилия, Имя, год, пол. Порядок строк — порядок старта. Перед записью список можно проверить.",
+            "CSV, текст или Excel (.xlsx): №, Фамилия, Имя, год, пол.",
             color = RaceColors.secondary,
             fontSize = 13.sp,
         )
-        Field("Список", raw) { raw = it }
+        Field("Список", raw, lines = 4) { raw = it }
         StartListFileButton { name, loaded -> filePreview = name to loaded }
         filePreview?.let { (name, loaded) ->
             StartListPreview(
@@ -425,7 +490,7 @@ fun StartListPage(vm: ConsoleViewModel, onBack: () -> Unit) {
         preview.forEachIndexed { index, athlete ->
             Text("${index + 1}. ${Cmd.pad(athlete.bib, 3)}  ${athlete.name}", color = RaceColors.text)
         }
-        SmallAction("Поставить этот порядок", RaceColors.accent, Modifier.fillMaxWidth()) {
+        SmallAction("Поставить этот порядок", RaceColors.cardHi, Modifier.fillMaxWidth()) {
             note = vm.applyStartList(raw)
         }
         if (note.isNotEmpty()) Text(note, color = RaceColors.text)

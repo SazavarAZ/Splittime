@@ -335,6 +335,7 @@ class JudgeConsole(
         currentBib = bib
         lastIntervalStart = now
         gateArmedForNobody = false
+        startRefusedBib = null
         if (disownedArm == bib) disownedArm = null
         if (variant == RaceVariant.PARALLEL) heat.markStart(now)
         undoText = undo?.text
@@ -484,6 +485,33 @@ class JudgeConsole(
         if (role == PhoneRole.WATCH) return
         results.clear()
     }
+
+    /** Удаляет только строки на экране. Остальной журнал остаётся. */
+    fun clearResults(ids: Set<Long>) {
+        if (role == PhoneRole.WATCH || ids.isEmpty()) return
+        results.removeAll { it.id in ids }
+    }
+
+    fun dismissGate() {
+        gateArmedForNobody = false
+        stray = null
+    }
+
+    /** Снимает номер с трассы и не пишет результат. */
+    fun pullOff(bib: Int) {
+        dropFromCourse(bib, clock())
+        if (startRefusedBib == bib) startRefusedBib = null
+    }
+
+    var sensorIdHidden: Boolean = false
+
+    var startRefusedBib: Int? = null
+
+    fun acknowledgeSensorId() {
+        sensorIdHidden = true
+    }
+
+    fun undoUntil(): Long = undo?.until ?: 0L
 
     /** «Изменить»: номер и время или статус DNF / DNS / DSQ. № 999 не ставится. */
     fun editResult(id: Long, bibText: String, timeText: String): Boolean {
@@ -1010,14 +1038,25 @@ class JudgeConsole(
             }
             is SensorReply.Config -> {
                 sensorConfig = reply.config
+                if ((reply.config.total ?: 0) > 1) sensorIdHidden = false
                 rememberSensors()
             }
-            is SensorReply.Id -> sensorConfig = (sensorConfig ?: SensorConfig()).copy(number = reply.number, total = reply.total)
+            is SensorReply.Id -> {
+                sensorConfig = (sensorConfig ?: SensorConfig()).copy(number = reply.number, total = reply.total)
+                if (reply.total > 1) sensorIdHidden = false
+            }
             is SensorReply.Battery -> sensorBattery = reply.volts
             is SensorReply.Version -> sensorVersion = reply.text
             is SensorReply.Radio -> radioText = "RSSI ${reply.rssi} · SNR ${reply.snr}"
             SensorReply.Ok, SensorReply.Err1, SensorReply.Err2 -> Unit
-            SensorReply.InvalidAction -> clockRefused()
+            SensorReply.InvalidAction -> {
+                if (clockPhase == "sending") clockRefused()
+                else if (course.isNotEmpty()) {
+                    val bib = course.last().bib
+                    startRefusedBib = bib
+                    banner = "Датчик не принял старт"
+                }
+            }
             SensorReply.Other -> {
                 if (variant == RaceVariant.TURN && line.equals("DNF", ignoreCase = true)) return onSensorDnf()
                 if (ResultDetector.looksLikeTime(line)) {

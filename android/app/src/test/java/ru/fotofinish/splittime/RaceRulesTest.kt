@@ -344,6 +344,20 @@ class RaceRulesTest {
     }
 
     @Test
+    fun clearResultsRemovesOnlyTheNamedRows() {
+        val c = ready()
+        c.planStart(1, true)
+        c.manualFinish(1)
+        c.planStart(2, true)
+        c.manualFinish(2)
+        assertEquals(2, c.results.size)
+        val drop = c.results.first().id
+        val kept = c.results.last().id
+        c.clearResults(setOf(drop))
+        assertEquals(listOf(kept), c.results.map { it.id })
+    }
+
+    @Test
     fun shortTrackLapWithNoMarkIsNotGuessed() {
         val c = ready()
         c.variant = RaceVariant.SHORT_TRACK

@@ -245,6 +245,14 @@ data class UiState(
     val autoReconnect: Boolean = true,
     val trainingStarted: Long? = null,
     val competitionNext: Int? = null,
+    val startRefused: Int? = null,
+    val undoUntil: Long = 0,
+    val allOnFinish: Boolean = false,
+    val lanOn: Boolean = true,
+    val localUrl: String = "",
+    val autoEndedAt: Long = 0,
+    val backupDue: Boolean = false,
+    val laneTimes: List<String> = emptyList(),
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -529,6 +537,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun start(force: Boolean = false) {
         if (console.role != PhoneRole.START) return
+        val now = System.currentTimeMillis()
+        if (!force && (now < modeBusyUntil || console.commandsInFlight(now))) {
+            console.banner = "Датчик ещё меняет режим — несколько секунд."
+            publish()
+            return
+        }
+        if (!force && !transportReady() && !console.demo) {
+            console.banner = "Пока нельзя стартовать: нет связи с датчиком"
+            publish()
+            return
+        }
         if (!force && readinessBlocked()) return
         if (!force && console.pultOwnsStarts() && !pultOverride) return
         val bib = armedBib()
@@ -685,6 +704,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applyMode() {
         val cmds = console.applyMode()
+        savePrefs()
         if (cmds.isEmpty()) {
             publish()
             return
@@ -707,7 +727,17 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     /** «Выбрать этот режим»: режим становится текущим и открывается «Тренировка». Команды датчику — только на пустой трассе. */
     fun chooseVariant(variant: RaceVariant) {
         setVariant(variant)
-        if (console.course.isEmpty() && console.role != PhoneRole.WATCH) applyMode()
+        if (console.role == PhoneRole.WATCH) return
+        if (console.course.isNotEmpty()) {
+            sendSequence(console.clearCourse())
+            saveRace()
+            viewModelScope.launch {
+                delay(3_000)
+                applyMode()
+            }
+        } else {
+            applyMode()
+        }
     }
 
     fun modePreview(variant: RaceVariant): String = console.modeCommands(variant).joinToString("  ")
@@ -901,10 +931,93 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         saveRace()
     }
 
-    fun clearProtocol() {
-        console.clearResults()
+    /** Стирает весь протокол. Кнопка на экране протокола передаёт только видимые строки. */
+    fun clearProtocol() = clearProtocol(console.results.map { it.id })
+
+    /** Стирает только переданные строки. Пустой набор ничего не трогает. */
+    fun clearProtocol(ids: Collection<Long>) {
+        console.clearResults(ids.toSet())
         publish()
         saveRace()
+    }
+
+    fun dismissGate() {
+        console.dismissGate()
+        publish()
+    }
+
+    fun pullOffCourse(bib: Int) {
+        console.pullOff(bib)
+        console.banner = null
+        publish()
+        saveRace()
+    }
+
+    fun hideSensorId() {
+        console.acknowledgeSensorId()
+        prefs.edit().putBoolean("sensor.id.hidden", true).apply()
+        publish()
+    }
+
+    fun restoreSensorNumber() {
+        if (console.course.isNotEmpty() || console.pultOwnsStarts() || console.role == PhoneRole.WATCH) {
+            console.banner = "Номер датчика верну, когда трасса пустая и пульт не ведёт старты"
+            publish()
+            return
+        }
+        val (num, total) = console.restoreSensorId()
+        console.settings = console.settings.copy(sensorNum = num, sensorTotal = total)
+        console.sensorIdHidden = false
+        prefs.edit().putBoolean("sensor.id.hidden", false).apply()
+        send(Cmd.sensorId(num, total))
+        savePrefs()
+        publish()
+    }
+
+    fun setClockPpm(text: String) {
+        val value = text.replace(',', '.').replace('−', '-').trim().toDoubleOrNull() ?: return
+        console.clockPpm = value
+        prefs.edit().putString("clock.ppm", value.toString()).apply()
+        publish()
+    }
+
+    fun setOwnerPassword(text: String) {
+        prefs.edit().putString("bridge.owner", text).apply()
+    }
+
+    fun ownerPassword(): String = prefs.getString("bridge.owner", "").orEmpty()
+
+    fun pref(key: String, fallback: String = ""): String = prefs.getString(key, fallback).orEmpty()
+
+    fun saveCoachName(name: String) {
+        prefs.edit().putString("coach.name", name.trim()).apply()
+        publish()
+    }
+
+    fun setLanPage(on: Boolean) {
+        prefs.edit().putBoolean("live.lan", on).apply()
+        publish()
+    }
+
+    fun snoozeBackup() {
+        prefs.edit().putLong("backup.remindAt", System.currentTimeMillis() + 7L * 24 * 3600_000).apply()
+        publish()
+    }
+
+    fun dismissAutoEnd() {
+        prefs.edit().remove("training.autoEnded").apply()
+        publish()
+    }
+
+    /** Два тихих часа без финиша и без людей на трассе заканчивают тренировку сами. */
+    fun considerIdleEnd() {
+        if (console.role == PhoneRole.WATCH) return
+        val start = trainingStart() ?: return
+        if (prefs.contains("training.end") || console.course.isNotEmpty()) return
+        val last = console.results.maxOfOrNull { it.at } ?: start
+        if (System.currentTimeMillis() - maxOf(last, start) < 2L * 3600_000) return
+        prefs.edit().putLong("training.autoEnded", last).apply()
+        endTraining()
     }
 
     fun editResult(id: Long, bib: String, time: String): Boolean {
@@ -916,7 +1029,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return ok
     }
 
-    fun protocolCsv(): String = ProtocolTable.csv(console.results)
+    fun protocolCsv(ids: Set<Long>? = null): String {
+        val rows = if (ids == null) console.results else console.results.filter { it.id in ids }
+        return ProtocolTable.csv(rows)
+    }
 
     fun sendAllSettings(lidarCm: Int?) {
         val commands = SensorSetup.allCommands(console.modeCommands(), console.settings, lidarCm)
@@ -985,6 +1101,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissBanner() {
         console.banner = null
         console.warning = null
+        console.startRefusedBib = null
         publish()
     }
 
@@ -1423,7 +1540,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             strayBibs = console.strayBibs(),
             sensorSwitching = System.currentTimeMillis() < modeBusyUntil || console.commandsInFlight(System.currentTimeMillis()),
             protocolSaveFailed = protocolSaveFailed,
-            sensorIdMissing = console.sensorConfig != null && console.sensorConfig?.idText == null && (transportReady() || console.demo),
+            sensorIdMissing = !console.sensorIdHidden && console.needsSensorRestore() && (transportReady() || console.demo),
             pultFirmware = console.pult.firmware,
             pultBattery = console.pult.millivolts?.let { mv ->
                 ru.fotofinish.splittime.protocol.BridgeBattery(mv, console.pult.charging).text
@@ -1438,6 +1555,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                     console.course.map { it.bib },
                 ).firstOrNull()
             },
+            startRefused = console.startRefusedBib,
+            undoUntil = console.undoUntil(),
+            allOnFinish = console.heat.allOnFinish,
+            lanOn = prefs.getBoolean("live.lan", true),
+            localUrl = if (::accessKey.isInitialized && prefs.getBoolean("live.lan", true)) EditServer.shareUrl(accessKey).orEmpty() else "",
+            autoEndedAt = if (trainingStart() == null || prefs.contains("training.end")) prefs.getLong("training.autoEnded", 0) else 0,
+            backupDue = backupIsDue(),
+            laneTimes = console.heat.lanes.map { it.text.orEmpty() },
         )
         speakLatest()
         refreshLiveBoard()
@@ -1563,6 +1688,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (voiceOn && tts == null) openVoice()
         RaceColors.appearance = ConsoleAppearance.fromStored(prefs.getString("s.appearance", null))
         console.role = PhoneRole.fromStored(prefs.getString("s.role", null))
+        val beforeNum = prefs.getInt("sensor.before.num", -1)
+        if (beforeNum >= 0) console.sensorNumBeforeShort = beforeNum
+        val beforeTotal = prefs.getInt("sensor.before.total", -1)
+        if (beforeTotal >= 0) console.sensorTotalBeforeShort = beforeTotal
+        prefs.getString("clock.ppm", null)?.toDoubleOrNull()?.let { console.clockPpm = it }
+        console.sensorIdHidden = prefs.getBoolean("sensor.id.hidden", false)
         console.startMac = prefs.getString("bridge.startMac", null)
         console.finishMac = prefs.getString("bridge.finishMac", null)
         accessKey = prefs.getString("live.key", null) ?: EditorAccess.makeAccess().also {
@@ -1605,6 +1736,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             .putInt("segments", console.settings.segments)
             .putInt("display", console.settings.displayTime)
             .putBoolean("splits", console.settings.splits)
+            .putInt("sensor.before.num", console.sensorNumBeforeShort ?: -1)
+            .putInt("sensor.before.total", console.sensorTotalBeforeShort ?: -1)
+            .putString("clock.ppm", console.clockPpm.toString())
+            .putBoolean("sensor.id.hidden", console.sensorIdHidden)
             .putString("s.role", console.role.storage)
             .putString("bridge.startMac", console.startMac)
             .putString("bridge.finishMac", console.finishMac)
@@ -1705,6 +1840,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         file.writeText(backupJson(System.currentTimeMillis()))
         prefs.edit().putLong("backup.fullSavedAt", System.currentTimeMillis()).apply()
         return file
+    }
+
+    private fun backupIsDue(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < prefs.getLong("backup.remindAt", 0)) return false
+        val saved = prefs.getLong("backup.fullSavedAt", 0)
+        if (saved == 0L) return console.results.isNotEmpty()
+        return now - saved > 7L * 24 * 3600_000
     }
 
     fun readBackup(text: String, name: String): ru.fotofinish.splittime.protocol.DataBackup.Bundle? =
@@ -1969,7 +2112,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val reply = LiveEdit.respond(
             raw, accessKey, editors, System.currentTimeMillis(),
             sessionJson = sessionJson(),
-            pageHtml = LivePage.html(),
+            pageHtml = if (prefs.getBoolean("live.lan", true)) LivePage.html() else null,
             dataJson = liveJson(),
         ) { edit ->
             console.remoteCommands = emptyList()
@@ -2216,13 +2359,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         roster.rememberOrder(list.map { it.bib })
         saveRoster()
-        startCompetition("Старт-лист", 1, 0, true, 0)
-        console.banner = "Старт-лист: ${list.size}"
+        console.banner = "Старт-лист: ${list.size}. Порядок записан, соревнование не начато."
         publish()
         return console.banner.orEmpty()
     }
 
-    /** Порядок из предпросмотра Excel или CSV. Команду старта датчику это не шлёт. */
+    /** Порядок из предпросмотра Excel или CSV. Команду старта датчику это не шлёт и гонку не открывает. */
     fun applyImported(list: List<ru.fotofinish.splittime.protocol.Athlete>, replace: Boolean = false): String {
         if (list.isEmpty()) return "В списке никого нет"
         if (replace) roster.today.toList().forEach { roster.setToday(it.bib, false) }
@@ -2232,8 +2374,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         roster.rememberOrder(list.map { it.bib })
         saveRoster()
-        startCompetition("Старт-лист", 1, 0, true, 0)
-        console.banner = "Старт-лист: ${list.size}"
+        console.banner = "Старт-лист: ${list.size}. Порядок записан, соревнование не начато."
         publish()
         return console.banner.orEmpty()
     }
@@ -2487,8 +2628,45 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun ribbonTitle(): String = console.competition?.name ?: console.variant.title
 
+    fun setLaneTime(lane: Int, text: String) {
+        val row = console.heat.lanes.firstOrNull { it.id == lane } ?: return
+        val trimmed = text.trim()
+        row.text = trimmed.ifBlank { null }
+        row.seconds = trimmed.takeIf { it.isNotEmpty() }?.let { TimeFormat.seconds(it) }
+        publish()
+    }
+
+    fun reorderToday(bibs: List<Int>) {
+        roster.rememberOrder(bibs)
+        saveRoster()
+        publish()
+    }
+
+    fun setCloudMinute(on: Boolean) {
+        prefs.edit().putString("cloud.minute", if (on) "1" else "0").apply()
+    }
+
     fun setLaneBib(lane: Int, bib: Int) {
         console.heat.setBib(bib, lane)
+        publish()
+    }
+
+    fun setLaneCount(count: Int) {
+        console.heat.laneCount = count
+        publish()
+    }
+
+    fun setAllOnFinish(on: Boolean) {
+        console.heat.allOnFinish = on
+        publish()
+    }
+
+    fun clearHeatTimes() {
+        console.heat.lanes.forEach { lane ->
+            lane.seconds = null
+            lane.text = null
+            lane.resultId = null
+        }
         publish()
     }
 
@@ -2625,19 +2803,30 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setCloud(on: Boolean, bucket: String, key: String, secret: String) {
-        prefs.edit().putBoolean("cloud.on", on).putString("cloud.bucket", bucket.trim())
-            .putString("cloud.key", key.trim()).putString("cloud.secret", secret.trim()).apply()
+    fun setCloud(on: Boolean, bucket: String, key: String, secret: String, folder: String = "") {
+        val editor = prefs.edit().putBoolean("cloud.on", on)
+        if (bucket.isNotBlank()) editor.putString("cloud.bucket", bucket.trim())
+        if (key.isNotBlank()) editor.putString("cloud.key", key.trim())
+        if (secret.isNotBlank()) editor.putString("cloud.secret", secret.trim())
+        if (folder.isNotBlank()) editor.putString("cloud.folder", folder.trim())
+        editor.apply()
+        val storedBucket = prefs.getString("cloud.bucket", "").orEmpty()
+        val storedKey = prefs.getString("cloud.key", "").orEmpty()
+        val storedSecret = prefs.getString("cloud.secret", "").orEmpty()
         if (on) publishCloud()
-        console.banner = if (bucket.isBlank() || key.isBlank() || secret.isBlank()) {
+        console.banner = if (storedBucket.isBlank() || storedKey.isBlank() || storedSecret.isBlank()) {
             "Яндекс Облако: нужны бакет и ключи. Без них ничего не отправляется."
         } else "Снимок отправлен в бакет, если ключи верные"
         publish()
     }
 
     fun setTelegram(on: Boolean, token: String, chat: String) {
-        prefs.edit().putBoolean("tg.on", on).putString("tg.token", token.trim()).putString("tg.chat", chat.trim()).apply()
+        val editor = prefs.edit().putBoolean("tg.on", on)
+        if (token.isNotBlank()) editor.putString("tg.token", token.trim())
+        if (chat.isNotBlank()) editor.putString("tg.chat", chat.trim())
+        editor.apply()
         if (on) publishCloud()
+        publish()
     }
 
     private fun amzNow(): String {
@@ -2753,7 +2942,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val start = trainings.begin(now, trainingStart(), endedAt())
         goals.adopt(now)
         console.course.clear()
-        prefs.edit().putLong("training.start", start).remove("training.end").putInt("race.nextBib", 1).apply()
+        prefs.edit().putLong("training.start", start).remove("training.end").remove("training.autoEnded").putInt("race.nextBib", 1).apply()
         roster.rememberOrder(emptyList())
         saveRoster()
         if (console.resetAllowed()) send(Cmd.reset)
@@ -3015,21 +3204,22 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл пишется на телефон, в сеть ничего не уходит. */
-    fun exportShare(kind: String, grouping: String = "") {
+    fun exportShare(kind: String, grouping: String = "", ids: Set<Long>? = null) {
         val title = console.competition?.name ?: console.variant.title
         val who = { bib: Int -> roster.athlete(bib) }
+        val source = if (ids == null) console.results else console.results.filter { it.id in ids }
         val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
         val file = when (kind) {
             "xlsx" -> File(dir, "Тренировка_$stamp.xlsx").also {
-                it.writeBytes(TrainingWorkbook.xlsx(console.results, who, stamp, title))
+                it.writeBytes(TrainingWorkbook.xlsx(source, who, stamp, title))
             }
             "pdf" -> {
                 val who = { bib: Int -> roster.athlete(bib)?.name.orEmpty() }
                 val rows = if (grouping.isBlank() || grouping == "Все вместе") {
-                    ProtocolPdf.standings(console.results, who)
+                    ProtocolPdf.standings(source, who)
                 } else {
-                    ProtocolPdf.grouped(console.results, grouping, who) { bib ->
+                    ProtocolPdf.grouped(source, grouping, who) { bib ->
                         val athlete = roster.athlete(bib)
                         when (grouping) {
                             "По возрасту" -> athlete?.birthYear?.toString() ?: "без года"
@@ -3042,9 +3232,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             "fis" -> File(dir, "FIS_$stamp.xml").also {
-                it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(console.results, who, System.currentTimeMillis()))
+                it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, System.currentTimeMillis()))
             }
-            else -> File(dir, "Протокол_$stamp.csv").also { it.writeText(protocolCsv()) }
+            else -> File(dir, "Протокол_$stamp.csv").also { it.writeText(protocolCsv(ids)) }
         }
         console.banner = when (kind) {
             "xlsx" -> "Excel (.xlsx) — статистика и графики: ${file.name}"

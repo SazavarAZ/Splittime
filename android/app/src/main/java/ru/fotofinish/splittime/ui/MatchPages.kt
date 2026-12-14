@@ -492,7 +492,7 @@ fun EditResultDialog(
         Text("Время или статус", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Segmented(listOf("Время", "DNF", "DNS", "DSQ"), status) { status = it }
         if (status == "Время") {
-            Field("31.47 или 1:02.31", time, digits = true) { time = it }
+            Field("31.47 или 1:02.31", time, digits = true, decimal = true) { time = it }
         }
         Text("История правок", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Text(
