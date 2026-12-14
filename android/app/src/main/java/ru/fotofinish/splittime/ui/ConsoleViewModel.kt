@@ -67,6 +67,7 @@ import ru.fotofinish.splittime.protocol.HeatEntry
 import ru.fotofinish.splittime.protocol.HeatOutcome
 import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LivePage
+import ru.fotofinish.splittime.protocol.LinkStrip
 import ru.fotofinish.splittime.protocol.LineEnding
 import ru.fotofinish.splittime.protocol.LineSplitter
 import ru.fotofinish.splittime.protocol.LiveEdit
@@ -286,6 +287,10 @@ data class UiState(
     val bracketSize: Int = 8,
     val sensorBatteryLine: String = "",
     val todayChecklist: List<Athlete> = emptyList(),
+    val chargeCaption: String = "Заряд",
+    val sensorCaption: String = "Датчик",
+    val radioCaption: String = "Радио",
+    val sensorVolts: Double? = null,
 )
 
 /** Текст для не-null поля экрана. Неинициализированное поле на JVM ещё null — в конструктор UiState его нельзя. */
@@ -414,9 +419,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var bracketText = ""
     private var bracket: Bracket? = null
 
-    private data class DemoRun(val id: Long, val job: Job)
+    private data class DemoRun(val id: Long, val job: Job, val startedAt: Long)
 
     init {
+        console.nameOf = { bib -> roster.athlete(bib)?.name?.takeIf { it.isNotBlank() } }
         load()
         link.listener = { event ->
             viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
@@ -674,7 +680,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun manualFinish(bib: Int) {
         if (HandFinish.commands(console.role, console.observer, emptyList()) == null) return
-        if (console.demo) cancelDemoAt(bib)
+        if (console.demo) {
+            finishDemoOnCourse(bib)
+            return
+        }
         val recorded = console.manualFinish(bib)
         val cmds = HandFinish.commands(console.role, console.observer, recorded) ?: return
         if (console.observer) {
@@ -683,6 +692,23 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             if (console.demo) cmds.forEach { demoRespond(it) } else sendSequence(cmds)
             if (cmds.none { it == Cmd.reset }) scheduleIdleReset()
         }
+        publish()
+        saveRace()
+    }
+
+    /** Демо-«ФИНИШ»: время запланированного заезда, без пометки ручного финиша телефона. */
+    private fun finishDemoOnCourse(bib: Int) {
+        val index = console.course.indexOfFirst { it.bib == bib }
+        val run = if (index in demoRuns.indices) demoRuns.removeAt(index) else null
+        run?.job?.cancel()
+        val starter = console.course.firstOrNull { it.bib == bib }
+        val from = run?.startedAt ?: starter?.crossedAt ?: starter?.armedAt
+        val seconds = if (from == null) {
+            DemoFinish.rangeMs(console.variant).first / 1000.0
+        } else {
+            ((System.currentTimeMillis() - from) / 1000.0).coerceAtLeast(0.01)
+        }
+        console.recordDemoFinish(bib, seconds)
         publish()
         saveRace()
     }
@@ -1347,7 +1373,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun connectSensor(mac: String) {
+        rememberBridgeTarget(mac)
         send("@connect $mac")
+    }
+
+    /** Адрес переподключения: текущий, иначе последний запомненный, иначе HC-06. */
+    fun reconnectSensor() {
+        val current = console.bridgeState.targetOrNull?.takeIf { it.isNotBlank() }
+        val remembered = prefs.getString("bridge.lastTarget", null)?.takeIf { it.isNotBlank() }
+        send("@connect ${current ?: remembered ?: "HC-06"}")
+    }
+
+    private fun rememberBridgeTarget(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty() || prefs.getString("bridge.lastTarget", null) == clean) return
+        prefs.edit().putString("bridge.lastTarget", clean).apply()
     }
 
     fun disconnectSensor() {
@@ -1594,7 +1634,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                             publish()
                             saveRace()
                         }
-                        demoRuns += DemoRun(id, job)
+                        demoRuns += DemoRun(id, job, System.currentTimeMillis())
                     }
                 }
                 DemoSensor.Kind.RESET -> {
@@ -1642,6 +1682,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun publish() {
         console.refreshUndo()
+        console.bridgeState.targetOrNull?.let { rememberBridgeTarget(it) }
         val cfg = console.sensorConfig
         val sensorLine = buildString {
             if (cfg != null) {
@@ -1855,6 +1896,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 ).orEmpty(),
             ),
             todayChecklist = roster.checklist(),
+            chargeCaption = LinkStrip.charge(console.bridgeBattery?.percent),
+            sensorCaption = LinkStrip.sensor(console.sensorBattery, console.canSendToSensor() && !console.demo),
+            radioCaption = LinkStrip.radio(radio),
+            sensorVolts = console.sensorBattery,
             bracketHeats = bracket?.rounds()?.flatMap { round ->
                 round.heats.map { heat ->
                     val line = heat.bibs.joinToString("–") { Cmd.pad(it, 3) }.ifEmpty { "нет пары" }
@@ -2220,13 +2265,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Сохраняет карточку. Возвращает текст ошибки, как `AthleteForm`; пусто — спортсмен уже в списке на сегодня. */
-    fun addAthlete(bib: String, last: String, first: String, year: String, gender: String): String? {
+    fun addAthlete(
+        bib: String,
+        last: String,
+        first: String,
+        year: String,
+        gender: String,
+        rank: String = "",
+        club: String = "",
+    ): String? {
         draftBib = bib.filter { it.isDigit() }.take(3)
         draftLast = last
         draftFirst = first
         draftYear = year.filter { it.isDigit() }.take(4)
         draftGender = if (gender == "Ж") "Ж" else "М"
-        val problem = AthleteForm.problem(draftBib, draftLast, draftFirst, draftYear)
+        val problem = AthleteForm.problem(draftBib, draftLast, draftFirst, draftYear, roster.master.map { it.bib }.toSet())
         if (problem != null) {
             console.banner = problem
             publish()
@@ -2239,6 +2292,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 firstName = draftFirst,
                 birthYear = draftYear.toInt(),
                 gender = Gender.parse(draftGender) ?: Gender.MALE,
+                rank = rank.trim(),
+                club = club.trim(),
             ),
         )
         if (!ok) {
@@ -2282,16 +2337,75 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    /** Карточка эталона не ставит номер на сегодня. */
-    fun saveMaster(athlete: ru.fotofinish.splittime.protocol.Athlete) {
-        roster.writeMaster(listOf(athlete.trimmed()))
+    /** Карточка эталона не ставит номер на сегодня. Смена номера убирает старую карточку. */
+    fun saveMaster(athlete: ru.fotofinish.splittime.protocol.Athlete, previous: Int? = null) {
+        val clean = athlete.trimmed()
+        val stay = previous != null && roster.today.any { it.bib == previous }
+        if (previous != null && previous != clean.bib) roster.remove(previous)
+        roster.writeMaster(listOf(clean))
+        if (stay) roster.setToday(clean.bib, true)
         saveRoster()
         publish()
     }
 
-    fun saveSavedAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete) {
+    fun clearAllAthletes() {
+        roster.clearMaster()
+        saveRoster()
+        publish()
+    }
+
+    fun importOntoToday(list: List<ru.fotofinish.splittime.protocol.Athlete>): Int {
+        var wrote = 0
+        list.forEach { if (roster.upsert(it)) wrote += 1 }
+        if (wrote > 0) saveRoster()
+        publish()
+        return wrote
+    }
+
+    fun saveIntoOpenRoster(athlete: ru.fotofinish.splittime.protocol.Athlete) {
+        val clean = athlete.trimmed()
+        when (roster.source) {
+            ru.fotofinish.splittime.protocol.RosterSource.SAVED -> {
+                val id = roster.selectedSaved
+                if (id == null) roster.writeMaster(listOf(clean)) else roster.writeSaved(id, listOf(clean), replace = false)
+            }
+            else -> roster.upsert(clean)
+        }
+        saveRoster()
+        publish()
+    }
+
+    fun writeEmptyRosterCsv(): File {
+        val dir = File(getApplication<Application>().cacheDir, "backups").apply { mkdirs() }
+        val file = File(dir, "sport.csv")
+        file.writeText(ru.fotofinish.splittime.protocol.RosterTemplate.CSV)
+        return file
+    }
+
+    fun setSegments(value: Int) {
+        val next = value.coerceIn(1, 99)
+        updateSettings(console.settings.copy(segments = next))
+        sendCommand(Cmd.segments(next))
+    }
+
+    fun setDisplayTime(value: Int) {
+        val next = value.coerceIn(1, 99)
+        updateSettings(console.settings.copy(displayTime = next))
+        sendCommand(Cmd.displayTime(next))
+    }
+
+    fun moveLane(from: Int, to: Int) {
+        console.moveLane(from, to)
+        publish()
+        saveRace()
+    }
+
+    fun saveSavedAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete, previous: Int? = null) {
         val id = roster.selectedSaved ?: return
-        roster.writeSaved(id, listOf(athlete.trimmed()), replace = false)
+        val clean = athlete.trimmed()
+        val current = roster.saved.firstOrNull { it.id == id }?.athletes.orEmpty()
+            .filter { it.bib != clean.bib && it.bib != previous }
+        roster.writeSaved(id, current + clean, replace = true)
         saveRoster()
         publish()
     }
@@ -2367,7 +2481,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun readinessAction(check: ReadinessCheck) {
         when (check.id) {
             "link" -> if (console.demo) setDemo(false) else connect()
-            "sensor-link" -> sendCommand("@connect ${console.bridgeState.targetOrNull ?: "HC-06"}")
+            "sensor-link" -> reconnectSensor()
             "sensor-roles" -> if (check.action == "Поменять местами") swapSensors() else if (console.course.isEmpty() && console.resetAllowed()) {
                 val total = maxOf(2, console.sensorConfig?.total ?: 2)
                 sendSequence(listOf(Cmd.sensorId(1, total), Cmd.query), 1000)
@@ -2796,8 +2910,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun saveAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete) {
-        roster.upsert(athlete.trimmed())
+    fun saveAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete, previous: Int? = null) {
+        val clean = athlete.trimmed()
+        if (previous != null && previous != clean.bib) roster.remove(previous)
+        roster.upsert(clean)
         saveRoster()
         publish()
     }
@@ -3056,7 +3172,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val title = (console.competition?.name ?: console.variant.title).replace("/", "-")
         val who = { bib: Int -> roster.athlete(bib) }
         val source = if (ids == null) console.results else console.results.filter { it.id in ids }
-        val rows = ProtocolPdf.standings(source) { bib -> roster.athlete(bib)?.name.orEmpty() }
+        val rows = ProtocolPdf.standings(source, { bib -> roster.athlete(bib)?.name.orEmpty() })
         val json = source.joinToString(prefix = "[", postfix = "]") { row ->
             """{"id":${row.id},"bib":${row.bib ?: "null"},"time":${row.seconds?.let { "\"${TimeFormat.format(it)}\"" } ?: "null"},"mode":"${row.mode.replace("\"", "")}"}"""
         }
@@ -3793,7 +3909,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         File(dir, "Тренировка_$stamp.xlsx").writeBytes(
             TrainingWorkbook.xlsx(console.results, who, stamp, title),
         )
-        val rows = ProtocolPdf.standings(console.results) { bib -> roster.athlete(bib)?.name.orEmpty() }
+        val rows = ProtocolPdf.standings(console.results, { bib -> roster.athlete(bib)?.name.orEmpty() })
         File(dir, "Протокол_$stamp.pdf").writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))
         console.banner = "Файлы в ${dir.absolutePath}: протокол Windows-1251, xlsx и pdf"
         publish()
@@ -3823,16 +3939,18 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             }
             "pdf" -> {
                 val who = { bib: Int -> roster.athlete(bib)?.name.orEmpty() }
-                val rows = if (grouping.isBlank() || grouping == "Все вместе") {
-                    ProtocolPdf.standings(source, who)
+                val mode = if (grouping.isBlank()) "По группам" else grouping
+                val rows = if (mode == "Все вместе") {
+                    ProtocolPdf.standings(source, who, bySum)
                 } else {
-                    ProtocolPdf.grouped(source, grouping, who) { bib ->
+                    ProtocolPdf.grouped(source, mode, who, { bib ->
                         val athlete = roster.athlete(bib)
-                        when (grouping) {
-                            "По возрасту" -> athlete?.birthYear?.toString() ?: "без года"
+                        when (mode) {
+                            "По возрасту" -> athlete?.birthYear?.takeIf { it > 0 }?.toString() ?: "Год рождения не указан"
+                            "По номерам", "По попыткам" -> ""
                             else -> athlete?.group ?: "Без группы"
                         }
-                    }
+                    }, bySum)
                 }
                 File(dir, "Протокол_$stamp.pdf").also {
                     it.writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))

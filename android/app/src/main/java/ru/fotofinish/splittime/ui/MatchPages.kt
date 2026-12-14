@@ -528,7 +528,13 @@ fun TrackTrendChart(results: List<ProtocolEntry>, modifier: Modifier = Modifier)
 }
 
 @Composable
-fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> Unit, title: String = "Спортсмен") {
+fun AthleteEditor(
+    athlete: Athlete,
+    onCancel: () -> Unit,
+    onSave: (Athlete) -> Unit,
+    title: String = "Спортсмен",
+    taken: Set<Int> = emptySet(),
+) {
     var bib by remember { mutableStateOf(athlete.bib.toString()) }
     var last by remember { mutableStateOf(athlete.lastName) }
     var first by remember { mutableStateOf(athlete.firstName) }
@@ -545,8 +551,8 @@ fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> U
         Field("Фамилия", last) { last = it }
         Field("Имя", first) { first = it }
         Field("Год", year, number = true) { year = it.filter { ch -> ch.isDigit() }.take(4) }
-        Segmented(listOf("М", "Ж"), if (gender == Gender.FEMALE) "Ж" else "М") { pick ->
-            gender = if (pick == "Ж") Gender.FEMALE else Gender.MALE
+        Segmented(listOf("Мужской", "Женский"), if (gender == Gender.FEMALE) "Женский" else "Мужской") { pick ->
+            gender = if (pick == "Женский") Gender.FEMALE else Gender.MALE
         }
         Text("Необязательно", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Text("Разряд", color = RaceColors.secondary, fontSize = 13.sp)
@@ -554,7 +560,7 @@ fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> U
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { item ->
                     TextButton(onClick = { rank = item }) {
-                        Text(item.ifBlank { "—" }, color = if (rank == item) RaceColors.accent else RaceColors.text)
+                        Text(item.ifBlank { "нет" }, color = if (rank == item) RaceColors.accent else RaceColors.text)
                     }
                 }
             }
@@ -564,7 +570,7 @@ fun AthleteEditor(athlete: Athlete, onCancel: () -> Unit, onSave: (Athlete) -> U
         Row {
             TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary, fontSize = 17.sp) }
             TextButton(onClick = {
-                problem = ru.fotofinish.splittime.protocol.AthleteForm.problem(bib, last, first, year).orEmpty()
+                problem = ru.fotofinish.splittime.protocol.AthleteForm.problem(bib, last, first, year, taken).orEmpty()
                 val number = bib.toIntOrNull()
                 val born = year.toIntOrNull()
                 if (problem.isEmpty() && number != null && born != null) {

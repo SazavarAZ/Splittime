@@ -251,7 +251,8 @@ class RaceTest {
         c.ingest("@rec 8 ${now - 11 * 60_000} 3 Fin: 00-00-15-00")
         c.ingest("@rec 9 $now 999 Fin: 00-00-10-00")
         assertEquals(before + 1, c.results.size)
-        assertEquals("Журнал моста", c.results.first { it.bridgeSeq == 8 }.mode)
+        assertEquals(c.variant.title, c.results.first { it.bridgeSeq == 8 }.mode)
+        assertTrue(c.results.first { it.bridgeSeq == 8 }.note.contains("мост"))
         assertEquals(3, c.results.first { it.bridgeSeq == 8 }.bib)
     }
 

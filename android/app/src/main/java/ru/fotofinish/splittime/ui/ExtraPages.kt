@@ -158,10 +158,12 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
     val heroRow = ru.fotofinish.splittime.protocol.BoardFace.latest(rows)
     val ranked = ru.fotofinish.splittime.protocol.BoardFace.list(rows)
     val heroPlace = heroRow?.let { ru.fotofinish.splittime.protocol.BoardFace.place(it, rows) }
-    fun who(bib: Int?): String {
-        val name = ui.athletes.firstOrNull { it.bib == bib }?.name?.takeIf { it.isNotBlank() }
-        val number = bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "без номера"
-        return listOfNotNull(number, name).joinToString(" ")
+    val heroGap = heroRow?.let { ru.fotofinish.splittime.protocol.BoardFace.leadGap(it, rows) }
+    val leader = heroRow?.let { ru.fotofinish.splittime.protocol.BoardFace.leaderLine(it, rows) }
+    val personal = heroRow?.let { ru.fotofinish.splittime.protocol.BoardFace.personalLine(it, rows) }
+    fun who(row: ru.fotofinish.splittime.protocol.ProtocolEntry, missing: String): String {
+        val live = if (row.athleteName.isNullOrBlank()) ui.athletes.firstOrNull { it.bib == row.bib }?.name else null
+        return ru.fotofinish.splittime.protocol.BoardFace.label(row, live, missing)
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val wide = maxWidth > maxHeight
@@ -175,13 +177,15 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
                 if (heroRow == null) {
                     Text("Ждём первый результат", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 } else {
+                    val bestTime = rows.filter { it.countsOnBoard() }.mapNotNull { it.seconds }.minOrNull()
+                    val heroBest = heroRow.countsOnBoard() && heroRow.seconds != null && bestTime != null && heroRow.seconds - bestTime < 0.0005
                     DigitText(
                         ru.fotofinish.splittime.protocol.BoardPool.shown(heroRow, metric) +
                             if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED && heroRow.seconds != null) " км/ч" else "",
                         heroSize.value.sp,
-                        Color.White,
+                        if (heroBest) RaceColors.best else Color.White,
                     )
-                    Text(who(heroRow.bib), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    Text(who(heroRow, "Без номера"), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     if (heroPlace != null) {
                         Text(
                             ru.fotofinish.splittime.protocol.BoardFace.placeLine(heroPlace),
@@ -189,9 +193,9 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                         )
-                        heroPlace.gap?.let { gap ->
+                        if (heroGap != null && heroGap > 0.0005) {
                             Text(
-                                ru.fotofinish.splittime.protocol.BoardFace.gapLine(gap),
+                                ru.fotofinish.splittime.protocol.BoardFace.gapLine(heroGap),
                                 color = RaceColors.worst,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
@@ -199,6 +203,8 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
                             )
                         }
                     }
+                    personal?.let { Text(it, color = RaceColors.best, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = RaceType.face) }
+                    leader?.let { Text(it, color = RaceColors.best, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = RaceType.face) }
                 }
             }
         }
@@ -207,14 +213,24 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
                 if (ranked.isEmpty()) {
                     Text("Ждём первый результат", color = Color.White.copy(alpha = 0.7f), fontSize = 18.sp)
                 }
-                ranked.forEach { row ->
+                ranked.forEachIndexed { index, row ->
+                    val gap = ru.fotofinish.splittime.protocol.BoardFace.leadGap(row, rows)
+                    val bestTime = rows.filter { it.countsOnBoard() }.mapNotNull { it.seconds }.minOrNull()
+                    val worstTime = rows.filter { it.countsOnBoard() }.mapNotNull { it.seconds }.maxOrNull()
+                    val isBest = row.countsOnBoard() && row.seconds != null && bestTime != null && row.seconds - bestTime < 0.0005
+                    val isWorst = row.countsOnBoard() && row.seconds != null && worstTime != null && bestTime != null &&
+                        worstTime - bestTime > 0.0005 && kotlin.math.abs(row.seconds - worstTime) < 0.0005
                     val tone = when {
-                        row.display == "DNF" || row.display == "DSQ" -> RaceColors.worst
-                        row.id == heroRow?.id -> RaceColors.best
+                        row.display == "DNF" || row.display == "DSQ" || isWorst -> RaceColors.worst
+                        isBest -> RaceColors.best
                         else -> Color.White
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(who(row.bib), color = Color.White, modifier = Modifier.weight(1f))
+                        Text("${index + 1}", color = Color.White.copy(alpha = 0.7f), modifier = Modifier.width(28.dp))
+                        Text(who(row, "—"), color = Color.White, modifier = Modifier.weight(1f))
+                        if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME && gap != null) {
+                            Text(TimeFormat.formatGap(gap), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                        }
                         DigitText(ru.fotofinish.splittime.protocol.BoardPool.shown(row, metric), 26.sp, tone)
                         if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED && row.seconds != null) {
                             Text(" км/ч", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
@@ -256,22 +272,6 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
                 Text(line, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
             }
         }
-        Field(TerminalBook.PLACEHOLDER, command) { command = it }
-        SmallAction("Отправить", RaceColors.accent, Modifier.fillMaxWidth()) {
-            val text = command.trim()
-            if (text.isNotEmpty()) {
-                vm.sendCommand(text)
-                command = ""
-            }
-        }
-        Text("Команды", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
-        TerminalBook.quick.chunked(4).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { cmd ->
-                    SmallAction(cmd, RaceColors.cardHi) { vm.sendCommand(cmd) }
-                }
-            }
-        }
         Text("Табло", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TerminalBook.boards.forEach { place ->
@@ -287,6 +287,22 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
                         vm.applyScoreboard()
                     }
                 }
+            }
+        }
+        Text("Команды", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
+        TerminalBook.quick.chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { cmd ->
+                    SmallAction(cmd, RaceColors.cardHi) { vm.sendCommand(cmd) }
+                }
+            }
+        }
+        Field(TerminalBook.PLACEHOLDER, command) { command = it }
+        SmallAction("Отправить", RaceColors.accent, Modifier.fillMaxWidth()) {
+            val text = command.trim()
+            if (text.isNotEmpty()) {
+                vm.sendCommand(text)
+                command = ""
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -306,20 +322,36 @@ fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
 fun MasterRosterPage(
     ui: UiState,
     onBack: () -> Unit,
-    onSave: (ru.fotofinish.splittime.protocol.Athlete) -> Unit = {},
+    onSave: (ru.fotofinish.splittime.protocol.Athlete, Int?) -> Unit = { _, _ -> },
     onDelete: (Int) -> Unit = {},
     onPaste: () -> Unit = {},
+    onClear: () -> Unit = {},
+    onTemplate: () -> Unit = {},
 ) {
     var edit by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
-    edit?.let { athlete ->
-        AthleteEditor(athlete, onCancel = { edit = null }, title = "В список «Все спортсмены»", onSave = {
-            onSave(it)
-            edit = null
-        })
+    var creating by remember { mutableStateOf(false) }
+    val blank = ru.fotofinish.splittime.protocol.Athlete(0, "", "", 0, ru.fotofinish.splittime.protocol.Gender.MALE)
+    val editor = if (creating) blank else edit
+    editor?.let { athlete ->
+        val taken = ui.athletes.map { it.bib }.toSet() - if (creating) emptySet() else setOf(athlete.bib)
+        AthleteEditor(
+            athlete,
+            onCancel = { edit = null; creating = false },
+            title = if (creating) "Новый спортсмен" else "Спортсмен",
+            taken = taken,
+            onSave = {
+                onSave(it, if (creating) null else athlete.bib)
+                edit = null
+                creating = false
+            },
+        )
     }
     InfoPage("Все спортсмены", onBack) {
         Text("Эталон: ${ui.athletes.size}. Нажмите строку, чтобы поправить карточку.", color = RaceColors.secondary)
+        SmallAction("Добавить спортсмена", RaceColors.accent, Modifier.fillMaxWidth()) { creating = true }
         SmallAction("Вставить списком (из Excel или заметок)", RaceColors.cardHi, Modifier.fillMaxWidth(), onClick = onPaste)
+        SmallAction("Скачать пустой шаблон CSV", RaceColors.cardHi, Modifier.fillMaxWidth(), onClick = onTemplate)
+        SmallAction("Удалить всех", RaceColors.worst, Modifier.fillMaxWidth(), onClick = onClear)
         ui.athletes.forEach { athlete ->
             val today = if (athlete.bib in ui.todayBibs) " · сегодня" else ""
             SwipeRow("Удалить", onSwipe = { onDelete(athlete.bib) }) {
@@ -595,6 +627,8 @@ fun StartListPage(vm: ConsoleViewModel, group: String? = null, onBack: () -> Uni
     var note by remember { mutableStateOf("") }
     var addBib by remember { mutableStateOf("") }
     var confirmFill by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
+    val templateContext = androidx.compose.ui.platform.LocalContext.current
     var filePreview by remember { mutableStateOf<Pair<String, ru.fotofinish.splittime.protocol.StartListBook.Preview>?>(null) }
     val order = remember {
         androidx.compose.runtime.mutableStateListOf<Int>().apply { addAll(vm.draftStartBibs()) }
@@ -634,8 +668,36 @@ fun StartListPage(vm: ConsoleViewModel, group: String? = null, onBack: () -> Uni
         }
         SmallAction("Добавить номер", RaceColors.accent) {
             val bib = addBib.toIntOrNull()
-            if (bib != null && bib in 1..999 && bib !in order) order.add(bib)
+            if (bib != null && bib in 0..998 && bib !in order) order.add(bib)
             addBib = ""
+        }
+        SmallAction("Новый спортсмен…", RaceColors.cardHi, Modifier.fillMaxWidth()) { creating = true }
+        SmallAction("Скачать пустой шаблон CSV", RaceColors.cardHi, Modifier.fillMaxWidth()) {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                templateContext,
+                "${templateContext.packageName}.files",
+                vm.writeEmptyRosterCsv(),
+            )
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            templateContext.startActivity(Intent.createChooser(send, "Скачать пустой шаблон CSV"))
+        }
+        if (creating) {
+            val taken = people.map { it.bib }.toSet()
+            AthleteEditor(
+                ru.fotofinish.splittime.protocol.Athlete(0, "", "", 0, ru.fotofinish.splittime.protocol.Gender.MALE),
+                onCancel = { creating = false },
+                title = "Новый спортсмен",
+                taken = taken,
+                onSave = { athlete ->
+                    vm.saveIntoOpenRoster(athlete)
+                    if (athlete.bib !in order && athlete.bib in 0..998) order.add(athlete.bib)
+                    creating = false
+                },
+            )
         }
         if (pool.isNotEmpty()) {
             Text(

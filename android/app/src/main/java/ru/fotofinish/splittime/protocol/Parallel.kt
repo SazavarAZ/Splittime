@@ -116,6 +116,21 @@ class ParallelHeat {
         return (index + 1) to (mine - best)
     }
 
+    /** Поменять результат двух дорожек. Номера на дорожках остаются. */
+    fun move(from: Int, to: Int) {
+        val a = lanes.firstOrNull { it.id == from } ?: return
+        val b = lanes.firstOrNull { it.id == to } ?: return
+        val id = a.resultId
+        val seconds = a.seconds
+        val text = a.text
+        a.resultId = b.resultId
+        a.seconds = b.seconds
+        a.text = b.text
+        b.resultId = id
+        b.seconds = seconds
+        b.text = text
+    }
+
     fun record(resultId: Long, seconds: Double?, text: String, lane: Int) {
         val row = lanes.firstOrNull { it.id == lane } ?: return
         row.resultId = resultId
