@@ -107,7 +107,7 @@ class ParityGapsTest {
         assertEquals(0L, switching.holdMs)
         val changed = ModeChoice.step(same = false, sensorMode = 1, want = 2, courseEmpty = false, watching = false, switching = false)
         assertTrue(changed.clearCourse)
-        assertEquals(7_000L, changed.holdMs)
+        assertEquals(ModeChoice.lockMs(0), changed.holdMs)
     }
 
     @Test

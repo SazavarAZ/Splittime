@@ -27,7 +27,7 @@ class ScreenGapTest {
         assertEquals(0L, empty.holdMs)
         assertFalse(empty.clearCourse)
         val occupied = ModeChoice.step(same = false, sensorMode = 0, want = 1, courseEmpty = false, watching = false, switching = false)
-        assertEquals(7_000L, occupied.holdMs)
+        assertEquals(ModeChoice.lockMs(0), occupied.holdMs)
         assertTrue(occupied.clearCourse)
     }
 
@@ -114,6 +114,117 @@ class ScreenGapTest {
         assertTrue(summed.contains("<Timerun1>31.47</Timerun1>"))
         val single = FisXml.make(listOf(row(1, at, 7, 31.479, "Гигант")), { null }, at, bySum = true)
         assertTrue(single.contains("<Totaltime>31.47</Totaltime>"))
+        val named = FisXml.make(rows, { null }, at, event = "Гигант")
+        assertTrue(named.contains("<Eventname>Гигант</Eventname>"))
+        val every = FisXml.make(rows, { null }, at, event = "Все виды")
+        assertFalse(every.contains("Eventname"))
+    }
+
+    @Test
+    fun modeLockIsThreeSecondsPlusTheCommandTail() {
+        assertEquals(3_500L, ModeChoice.lockMs(0))
+        assertEquals(3_900L, ModeChoice.lockMs(2))
+    }
+
+    @Test
+    fun protocolCutRemovesTheWholeTrainingOfTheMode() {
+        val start = 1_700_000_000_000L
+        val day = 86_400_000L
+        val shown = listOf(row(1, start + 1_000, 7, 30.0, "Гигант"))
+        val later = row(2, start + day + 1_000, 8, 31.0, "Гигант")
+        val other = row(3, start + 2_000, 9, 32.0, "Слалом")
+        val journal = row(4, start + 3_000, 10, 33.0, "Журнал моста")
+        val all = shown + later + other + journal
+        val ski = ru.fotofinish.splittime.protocol.ProtocolCut.rows(true, start, null, shown, all, "Гигант")
+        assertEquals(listOf(1L, 2L), ski.map { it.id })
+        val open = ru.fotofinish.splittime.protocol.ProtocolCut.rows(true, start, null, shown + other, all, null)
+        assertEquals(listOf(1L, 2L, 3L), open.map { it.id })
+        val note = ru.fotofinish.splittime.protocol.ProtocolCut.note(true, true, ski, shown)
+        assertTrue(note.contains("идёт"))
+        assertTrue(note.contains("2 дня"))
+        assertTrue(note.contains("не только показанный"))
+    }
+
+    @Test
+    fun boardHeroIsTheLatestResultWithPlaceAndGap() {
+        val leader = row(1, 100, 7, 30.0, "Гигант")
+        val second = row(2, 200, 8, 31.25, "Гигант")
+        val dnf = ProtocolEntry(3, 300, 9, null, "DNF", "", false, "", "Гигант", null, false)
+        val demo = row(4, 50, 7, 10.0, "Гигант").copy(demo = true)
+        val rows = listOf(leader, second, dnf, demo)
+        assertEquals(3L, ru.fotofinish.splittime.protocol.BoardFace.latest(rows)?.id)
+        val place = ru.fotofinish.splittime.protocol.BoardFace.place(second, rows)
+        assertEquals(2, place?.place)
+        assertEquals(2, place?.field)
+        assertEquals("2-е место из 2", place?.let { ru.fotofinish.splittime.protocol.BoardFace.placeLine(it) })
+        assertEquals("+1.25 к лучшему", place?.gap?.let { ru.fotofinish.splittime.protocol.BoardFace.gapLine(it) })
+        val listed = ru.fotofinish.splittime.protocol.BoardFace.list(rows)
+        assertEquals(listOf(4L, 1L, 2L, 3L), listed.map { it.id })
+    }
+
+    @Test
+    fun sharedParallelCourseKeepsUnfinishedLanes() {
+        val heat = ru.fotofinish.splittime.protocol.ParallelHeat()
+        heat.setBib(12, 1)
+        heat.setBib(13, 2)
+        val filled = ru.fotofinish.splittime.protocol.SharedCourse.snapshot(
+            RaceVariant.PARALLEL,
+            emptyList(),
+            heat.lanes,
+            5_000,
+        )
+        assertEquals(listOf(12, 13), filled.map { it.bib })
+        val occupied = listOf(Starter(4, 1, 1))
+        assertEquals(occupied, ru.fotofinish.splittime.protocol.SharedCourse.snapshot(RaceVariant.PARALLEL, occupied, heat.lanes, 5_000))
+        assertTrue(ru.fotofinish.splittime.protocol.SharedCourse.snapshot(RaceVariant.SKI, emptyList(), heat.lanes, 5_000).isEmpty())
+    }
+
+    @Test
+    fun rosterQueueIsTheOpenList() {
+        val roster = TodayRoster()
+        roster.upsert(Athlete(1, "Иванов", "Иван", 2012, Gender.MALE, club = "Эталон"))
+        roster.writeToday(listOf(Athlete(9, "Новиков", "Ной", 2013, Gender.MALE, club = "Только сегодня")))
+        assertEquals(listOf(1, 9), roster.checklist().map { it.bib })
+        assertEquals("Только сегодня", roster.card(9)?.club)
+        roster.setToday(9, false)
+        assertFalse(roster.today.any { it.bib == 9 })
+        roster.markAllToday(true)
+        assertEquals(listOf(1), roster.today.map { it.bib })
+        roster.markAllToday(false)
+        assertTrue(roster.today.isEmpty())
+        val pasted = TodayRoster.parse("7;Иванов;Пётр;2012;М;1 юн;Лыжная свобода").first.single()
+        assertEquals("Лыжная свобода", pasted.club)
+        roster.addSaved("Группа")
+        val id = roster.selectedSaved!!
+        assertEquals(1, roster.writeInto(id, listOf(pasted)))
+        assertEquals(listOf(7), roster.card(7)?.let { listOf(it.bib) })
+        assertEquals("Лыжная свобода", roster.card(7)?.club)
+        assertTrue(roster.today.isEmpty())
+        assertTrue(roster.master.none { it.bib == 7 })
+    }
+
+    @Test
+    fun sensorWarningUsesTheIphoneThreshold() {
+        assertNull(ru.fotofinish.splittime.protocol.SensorCharge.warning(3.45, "Старт"))
+        assertEquals(
+            "Датчик (Старт): 3.44 В — пора заряжать",
+            ru.fotofinish.splittime.protocol.SensorCharge.warning(3.44, "Старт"),
+        )
+        assertEquals(
+            "Датчик (подключённый): 3.10 В — пора заряжать",
+            ru.fotofinish.splittime.protocol.SensorCharge.warning(3.10, null),
+        )
+    }
+
+    @Test
+    fun coachSessionIsALiveFinish() {
+        val json = """{"title":"Утро","coach":"Анна","competition":null,"onCourse":[{"bib":4,"startedAt":10,"crossedAt":null}],"results":[{"id":"abc","date":20,"athlete":4,"mode":"Гигант","text":"31.25","demo":false},{"id":"def","date":30,"athlete":5,"mode":"Гигант","text":"30.00","demo":false}]}"""
+        val session = ru.fotofinish.splittime.protocol.CoachLive.parse(json)!!
+        assertEquals("Утро", session.title)
+        assertEquals(4, session.course.single().bib)
+        assertEquals(listOf(5, 4), session.results.map { it.bib })
+        assertEquals(1, ru.fotofinish.splittime.protocol.CoachLive.place(session.results.first { it.bib == 5 }, session.results))
+        assertEquals(2, ru.fotofinish.splittime.protocol.CoachLive.place(session.results.first { it.bib == 4 }, session.results))
     }
 
     private fun row(id: Long, at: Long, bib: Int, seconds: Double, mode: String) = ProtocolEntry(

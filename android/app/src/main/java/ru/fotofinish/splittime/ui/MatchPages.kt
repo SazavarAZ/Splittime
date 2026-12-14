@@ -582,51 +582,155 @@ fun CourseComparePage(names: List<String>, pathOf: (String) -> String?, onBack: 
 }
 
 @Composable
-fun CoachWatchPage(onBack: () -> Unit, fetch: (String, (String) -> Unit) -> Unit) {
+fun CoachWatchPage(
+    onBack: () -> Unit,
+    fetch: (String, (String) -> Unit) -> Unit,
+    edit: (String, ru.fotofinish.splittime.protocol.FinishEdit, (String) -> Unit) -> Unit = { _, _, done ->
+        done("Правки уходят только по сети моста, рядом со стартом")
+    },
+) {
     var code by remember { mutableStateOf("") }
     var live by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
+    var board by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    var other by remember { mutableStateOf<ru.fotofinish.splittime.protocol.CoachLive.Finish?>(null) }
+    var otherBib by remember { mutableStateOf("") }
+    var dsq by remember { mutableStateOf<ru.fotofinish.splittime.protocol.CoachLive.Finish?>(null) }
+    var dsqReason by remember { mutableStateOf("") }
+    var dnfBib by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(live, code) {
         if (!live) return@LaunchedEffect
         while (true) {
             fetch(code) { text = it }
-            delay(3_000)
+            delay(1_000)
         }
     }
-    val card = if (text.isBlank()) null else ru.fotofinish.splittime.protocol.SessionGlance.card(text)
-    InfoPage("Сессия другого тренера", onBack) {
-        Field("Код или ссылка", code) { code = it }
-        Text("Код вида «бакет/abcd2345» или адрес «192.168.4.2». Проще всего — отсканировать QR камерой.", color = RaceColors.secondary, fontSize = 13.sp)
-        SmallAction(if (live) "Обновляется" else "Смотреть", RaceColors.accent, Modifier.fillMaxWidth()) { live = true }
-        if (live && text.isNotBlank() && card == null) {
-            Text("Сессия ещё не открылась", color = RaceColors.secondary)
-        } else if (card != null && card.course.isEmpty() && card.results.isEmpty()) {
-            Text(card.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text("По этому коду результатов пока нет", color = RaceColors.secondary)
-        } else if (card != null) {
-            Text(card.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+    val session = if (text.isBlank()) null else ru.fotofinish.splittime.protocol.CoachLive.parse(text)
+    val sessionUrl = ru.fotofinish.splittime.protocol.SessionCodes.urls(code).firstOrNull { it.startsWith("http://") }.orEmpty()
+    fun send(action: String, id: String?, bib: Int?, reason: String? = null) {
+        if (!sessionUrl.startsWith("http://")) {
+            note = "Правки уходят только по сети моста, рядом со стартом"
+            return
+        }
+        edit(
+            sessionUrl,
+            ru.fotofinish.splittime.protocol.FinishEdit(action = action, id = id, bib = bib, reason = reason),
+        ) { reply -> note = reply }
+    }
+    if (board && session != null) {
+        val entries = ru.fotofinish.splittime.protocol.CoachLive.entries(session)
+        ScoreboardPage(
+            UiState(
+                rosterTitle = session.competition ?: session.title,
+                course = session.course.map { ru.fotofinish.splittime.protocol.Starter(it.bib, it.startedAt, it.crossedAt) },
+            ),
+            entries,
+        ) { board = false }
+        return
+    }
+    other?.let { row ->
+        AlertDialog(
+            onDismissRequest = { other = null },
+            containerColor = RaceColors.card,
+            title = { Text("Другой номер", color = RaceColors.text) },
+            text = {
+                Column {
+                    Text("Кто на самом деле финишировал со временем ${row.text}?", color = RaceColors.secondary)
+                    Field("Номер", otherBib, number = true) { otherBib = it.filter { ch -> ch.isDigit() }.take(3) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val bib = otherBib.toIntOrNull()
+                    if (bib != null && bib in 1..998) send("bib", row.id, bib)
+                    other = null
+                }) { Text("Поставить", color = RaceColors.accent) }
+            },
+            dismissButton = { TextButton(onClick = { other = null }) { Text("Отмена", color = RaceColors.text) } },
+        )
+    }
+    dsq?.let { row ->
+        AlertDialog(
+            onDismissRequest = { dsq = null },
+            containerColor = RaceColors.card,
+            title = { Text("Дисквалификация", color = RaceColors.text) },
+            text = {
+                Column {
+                    Text("${row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—"} · ${row.text}", color = RaceColors.secondary)
+                    Field("Причина: пропуск ворот 3, фальстарт…", dsqReason) { dsqReason = it }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    send("dsq", row.id, null, dsqReason)
+                    dsq = null
+                }) { Text("DSQ", color = RaceColors.worst) }
+            },
+            dismissButton = { TextButton(onClick = { dsq = null }) { Text("Отмена", color = RaceColors.text) } },
+        )
+    }
+    dnfBib?.let { bib ->
+        AlertDialog(
+            onDismissRequest = { dnfBib = null },
+            containerColor = RaceColors.card,
+            title = { Text("Не финишировал?", color = RaceColors.text) },
+            confirmButton = {
+                TextButton(onClick = {
+                    send("dnf", null, bib)
+                    dnfBib = null
+                }) { Text("№ ${Cmd.pad(bib, 3)} — DNF (упал, сошёл)", color = RaceColors.worst) }
+            },
+            dismissButton = { TextButton(onClick = { dnfBib = null }) { Text("Отмена", color = RaceColors.text) } },
+        )
+    }
+    InfoPage(if (live && session != null) "Финиш · по сети" else "Сессия другого тренера", onBack) {
+        if (!live || session == null) {
+            Field("Код или ссылка", code) { code = it }
+            Text("Код вида «бакет/abcd2345» или адрес «192.168.4.2». Проще всего — отсканировать QR камерой.", color = RaceColors.secondary, fontSize = 13.sp)
+            SmallAction("Смотреть", RaceColors.accent, Modifier.fillMaxWidth()) { if (code.isNotBlank()) live = true }
+            if (live && text.isNotBlank() && session == null) Text("Сессия ещё не открылась", color = RaceColors.secondary)
+            if (live && text.isBlank()) Text("Подключаюсь…", color = RaceColors.secondary)
+        } else {
+            Text(session.competition ?: session.title, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            if (session.coach.isNotBlank()) Text(session.coach, color = RaceColors.secondary, fontSize = 13.sp)
+            SmallAction("Табло на весь экран", RaceColors.accent, Modifier.fillMaxWidth()) { board = true }
+            if (note.isNotEmpty()) Text(note, color = RaceColors.wait, fontSize = 13.sp)
             Text("На трассе", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                if (card.course.isEmpty()) "На трассе никого" else card.course.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" },
-                color = RaceColors.text,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (card.results.isNotEmpty()) {
-                Text("Результаты", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                card.results.forEach { (bib, result) ->
-                    Row(
-                        Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—",
-                            color = RaceColors.text,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(result, color = RaceColors.text, fontFamily = RaceType.face, fontWeight = FontWeight.SemiBold)
+            if (session.course.isEmpty()) {
+                Text("На трассе никого", color = RaceColors.secondary)
+            } else {
+                session.course.forEach { rider ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("№ ${Cmd.pad(rider.bib, 3)}", color = RaceColors.accent, fontFamily = RaceType.face, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        SmallAction("DNF", RaceColors.worst) { dnfBib = rider.bib }
                     }
                 }
+            }
+            Text("Результаты · ${session.results.size}", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (session.results.isEmpty()) Text("По этому коду результатов пока нет", color = RaceColors.secondary)
+            session.results.forEach { row ->
+                val place = ru.fotofinish.splittime.protocol.CoachLive.place(row, session.results)
+                Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(place?.toString().orEmpty(), color = if (place == 1) RaceColors.best else RaceColors.secondary, modifier = Modifier.width(28.dp), fontFamily = RaceType.face)
+                        Text(row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—", color = RaceColors.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(row.text, color = RaceColors.text, fontFamily = RaceType.face, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (row.seconds != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { send("ok", row.id, null) }) { Text("Номер верный", color = RaceColors.best, fontSize = 13.sp) }
+                            TextButton(onClick = { otherBib = ""; other = row }) { Text("Другой номер", color = RaceColors.accent, fontSize = 13.sp) }
+                            TextButton(onClick = { send("dnf", row.id, null) }) { Text("DNF", color = RaceColors.worst, fontSize = 13.sp) }
+                            TextButton(onClick = { dsqReason = ""; dsq = row }) { Text("DSQ", color = RaceColors.worst, fontSize = 13.sp) }
+                        }
+                    }
+                }
+            }
+            SmallAction("Другой код", RaceColors.cardHi, Modifier.fillMaxWidth()) {
+                live = false
+                text = ""
+                board = false
             }
         }
     }

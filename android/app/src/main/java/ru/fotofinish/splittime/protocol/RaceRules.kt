@@ -31,7 +31,7 @@ object ClockCorrection {
     }
 }
 
-/** DSQ в местах, на странице родителей и в сумме соревнования не считается. Время в строке остаётся. */
+/** DSQ в местах, на странице родителей и в сумме соревнования не считается: секунды на это время пустые. */
 fun ProtocolEntry.countsOnBoard(): Boolean =
     seconds != null && !display.equals("DSQ", ignoreCase = true)
 
