@@ -70,7 +70,7 @@ fun WizardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onTrial: (
         radioNote = if (ui.radioBusy) "Проверяю…" else ui.radio,
     )
     val current = ConnectWizard.current(steps, passed)
-    InfoPage("Подключение по шагам", onBack) {
+    InfoPage("Подключение по шагам", onBack, sheet = true) {
         steps.forEachIndexed { index, step ->
             val active = current == index
             Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -473,11 +473,11 @@ fun EditResultDialog(
     val clash = number != null && others.any {
         it.id != row.id && it.bib == number && it.run != null && it.run == row.run && it.competitionId != null && it.competitionId == row.competitionId
     }
-    RaceSheet(onDismiss = onCancel, title = "Изменить результат") {
+    RaceSheet(onDismiss = onCancel, title = "Результат вручную") {
         Text("Было", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         DigitText("${row.bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—"} · ${row.display}", 20.sp, RaceColors.text)
-        if (row.raw.isNotBlank()) Text("Сырое время датчика: ${row.raw}", color = RaceColors.secondary, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-        row.backup?.let { DigitText("Резерв ${TimeFormat.format(it)}", 17.sp, RaceColors.secondary) }
+        if (row.raw.isNotBlank()) Text("Строка датчика: ${row.raw} (показано с поправкой хода часов)", color = RaceColors.secondary, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        row.backup?.let { Text("Резервное время (часы телефона): ${TimeFormat.format(it)}", color = RaceColors.secondary, fontSize = 13.sp) }
         if (row.note.isNotBlank()) Text(row.note, color = RaceColors.secondary, fontSize = 13.sp)
         if (row.dsqFrom != null) Text("До DSQ: ${row.dsqFrom}", color = RaceColors.secondary, fontSize = 13.sp)
         if (row.backup != null && row.seconds != null && kotlin.math.abs(row.backup - row.seconds) > 0.05) {
@@ -488,11 +488,11 @@ fun EditResultDialog(
         }
         Text("Номер", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Field("1–998", bib, number = true, digits = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
-        if (clash) Text("Такой номер уже есть в этой попытке.", color = RaceColors.wait, fontSize = 13.sp)
+        if (clash) Text("У этого номера уже есть результат в этой попытке — проверьте.", color = RaceColors.worst, fontSize = 13.sp)
         Text("Время или статус", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Segmented(listOf("Время", "DNF", "DNS", "DSQ"), status) { status = it }
         if (status == "Время") {
-            Field("31.47 или 1:02.31", time, digits = true, decimal = true) { time = it }
+            Field("Время: 31.47 или 1:02.31", time, digits = true, decimal = true) { time = it }
         }
         Text("История правок", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Text(
@@ -509,7 +509,7 @@ fun EditResultDialog(
             TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary, fontSize = 17.sp) }
             TextButton(onClick = {
                 val value = if (status == "Время") time else status
-                if (onSave(bib, value)) onCancel() else problem = "Нужны номер 1–998 и время, DNF, DNS или DSQ."
+                if (onSave(bib, value)) onCancel() else problem = "Не похоже на время"
             }) { Text("Сохранить", color = RaceColors.accent, fontSize = 17.sp) }
         }
     }
@@ -647,17 +647,23 @@ fun CompetitionForm(onStart: (String, Int, Int, Boolean, String, Boolean) -> Uni
     var best by remember { mutableStateOf(false) }
     var group by remember { mutableStateOf("") }
     var dnfContinue by remember { mutableStateOf(false) }
-    var format by remember { mutableStateOf("Индивидуальная") }
+    var format by remember { mutableStateOf("Слалом / гигант") }
     Text("Новое соревнование", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
     Field("Название", name) { name = it }
     Field("Группа", group) { group = it }
     Text("Формат", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("Индивидуальная", "Параллель на вылет", "Сноуборд-кросс").forEach { item ->
+        listOf("Слалом / гигант", "Параллель на вылет", "Сноуборд-кросс").forEach { item ->
             SmallAction(item, if (format == item) RaceColors.accent else RaceColors.cardHi) { format = item }
         }
     }
-    if (format != "Индивидуальная") {
+    if (format == "Слалом / гигант") {
+        Text(
+            if (best) "Слалом / гигант: места по лучшей попытке." else "Слалом / гигант: места по сумме попыток.",
+            color = RaceColors.secondary,
+            fontSize = 12.sp,
+        )
+    } else {
         Text("Сетка на вылет открывается отдельным экраном после старта.", color = RaceColors.secondary, fontSize = 12.sp)
     }
     Text("Попыток: $attempts", color = RaceColors.text)
@@ -673,7 +679,7 @@ fun CompetitionForm(onStart: (String, Int, Int, Boolean, String, Boolean) -> Uni
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallAction(if (best) "По лучшему" else "По сумме", if (best) RaceColors.accent else RaceColors.cardHi) { best = !best }
+        SmallAction(if (best) "По лучшей попытке" else "По сумме попыток", if (best) RaceColors.accent else RaceColors.cardHi) { best = !best }
         SmallAction(if (dnfContinue) "DNF: продолжать" else "DNF: стоп", if (dnfContinue) RaceColors.accent else RaceColors.cardHi) {
             dnfContinue = !dnfContinue
         }

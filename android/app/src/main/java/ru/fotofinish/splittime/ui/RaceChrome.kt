@@ -3,8 +3,10 @@ package ru.fotofinish.splittime.ui
 import android.graphics.Typeface
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,9 +25,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Скругления `UI` на iPhone: карточка 18, кнопка 12. */
+/** Скругления `UI` на iPhone: карточка 18, чип 14, кнопка 12. */
 object RaceShape {
     val card = RoundedCornerShape(18.dp)
+    val chip = RoundedCornerShape(14.dp)
     val control = RoundedCornerShape(12.dp)
 }
 
@@ -86,7 +89,10 @@ fun RaceSheet(onDismiss: () -> Unit, title: String, content: @Composable ColumnS
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
         ) {
-            Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("Закрыть", color = RaceColors.accent, fontSize = 17.sp) }
+            }
             content()
         }
     }

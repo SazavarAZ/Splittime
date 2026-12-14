@@ -161,6 +161,12 @@ class TrainingLog(
         write(TrainingBounds.encode(kept))
     }
 
+    /** Убрать записанную тренировку с этим началом: она снова идёт. */
+    fun drop(start: Long) {
+        val left = past().filter { it.start != start }
+        write(TrainingBounds.encode(left))
+    }
+
     /** Новая тренировка. Прошлая, если была, закрывается `now` либо своим концом. */
     fun begin(now: Long, currentStart: Long?, currentEnd: Long?): Long {
         if (currentStart != null) remember(TrainingBounds.Span(currentStart, maxOf(currentEnd ?: now, currentStart)))
