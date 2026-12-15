@@ -11,7 +11,7 @@ object TrackTrend {
         data class Key(val bib: Int, val mode: String)
         val byAthlete = LinkedHashMap<Key, ArrayList<ProtocolEntry>>()
         for (row in results) {
-            if (row.seconds == null || row.bib == null || row.demo) continue
+            if (row.seconds == null || row.bib == null) continue
             byAthlete.getOrPut(Key(row.bib, row.mode)) { ArrayList() }.add(row)
         }
         val out = ArrayList<Point>()

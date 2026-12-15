@@ -1425,17 +1425,13 @@ private fun DemoBanner(onOff: () -> Unit) {
 private fun ProtocolExportMenu(enabled: Boolean, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(
-            onClick = { if (enabled) open = true },
-            enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = ProtocolMenu.EXPORT_ACCESS },
-        ) {
-            SymbolMark("square.and.arrow.up", if (enabled) RaceColors.accent else RaceColors.secondary, 22.dp)
+        Box(Modifier.alpha(if (enabled) 1f else 0.4f).semantics { contentDescription = ProtocolMenu.EXPORT_ACCESS }) {
+            BarCircleButton("square.and.arrow.up", { if (enabled) open = true }, RaceColors.accent)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = RaceColors.card) {
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(26.dp), containerColor = RaceColors.cardHi) {
             ProtocolMenu.export.forEachIndexed { index, label ->
                 DropdownMenuItem(
-                    text = { Text(label, color = RaceColors.text) },
+                    text = { Text(label, color = RaceColors.text, fontSize = 17.sp) },
                     leadingIcon = { SymbolMark(ProtocolMenu.exportIcon[index], RaceColors.text, 18.dp) },
                     onClick = { open = false; onPick(label) },
                 )
@@ -1443,7 +1439,7 @@ private fun ProtocolExportMenu(enabled: Boolean, onPick: (String) -> Unit) {
             HorizontalDivider(color = RaceColors.text.copy(alpha = 0.12f))
             ProtocolMenu.exportCloud.forEachIndexed { index, label ->
                 DropdownMenuItem(
-                    text = { Text(label, color = RaceColors.text) },
+                    text = { Text(label, color = RaceColors.text, fontSize = 17.sp) },
                     leadingIcon = { SymbolMark(ProtocolMenu.exportCloudIcon[index], RaceColors.text, 18.dp) },
                     onClick = { open = false; onPick(label) },
                 )
@@ -1486,15 +1482,15 @@ private fun ProtocolFilterCard(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) {
                 ProtocolFilterLabel(if (current) "stopwatch" else "calendar", if (current) currentLabel else dayLabel) { dayOpen = true }
-                DropdownMenu(expanded = dayOpen, onDismissRequest = { dayOpen = false }, containerColor = RaceColors.card) {
+                DropdownMenu(expanded = dayOpen, onDismissRequest = { dayOpen = false }, shape = RoundedCornerShape(26.dp), containerColor = RaceColors.cardHi) {
                     DropdownMenuItem(
-                        text = { Text(currentLabel, color = RaceColors.text) },
+                        text = { Text(currentLabel, color = RaceColors.text, fontSize = 17.sp) },
                         onClick = { dayOpen = false; onCurrent() },
                     )
                     if (days.isNotEmpty()) HorizontalDivider(color = RaceColors.text.copy(alpha = 0.12f))
                     days.forEach { stamp ->
                         DropdownMenuItem(
-                            text = { Text(dayFormat.format(java.util.Date(stamp)), color = RaceColors.text) },
+                            text = { Text(dayFormat.format(java.util.Date(stamp)), color = RaceColors.text, fontSize = 17.sp) },
                             onClick = { dayOpen = false; onDay(stamp) },
                         )
                     }
@@ -1502,17 +1498,17 @@ private fun ProtocolFilterCard(
             }
             Box(Modifier.weight(1f)) {
                 ProtocolFilterLabel("flag.checkered", disciplineTitle) { kindOpen = true }
-                DropdownMenu(expanded = kindOpen, onDismissRequest = { kindOpen = false }, containerColor = RaceColors.card) {
+                DropdownMenu(expanded = kindOpen, onDismissRequest = { kindOpen = false }, shape = RoundedCornerShape(26.dp), containerColor = RaceColors.cardHi) {
                     head.forEach { label ->
                         DropdownMenuItem(
-                            text = { Text(label, color = RaceColors.text) },
+                            text = { Text(label, color = RaceColors.text, fontSize = 17.sp) },
                             onClick = { kindOpen = false; onDiscipline(label) },
                         )
                     }
                     if (service.isNotEmpty()) HorizontalDivider(color = RaceColors.text.copy(alpha = 0.12f))
                     service.forEach { label ->
                         DropdownMenuItem(
-                            text = { Text(label, color = RaceColors.text) },
+                            text = { Text(label, color = RaceColors.text, fontSize = 17.sp) },
                             onClick = { kindOpen = false; onDiscipline(label) },
                         )
                     }
@@ -1525,10 +1521,10 @@ private fun ProtocolFilterCard(
                 ?: parts.last()
             Box {
                 ProtocolFilterLabel("clock", bounds.title(active)) { partOpen = true }
-                DropdownMenu(expanded = partOpen, onDismissRequest = { partOpen = false }, containerColor = RaceColors.card) {
+                DropdownMenu(expanded = partOpen, onDismissRequest = { partOpen = false }, shape = RoundedCornerShape(26.dp), containerColor = RaceColors.cardHi) {
                     parts.forEach { key ->
                         DropdownMenuItem(
-                            text = { Text(bounds.title(key), color = RaceColors.text) },
+                            text = { Text(bounds.title(key), color = RaceColors.text, fontSize = 17.sp) },
                             onClick = { partOpen = false; onPart(sessionId(key)) },
                         )
                     }
@@ -1547,7 +1543,7 @@ private fun ProtocolFilterLabel(icon: String, text: String, onClick: () -> Unit)
     ) {
         SymbolMark(icon, RaceColors.text, 16.dp)
         Text(text, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text("▾", color = RaceColors.text, fontSize = 12.sp)
+        SymbolMark("chevron.down", RaceColors.text, 12.dp)
     }
 }
 
@@ -1579,7 +1575,9 @@ private fun ProtocolScreen(
     var showStats by remember { mutableStateOf(false) }
     var awaitingDisk by remember { mutableStateOf(false) }
     var diskAlert by remember { mutableStateOf<String?>(null) }
-    var bySum by remember { mutableStateOf(false) }
+    var bySum by remember { mutableStateOf(vm.statsBySum()) }
+    var athlete by remember { mutableStateOf<Int?>(null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var editConditions by remember { mutableStateOf(false) }
     var deleteId by remember { mutableStateOf<Long?>(null) }
     var attemptMenu by remember { mutableStateOf<Long?>(null) }
@@ -1633,8 +1631,10 @@ private fun ProtocolScreen(
         sessionCurrent, endStamp == null, deleteRows, rows,
     )
     val conditionKey = vm.conditionKey(sessionCurrent, sessionDay, sessionPart)
-    if (editConditions) {
-        ConditionsPage(vm, onBack = { editConditions = false }, key = conditionKey)
+    if (editConditions) ConditionsPage(vm, onBack = { editConditions = false }, key = conditionKey)
+    athlete?.let { bib ->
+        BackHandler { athlete = null }
+        AthleteStatsPage(ui, rows, bib) { athlete = null }
         return
     }
     LaunchedEffect(chosen) {
@@ -1735,35 +1735,44 @@ private fun ProtocolScreen(
             },
         )
     }
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                InlineBar(title, onGuides = if (onBack == null) onGuides else null, onBack = onBack, backLabel = "Готово") {
-                    ProtocolExportMenu(enabled = attemptCount > 0) { label ->
-                        when (label) {
-                            ProtocolMenu.export[0] -> vm.exportShare("xlsx", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
-                            ProtocolMenu.export[1] -> vm.exportShare("pdf", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
-                            ProtocolMenu.export[2] -> {
-                                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(android.content.Intent.EXTRA_TEXT, vm.protocolCsv(exportIds))
-                                }
-                                context.startActivity(android.content.Intent.createChooser(send, label))
-                            }
-                            ProtocolMenu.export[3] -> vm.exportShare("fis", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
-                            ProtocolMenu.exportCloud[0] -> {
-                                awaitingDisk = true
-                                vm.clearDiskMessage()
-                                vm.uploadToDisk(ids = exportIds)
-                            }
-                            ProtocolMenu.exportCloud[1] -> {
-                                awaitingDisk = true
-                                vm.clearDiskMessage()
-                                vm.uploadToDisk(true, exportIds)
-                            }
+    val largeTitle = onBack == null
+    val scrolled by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    Column(Modifier.fillMaxSize()) {
+        InlineBar(if (largeTitle && !scrolled) "" else title, onGuides = if (onBack == null) onGuides else null, onBack = onBack, backLabel = "Готово") {
+            ProtocolExportMenu(enabled = attemptCount > 0) { label ->
+                when (label) {
+                    ProtocolMenu.export[0] -> vm.exportShare("xlsx", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
+                    ProtocolMenu.export[1] -> vm.exportShare("pdf", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
+                    ProtocolMenu.export[2] -> {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, vm.protocolCsv(exportIds))
                         }
+                        context.startActivity(android.content.Intent.createChooser(send, label))
+                    }
+                    ProtocolMenu.export[3] -> vm.exportShare("fis", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
+                    ProtocolMenu.exportCloud[0] -> {
+                        awaitingDisk = true
+                        vm.clearDiskMessage()
+                        vm.uploadToDisk(ids = exportIds)
+                    }
+                    ProtocolMenu.exportCloud[1] -> {
+                        awaitingDisk = true
+                        vm.clearDiskMessage()
+                        vm.uploadToDisk(true, exportIds)
                     }
                 }
+            }
+        }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (largeTitle) item { LargeTitle(title) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 ProtocolFilterCard(
                     ui, vm, sessionCurrent, sessionDay, sessionPart,
                     disciplineTitle = if (chosen == "Все" || chosen == "Все виды") ProtocolMenu.ALL_KINDS else chosen,
@@ -1786,7 +1795,7 @@ private fun ProtocolScreen(
                 )
                 Row(
                     Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1798,14 +1807,13 @@ private fun ProtocolScreen(
                         )
                     }
                     if (!watching) {
-                        TextButton(onClick = { editConditions = true }) {
-                            Text(
-                                if (conditionsLine.isEmpty()) ProtocolMenu.ADD_CONDITIONS else ProtocolMenu.EDIT_CONDITIONS,
-                                color = RaceColors.accent,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                            )
-                        }
+                        SmallAction(
+                            if (conditionsLine.isEmpty()) ProtocolMenu.ADD_CONDITIONS else ProtocolMenu.EDIT_CONDITIONS,
+                            RaceColors.cardHi,
+                            labelSize = 12.sp,
+                            weight = FontWeight.Bold,
+                            minHeight = 28.dp,
+                        ) { editConditions = true }
                     }
                 }
                 if (attemptCount == 0) {
@@ -1818,7 +1826,15 @@ private fun ProtocolScreen(
                         val endedRecently = endStamp != null && System.currentTimeMillis() - endStamp < 50 * 60_000
                         val recentReal = ui.results.any { !it.demo && it.bib != Cmd.TRIAL_BIB && System.currentTimeMillis() - it.at < 50 * 60_000 }
                         if (ScreenCopy.canShowSample(live, recentReal, endedRecently)) {
-                            SmallAction(ProtocolMenu.DEMO, RaceColors.accent, Modifier.fillMaxWidth(), mark = "wand.and.stars", minHeight = 44.dp, onClick = vm::addSampleTraining)
+                            SmallAction(ProtocolMenu.DEMO, RaceColors.accent, Modifier.fillMaxWidth(), mark = "wand.and.stars", minHeight = 44.dp, weight = FontWeight.Normal) {
+                                vm.addSampleTraining()
+                                // Как на iPhone: сразу показан сегодняшний день, все виды.
+                                userMoved = true
+                                sessionCurrent = false
+                                sessionDay = ru.fotofinish.splittime.protocol.TrainingBounds.startOfDay(System.currentTimeMillis())
+                                sessionPart = null
+                                discipline = "Все"
+                            }
                         }
                     }
                 } else {
@@ -1827,7 +1843,8 @@ private fun ProtocolScreen(
                         RaceColors.accent,
                         Modifier.fillMaxWidth(),
                         mark = if (showStats) "chart.bar.xaxis" else "chart.bar.fill",
-                        minHeight = 44.dp,
+                        minHeight = 58.dp,
+                        weight = FontWeight.Normal,
                     ) { showStats = !showStats }
                 }
             }
@@ -1835,26 +1852,36 @@ private fun ProtocolScreen(
         if (attemptCount > 0 && showStats) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatsBody(ui, rows, bySum = bySum, onBySum = { bySum = it })
+                    StatsBody(ui, rows, bySum = bySum, onBySum = {
+                        bySum = it
+                        vm.setStatsBySum(it)
+                    }, onAthlete = { athlete = it })
                 }
             }
             if (!watching && ui.results.any { it.demo }) {
                 item {
-                    SmallAction(ProtocolMenu.DELETE_DEMO, RaceColors.worst, Modifier.fillMaxWidth()) { vm.removeDemoResults() }
+                    Text(
+                        ProtocolMenu.DELETE_DEMO,
+                        color = RaceColors.worst,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().clickable { vm.removeDemoResults() }.padding(vertical = 4.dp),
+                    )
                 }
             }
         }
         if (attemptCount > 0 && !showStats) {
             item {
-                Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp)) {
                     SectionLabel(ProtocolMenu.attemptsTitle(chrono.size))
-                    chrono.forEachIndexed { index, row ->
+                    chrono.forEach { row ->
                         val name = row.bib?.let { bib -> ui.athletes.firstOrNull { it.bib == bib }?.name }
                         Box {
                             Row(
                                 Modifier.fillMaxWidth().pointerInput(row.id, watching) {
                                     detectTapGestures(onLongPress = { if (!watching) attemptMenu = row.id })
-                                }.padding(vertical = 6.dp),
+                                }.padding(top = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -1863,7 +1890,7 @@ private fun ProtocolScreen(
                                     color = RaceColors.secondary,
                                     fontSize = 16.sp,
                                     fontFamily = RaceType.face,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     modifier = Modifier.width(52.dp),
                                 )
                                 Text(
@@ -1871,7 +1898,7 @@ private fun ProtocolScreen(
                                     color = RaceColors.text,
                                     fontSize = 16.sp,
                                     fontFamily = RaceType.face,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -1881,16 +1908,18 @@ private fun ProtocolScreen(
                                     color = RaceColors.text,
                                     fontSize = 16.sp,
                                     fontFamily = RaceType.face,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                             DropdownMenu(
                                 expanded = !watching && attemptMenu == row.id,
                                 onDismissRequest = { attemptMenu = null },
-                                containerColor = RaceColors.card,
+                                shape = RoundedCornerShape(26.dp),
+                                containerColor = RaceColors.cardHi,
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text(ScreenCopy.DELETE_ATTEMPT_BUTTON, color = RaceColors.worst) },
+                                    text = { Text(ScreenCopy.DELETE_ATTEMPT_BUTTON, color = RaceColors.worst, fontSize = 17.sp) },
+                                    leadingIcon = { SymbolMark("trash", RaceColors.worst, 20.dp) },
                                     onClick = {
                                         attemptMenu = null
                                         deleteId = row.id
@@ -1898,18 +1927,18 @@ private fun ProtocolScreen(
                                 )
                             }
                         }
-                        if (index < chrono.lastIndex) GroupDivider()
                     }
                 }
             }
         }
         if (attemptCount > 0 && !watching) {
             item {
-                SmallAction(ProtocolMenu.DELETE_PROTOCOL, RaceColors.worst, Modifier.fillMaxWidth(), mark = "trash", minHeight = 44.dp) {
+                SmallAction(ProtocolMenu.DELETE_PROTOCOL, RaceColors.worst, Modifier.fillMaxWidth(), mark = "trash", minHeight = 58.dp, weight = FontWeight.Normal) {
                     confirmClear = true
                 }
             }
         }
+    }
     }
 }
 
@@ -2368,211 +2397,6 @@ internal fun MenuCard(title: String, subtitle: String, symbol: String? = null, v
     }
 }
 
-@Composable
-private fun StatsBody(
-    ui: UiState,
-    rows: List<ProtocolEntry>,
-    bySum: Boolean,
-    onBySum: (Boolean) -> Unit,
-) {
-    var athleteBib by remember { mutableStateOf<Int?>(null) }
-    val board = remember(rows, ui.athletes) {
-        TrainingBoard.of(rows) { bib -> ui.athletes.firstOrNull { it.bib == bib }?.name }
-    }
-    athleteBib?.let { bib ->
-        val person = board.people.firstOrNull { (it.bib ?: -1) == bib }
-        val sheetTitle = person?.bib?.let { ProtocolMenu.athleteLabel(it, person.name) } ?: "Без номера"
-        RaceSheet(
-            onDismiss = { athleteBib = null },
-            title = sheetTitle,
-            dismissLabel = "Назад",
-            expanded = true,
-        ) {
-            AthleteAttemptPage(ui, rows, bib)
-        }
-    }
-    var picking by remember { mutableStateOf(false) }
-    var picked by remember { mutableStateOf(setOf<Int>()) }
-    var compare by remember { mutableStateOf(false) }
-    val ranked = board.ranked(bySum && board.hasTwoRuns)
-    if (compare) {
-        RaceSheet(onDismiss = { compare = false }, title = ProtocolMenu.COMPARE_TITLE, dismissLabel = "Готово", expanded = true) {
-            CompareChosen(ui, rows, picked)
-        }
-    }
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SectionLabel(ProtocolMenu.BEST, RaceColors.accent)
-        DigitText(board.bestSeconds?.let { TimeFormat.format(it) } ?: "—", 56.sp, RaceColors.best)
-        val bestName = board.bestBib?.let { bib -> ui.athletes.firstOrNull { it.bib == bib }?.name }
-        Text(
-            when {
-                board.bestSeconds == null -> " "
-                board.bestBib == null -> "Без номера"
-                else -> "Спортсмен ${ProtocolMenu.athleteLabel(board.bestBib, bestName)}"
-            },
-            color = RaceColors.text,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-    val tiles = listOf(
-        "Попыток" to board.attempts.toString(),
-        "Спортсменов" to board.athleteCount.toString(),
-        "DNF" to board.dnf.toString(),
-        "Среднее" to (board.average?.let { TimeFormat.rounded(it) } ?: "—"),
-        "Медиана" to (board.median?.let { TimeFormat.rounded(it) } ?: "—"),
-        "Разброс" to (board.spread?.let { "±${"%.2f".format(java.util.Locale.US, it)}" } ?: "—"),
-    )
-    tiles.chunked(3).forEach { row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            row.forEach { (label, value) ->
-                Column(
-                    Modifier.weight(1f).background(RaceColors.card, RaceShape.card).padding(10.dp),
-                ) {
-                    Text(label, color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    Text(value, color = if (label == "DNF" && board.dnf > 0) RaceColors.worst else RaceColors.text, fontFamily = RaceType.face, fontWeight = RaceType.weight, fontSize = 18.sp, maxLines = 1, softWrap = false)
-                }
-            }
-        }
-    }
-    if (board.times.size > 1) {
-        Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionLabel(ProtocolMenu.TRACK)
-            TrackTrendChart(rows) { bib -> ui.athletes.firstOrNull { it.bib == bib }?.name }
-        }
-    }
-    Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (bySum && board.hasTwoRuns) ProtocolMenu.ATHLETES_SUM else ProtocolMenu.ATHLETES_BEST,
-                color = RaceColors.secondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = { picking = !picking; if (!picking) picked = emptySet() }) {
-                Text(if (picking) "Отмена" else ProtocolMenu.COMPARE, color = RaceColors.accent, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-        }
-        if (picking) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (picked.size < 2) ProtocolMenu.COMPARE_NEED else ProtocolMenu.chosenCount(picked.size),
-                    color = RaceColors.secondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { if (picked.size >= 2) compare = true }, enabled = picked.size >= 2) {
-                    Text(ProtocolMenu.COMPARE_GO, color = RaceColors.accent, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                }
-            }
-        }
-        if (board.hasTwoRuns) {
-            Segmented(listOf(ProtocolMenu.BY_BEST, ProtocolMenu.BY_SUM), if (bySum) ProtocolMenu.BY_SUM else ProtocolMenu.BY_BEST) {
-                onBySum(it == ProtocolMenu.BY_SUM)
-            }
-        }
-        Row {
-            Text("№", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(52.dp))
-            Text("Попыт.", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(48.dp))
-            Spacer(Modifier.weight(1f))
-            Text("Лучшее", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(72.dp), textAlign = TextAlign.End)
-            Text(if (bySum && board.hasTwoRuns) "Сумма" else "Среднее", color = RaceColors.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(72.dp), textAlign = TextAlign.End)
-        }
-        ranked.forEachIndexed { index, person ->
-            val sumMode = bySum && board.hasTwoRuns
-            val key = person.bib ?: -1
-            val lead = index == 0 && person.bib != null && (if (sumMode) person.twoRunSum else person.best) != null
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    if (picking) picked = if (key in picked) picked - key else picked + key
-                    else athleteBib = key
-                }.padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (picking) {
-                    val on = key in picked
-                    Text(if (on) "✓" else "○", color = if (on) RaceColors.accent else RaceColors.secondary, modifier = Modifier.width(22.dp))
-                }
-                Text(
-                    person.bib?.let { Cmd.pad(it, 3) } ?: "—",
-                    color = if (lead) RaceColors.best else RaceColors.text,
-                    fontFamily = RaceType.face,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    modifier = Modifier.width(52.dp),
-                )
-                Text("${person.attempts}", color = RaceColors.secondary, fontFamily = RaceType.face, modifier = Modifier.width(48.dp), maxLines = 1)
-                Spacer(Modifier.weight(1f))
-                Text(person.best?.let { TimeFormat.format(it) } ?: "DNF", color = RaceColors.text, fontFamily = RaceType.face, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(72.dp), textAlign = TextAlign.End, maxLines = 1, softWrap = false)
-                Text(
-                    (if (sumMode) person.twoRunSum else person.average)?.let { TimeFormat.format(it) } ?: "—",
-                    color = if (sumMode) RaceColors.text else RaceColors.secondary,
-                    fontFamily = RaceType.face,
-                    modifier = Modifier.width(64.dp),
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                val trend = person.trend
-                Text(
-                    when {
-                        trend == null || kotlin.math.abs(trend) < 0.0005 -> "·"
-                        trend < 0 -> "↓"
-                        else -> "↑"
-                    },
-                    color = when {
-                        trend == null || kotlin.math.abs(trend) < 0.0005 -> RaceColors.secondary
-                        trend < 0 -> RaceColors.best
-                        else -> RaceColors.worst
-                    },
-                    modifier = Modifier.width(18.dp),
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                )
-            }
-            val group = ui.athletes.firstOrNull { it.bib == person.bib }?.group?.takeIf { it.isNotBlank() }
-            val caption = listOfNotNull(person.name?.takeIf { it.isNotBlank() }, group).joinToString(" · ")
-            if (caption.isNotEmpty()) {
-                Text(caption, color = RaceColors.secondary, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Text(
-            ProtocolMenu.TREND_FOOTER,
-            color = RaceColors.secondary,
-            fontSize = 11.sp,
-        )
-    }
-}
-
-@Composable
-private fun CompareChosen(ui: UiState, shown: List<ProtocolEntry>, picked: Set<Int>) {
-    val selected = picked.associateWith { bib ->
-        shown.filter { (it.bib ?: -1) == bib }.sortedBy { it.at }.map { row ->
-            AthleteCompare.Attempt(
-                row.seconds,
-                row.display.equals("DNF", ignoreCase = true),
-                row.seconds == null && row.display.equals("DNS", ignoreCase = true),
-            )
-        }
-    }
-    val rows = AthleteCompare.rows(selected)
-    val lines = rows.map { row ->
-        val name = ui.athletes.firstOrNull { it.bib == row.bib }?.name
-        ProtocolMenu.athleteLabel(row.bib.takeIf { it >= 0 }, name) to selected[row.bib].orEmpty().mapNotNull { it.seconds }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AthleteComparePanel(rows, lines)
-    }
-}
-
 private fun sessionId(key: ru.fotofinish.splittime.protocol.TrainingBounds.Key): String =
     "${key.trainingStart ?: 0}-${key.day}-${key.after ?: 0}"
 
@@ -2618,73 +2442,6 @@ private fun sameLocalDay(a: Long, b: Long): Boolean {
     val right = java.util.Calendar.getInstance().apply { timeInMillis = b }
     return left.get(java.util.Calendar.YEAR) == right.get(java.util.Calendar.YEAR) &&
         left.get(java.util.Calendar.DAY_OF_YEAR) == right.get(java.util.Calendar.DAY_OF_YEAR)
-}
-
-@Composable
-private fun AthleteAttemptPage(ui: UiState, results: List<ProtocolEntry>, bib: Int) {
-    val mine = results.filter { if (bib < 0) it.bib == null else it.bib == bib }.sortedBy { it.at }
-    val times = mine.mapNotNull { it.seconds }
-    val best = times.minOrNull()
-    val average = if (times.isEmpty()) null else times.average()
-    val spread = if (times.size >= 2) {
-        val mean = times.average()
-        kotlin.math.sqrt(times.sumOf { (it - mean) * (it - mean) } / (times.size - 1))
-    } else null
-    val trend = if (times.size >= 2) times.last() - times.first() else null
-    val tiles = listOf(
-        "Лучшее" to (best?.let { TimeFormat.format(it) } ?: "—"),
-        "Среднее" to (average?.let { TimeFormat.rounded(it) } ?: "—"),
-        "Разброс" to (spread?.let { "±${"%.2f".format(java.util.Locale.US, it)}" } ?: "—"),
-        "Прогресс" to (trend?.let { "%+.2f".format(java.util.Locale.US, it) } ?: "—"),
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        tiles.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { (label, value) ->
-                    val tone = when {
-                        label == "Лучшее" -> RaceColors.best
-                        label == "Прогресс" && (trend ?: 0.0) < -0.0005 -> RaceColors.best
-                        label == "Прогресс" && (trend ?: 0.0) > 0.0005 -> RaceColors.worst
-                        else -> RaceColors.text
-                    }
-                    Column(Modifier.weight(1f).background(RaceColors.card, RoundedCornerShape(16.dp)).padding(14.dp)) {
-                        SectionLabel(label)
-                        DigitText(value, 26.sp, tone)
-                    }
-                }
-            }
-        }
-        if (times.size > 1) {
-            Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel("Попытки")
-                AttemptChart(times, average = average)
-            }
-        }
-        Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionLabel(ProtocolMenu.allAttemptsTitle(mine.count { it.display.uppercase() != "DNS" }))
-            mine.forEachIndexed { index, row ->
-                val gap = if (row.seconds != null && best != null) TimeFormat.formatGap(row.seconds - best) else null
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${index + 1}", color = RaceColors.secondary, fontFamily = RaceType.face, modifier = Modifier.width(28.dp))
-                    Text(
-                        java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(row.at)),
-                        color = RaceColors.secondary,
-                        fontFamily = RaceType.face,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        row.seconds?.let { TimeFormat.format(it) } ?: row.display,
-                        color = if (row.seconds != null && row.seconds == best) RaceColors.best else RaceColors.text,
-                        fontFamily = RaceType.face,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (gap != null) {
-                        Text(gap, color = RaceColors.secondary, fontFamily = RaceType.face, modifier = Modifier.width(70.dp), textAlign = TextAlign.End)
-                    }
-                }
-            }
-        }
-    }
 }
 
 private fun dayStamp(ms: Long): String {
@@ -3833,6 +3590,7 @@ internal fun SmallAction(
     mark: String? = null,
     minHeight: androidx.compose.ui.unit.Dp = 34.dp,
     labelSize: androidx.compose.ui.unit.TextUnit = 17.sp,
+    weight: FontWeight = FontWeight.SemiBold,
     onClick: () -> Unit,
 ) {
     // Кнопки iOS 26: капсула. Акцент — .borderedProminent (белый текст на оранжевом);
@@ -3858,7 +3616,7 @@ internal fun SmallAction(
             SymbolMark(mark, ink, 17.dp)
             Spacer(Modifier.width(6.dp))
         }
-        Text(title, color = ink, fontWeight = FontWeight.SemiBold, fontSize = labelSize, textAlign = TextAlign.Center)
+        Text(title, color = ink, fontWeight = weight, fontSize = labelSize, textAlign = TextAlign.Center)
     }
 }
 
@@ -4312,7 +4070,6 @@ private fun NewSessionPage(
     }
     if (extra == "conditions") {
         ConditionsPage(vm, onBack = { extra = null })
-        return
     }
     if (extra == "video") {
         CourseVideoPage(vm, onBack = { extra = null }, onCamera = {})
@@ -4679,65 +4436,62 @@ private fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, key: String
         weatherNote = ""
     }
     LaunchedEffect(Unit) {
-        if (weather.isBlank() && temperature.isBlank()) {
+        // Как на iPhone: погода «сейчас» годится только для сегодняшней тренировки.
+        val today = ru.fotofinish.splittime.protocol.TrainingBounds.sameDay(stamp, System.currentTimeMillis())
+        if (today && weather.isBlank() && temperature.isBlank()) {
             weatherBusy = true
             vm.fetchWeather { now, error -> applyWeather(now, error, fromButton = false) }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        InlineBar("Условия · $day", onBack = onBack, backLabel = "Отмена") {
-            TextButton(onClick = {
-                if (key == null) vm.saveConditions(track, weather, temperature, wax, memo)
-                else vm.saveConditionsFor(key, track, weather, temperature, wax, memo)
-                onBack()
-            }) { Text("Сохранить", color = RaceColors.accent, fontSize = 17.sp) }
-        }
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(partLine, color = RaceColors.secondary, fontSize = 13.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-            Text("Трасса", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Field("", track, hint = ProtocolMenu.TRACK_HINT) { track = it }
-            Text("Погода", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Field("", weather, hint = ProtocolMenu.WEATHER_HINT, lines = 2) { weather = it }
-            Field("", temperature, hint = ProtocolMenu.TEMP_HINT) { temperature = it }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("солнце", "облачно", "снегопад", "туман", "ветер").forEach { chip ->
-                    TextButton(onClick = { weather = appendChip(weather, chip) }) {
-                        Text(chip, color = if (weather.contains(chip)) RaceColors.accent else RaceColors.text)
+    val save = {
+        if (key == null) vm.saveConditions(track, weather, temperature, wax, memo)
+        else vm.saveConditionsFor(key, track, weather, temperature, wax, memo)
+        onBack()
+    }
+    SheetPage(onDismiss = onBack) {
+        FormPage(true) {
+            Column(Modifier.fillMaxSize().imePadding()) {
+                IosBar(
+                    "Условия · $day",
+                    leading = { DismissButton("Отмена", onBack) },
+                    trailing = { DismissButton("Сохранить", save) },
+                )
+                Text(partLine, color = RaceColors.secondary, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), textAlign = TextAlign.Center)
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    FormSection("Трасса") { field(ProtocolMenu.TRACK_HINT, track, lines = 4) { track = it } }
+                    FormSection("Погода", if (autoFilled) ProtocolMenu.WEATHER_FILLED else ProtocolMenu.WEATHER_FOOTER) {
+                        field(ProtocolMenu.WEATHER_HINT, weather, lines = 4) { weather = it }
+                        field(ProtocolMenu.TEMP_HINT, temperature) { temperature = it }
+                        row { QuickWords(listOf("солнце", "облачно", "снегопад", "туман", "ветер")) { weather = appendChip(weather, it) } }
+                        row { QuickWords(listOf("жёсткий", "лёд", "свежий", "мягкий", "мокрый")) { weather = appendChip(weather, it) } }
+                        button(
+                            if (weatherBusy) ProtocolMenu.WEATHER_BUSY else ProtocolMenu.WEATHER_BUTTON,
+                            "location.circle",
+                            enabled = !weatherBusy,
+                            busy = weatherBusy,
+                        ) {
+                            weatherBusy = true
+                            weatherNote = ""
+                            vm.fetchWeather { now, error -> applyWeather(now, error, fromButton = true) }
+                        }
+                        if (weatherNote.isNotEmpty()) note(weatherNote, RaceColors.wait)
                     }
+                    FormSection("Мазь / подготовка") { field(ProtocolMenu.WAX_HINT, wax, lines = 4) { wax = it } }
+                    FormSection("Заметка") { field("Заметка", memo, lines = 6, minLines = 3) { memo = it } }
                 }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("жёсткий", "лёд", "свежий", "мягкий", "мокрый").forEach { chip ->
-                    TextButton(onClick = { weather = appendChip(weather, chip) }) {
-                        Text(chip, color = if (weather.contains(chip)) RaceColors.accent else RaceColors.text)
-                    }
-                }
-            }
-            SmallAction(
-                if (weatherBusy) ProtocolMenu.WEATHER_BUSY else ProtocolMenu.WEATHER_BUTTON,
-                RaceColors.cardHi,
-                Modifier.fillMaxWidth(),
-                mark = "location.circle",
-            ) {
-                if (weatherBusy) return@SmallAction
-                weatherBusy = true
-                weatherNote = ""
-                vm.fetchWeather { now, error -> applyWeather(now, error, fromButton = true) }
-            }
-            if (weatherNote.isNotEmpty()) Text(weatherNote, color = RaceColors.wait, fontSize = 13.sp)
-            Text(
-                if (autoFilled) ProtocolMenu.WEATHER_FILLED else ProtocolMenu.WEATHER_FOOTER,
-                color = RaceColors.secondary,
-                fontSize = 12.sp,
-            )
-            Text("Мазь / подготовка", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Field("", wax, hint = ProtocolMenu.WAX_HINT, lines = 2) { wax = it }
-            Text("Заметка", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Field("", memo, hint = "Заметка", lines = 4) { memo = it }
         }
+    }
+}
+
+/** Быстрые слова: касание дописывает слово в поле. */
+@Composable
+private fun QuickWords(words: List<String>, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        words.forEach { word -> SmallAction(word, RaceColors.cardHi, labelSize = 12.sp) { onPick(word) } }
     }
 }
 

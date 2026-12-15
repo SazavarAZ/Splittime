@@ -283,64 +283,6 @@ fun GapSparkline(values: List<Double>, modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-fun AttemptChart(times: List<Double>, modifier: Modifier = Modifier, average: Double? = null) {
-    if (times.size < 2) return
-    var selected by remember { mutableStateOf<Int?>(null) }
-    val lo = times.min()
-    val hi = times.max().coerceAtLeast(lo + 0.01)
-    val padValue = maxOf(0.05, (hi - lo) * 0.15)
-    val low = lo - padValue
-    val high = hi + padValue
-    Column(modifier) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                selected?.let { index -> "Попытка ${index + 1}: ${TimeFormat.format(times[index])}" }
-                    ?: "Коснитесь графика, чтобы увидеть время",
-                color = RaceColors.secondary,
-                fontSize = 12.sp,
-                fontFamily = RaceType.face,
-                modifier = Modifier.weight(1f),
-            )
-            average?.let { Text("среднее ${TimeFormat.format(it)}", color = RaceColors.secondary, fontSize = 12.sp) }
-        }
-        Canvas(
-            Modifier.fillMaxWidth().height(200.dp).pointerInput(times) {
-                detectTapGestures { offset ->
-                    val span = size.width.toFloat().coerceAtLeast(1f)
-                    val index = ((offset.x / span) * (times.size - 1)).toInt().coerceIn(0, times.lastIndex)
-                    selected = index
-                }
-            },
-        ) {
-            val pad = 8.dp.toPx()
-            val span = (high - low).toFloat()
-            val step = if (times.size == 1) 0f else (size.width - pad * 2) / (times.size - 1)
-            fun point(index: Int, value: Double) = Offset(
-                pad + step * index,
-                size.height - pad - ((value - low) / span).toFloat() * (size.height - pad * 2),
-            )
-            if (average != null) {
-                val y = size.height - pad - ((average - low) / span).toFloat() * (size.height - pad * 2)
-                drawLine(
-                    Color.White.copy(alpha = 0.35f),
-                    Offset(pad, y),
-                    Offset(size.width - pad, y),
-                    strokeWidth = 2f,
-                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
-                )
-            }
-            val points = times.mapIndexed { index, value -> point(index, value) }
-            for (i in 0 until points.lastIndex) {
-                drawLine(RaceColors.accent, points[i], points[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
-            }
-            points.forEachIndexed { index, pt ->
-                drawCircle(if (selected == index) Color.White else RaceColors.accent, if (selected == index) 8f else 5f, pt)
-            }
-        }
-    }
-}
-
 private val chartPalette = listOf(
     Color(0xFF3DDC97),
     Color(0xFFFF7A18),
@@ -441,7 +383,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.axisLabel(
 @Composable
 fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String, List<Double>>>) {
     Column(
-        Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp),
+        Modifier.fillMaxWidth().background(groupedCard, RaceShape.card).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SectionLabel(ProtocolMenu.chosenTitle(rows.size), RaceColors.accent)
@@ -483,7 +425,7 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
                     maxLines = 1,
                 )
                 Text(
-                    row.gap?.let { TimeFormat.formatGap(it) }.orEmpty(),
+                    row.gap?.let { if (it < 0.0005) "—" else TimeFormat.formatGap(it) }.orEmpty(),
                     color = RaceColors.secondary,
                     fontFamily = RaceType.face,
                     fontSize = 15.sp,
@@ -505,7 +447,7 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
     }
     if (AthleteCompare.showsGraph(lines.map { it.second })) {
         Column(
-            Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(14.dp),
+            Modifier.fillMaxWidth().background(groupedCard, RaceShape.card).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SectionLabel(ProtocolMenu.CHART)
@@ -513,79 +455,6 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
             Text(ProtocolMenu.CHART_NOTE, color = RaceColors.secondary, fontSize = 11.sp)
         }
     }
-}
-
-/** Сглаженный ход трассы: проценты к личному лучшему, не сырые секунды. */
-@Composable
-fun TrackTrendChart(
-    results: List<ProtocolEntry>,
-    modifier: Modifier = Modifier,
-    name: (Int) -> String? = { null },
-) {
-    val points = remember(results) { ru.fotofinish.splittime.protocol.TrackTrend.points(results) }
-    val line = remember(points) { ru.fotofinish.splittime.protocol.TrackTrend.smooth(points) }
-    val verdict = remember(points) { ru.fotofinish.splittime.protocol.TrackTrend.verdict(points) }
-    var selected by remember(points) { mutableStateOf<ru.fotofinish.splittime.protocol.TrackTrend.Point?>(null) }
-    if (points.size < 4) {
-        Text(
-            "Нужно хотя бы по две попытки у нескольких спортсменов — тогда будет виден ход трассы.",
-            color = RaceColors.secondary,
-            fontSize = 13.sp,
-        )
-        Text(ProtocolMenu.TRACK_READ, color = RaceColors.secondary, fontSize = 11.sp)
-        return
-    }
-    val picked = selected
-    Text(
-        if (picked == null) ProtocolMenu.TRACK_TOUCH
-        else ProtocolMenu.trackPoint(
-            ProtocolMenu.athleteLabel(picked.bib, name(picked.bib)),
-            TimeFormat.format(picked.seconds),
-            picked.percent,
-        ),
-        color = RaceColors.secondary,
-        fontSize = 12.sp,
-        fontFamily = RaceType.face,
-    )
-    val lo = line.minOf { it.second }
-    val hi = line.maxOf { it.second }.coerceAtLeast(lo + 0.01)
-    Canvas(
-        modifier.fillMaxWidth().height(200.dp).pointerInput(points) {
-            detectTapGestures { offset ->
-                val pad = 8.dp.toPx()
-                val t0 = line.first().first
-                val t1 = line.last().first.coerceAtLeast(t0 + 1L)
-                val at = t0 + ((offset.x - pad) / (size.width - pad * 2).coerceAtLeast(1f) * (t1 - t0)).toLong()
-                selected = points.minByOrNull { kotlin.math.abs(it.at - at) }
-            }
-        },
-    ) {
-        val pad = 8.dp.toPx()
-        val span = (hi - lo).toFloat()
-        val t0 = line.first().first
-        val t1 = line.last().first.coerceAtLeast(t0 + 1L)
-        fun point(at: Long, percent: Double) = Offset(
-            pad + ((at - t0).toFloat() / (t1 - t0).toFloat()) * (size.width - pad * 2),
-            pad + ((hi - percent) / span).toFloat() * (size.height - pad * 2),
-        )
-        if (lo <= 0.0 && hi >= 0.0) {
-            val y = pad + ((hi - 0.0) / span).toFloat() * (size.height - pad * 2)
-            drawLine(
-                Color.White.copy(alpha = 0.35f),
-                Offset(pad, y),
-                Offset(size.width - pad, y),
-                strokeWidth = 2f,
-                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 8f)),
-            )
-        }
-        val drawn = line.map { (at, percent) -> point(at, percent) }
-        for (i in 0 until drawn.lastIndex) {
-            drawLine(Color(0xFFFF7A18), drawn[i], drawn[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
-        }
-        points.forEach { drawCircle(Color(0xFFFF7A18), 5f, point(it.at, it.percent)) }
-    }
-    verdict?.let { Text(it, color = RaceColors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
-    Text(ProtocolMenu.TRACK_READ, color = RaceColors.secondary, fontSize = 11.sp)
 }
 
 @Composable

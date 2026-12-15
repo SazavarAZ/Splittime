@@ -968,6 +968,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** Рейтинг протокола: по лучшей попытке или по сумме двух лучших. */
+    fun statsBySum(): Boolean = prefs.getBoolean("stats.bySum", false)
+    fun setStatsBySum(on: Boolean) = prefs.edit().putBoolean("stats.bySum", on).apply()
+
     fun addSampleTraining() {
         console.addSampleTraining(System.currentTimeMillis())
         saveRace()

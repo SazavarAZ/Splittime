@@ -84,6 +84,12 @@ fun InlineBar(
     }
 }
 
+/** Крупный заголовок вкладки: 34, жирный, слева; уезжает вместе с содержимым. */
+@Composable
+fun LargeTitle(title: String) {
+    Text(title, color = RaceColors.text, fontSize = 34.sp, lineHeight = 41.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
 /** Секция списка inset grouped: шапка над блоком, строки на одной карточке 18. `inset` выключен внутри страницы, у которой отступ уже есть. */
 @Composable
 fun GroupedSection(

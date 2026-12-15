@@ -165,19 +165,21 @@ internal class FormRows {
         }
     }
 
-    fun field(placeholder: String, value: String, password: Boolean = false, onChange: (String) -> Unit) = row {
+    fun field(placeholder: String, value: String, password: Boolean = false, lines: Int = 1, minLines: Int = 1, onChange: (String) -> Unit) = row {
         BasicTextField(
             value = value,
             onValueChange = onChange,
-            singleLine = true,
+            singleLine = lines == 1,
+            maxLines = lines,
+            minLines = minLines,
             textStyle = TextStyle(fontFamily = RaceFonts.text, color = RaceColors.text, fontSize = 17.sp),
             cursorBrush = SolidColor(RaceColors.accent),
             keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else KeyboardType.Text),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier.fillMaxWidth().formRow(),
             decorationBox = { inner ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Text(placeholder, color = RaceColors.text.copy(alpha = 0.3f), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(contentAlignment = if (minLines > 1) Alignment.TopStart else Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(placeholder, color = RaceColors.text.copy(alpha = 0.3f), fontSize = 17.sp, maxLines = if (lines > 1) 2 else 1, overflow = TextOverflow.Ellipsis)
                     inner()
                 }
             },
