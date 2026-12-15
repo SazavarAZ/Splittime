@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
@@ -348,7 +349,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         }
     }
     if (ui.overrideBib != null) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = vm::dismissOverride,
             containerColor = RaceColors.card,
             title = { Text("На трассе № ${Cmd.pad(ui.overrideBib, 3)}", color = RaceColors.text) },
@@ -358,7 +359,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         )
     }
     if (ui.editAsk != null) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = {},
             containerColor = RaceColors.card,
             title = { Text("Правки с финиша", color = RaceColors.text) },
@@ -374,7 +375,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
     }
     if (ui.dnfBib != null) {
         val dnfName = ui.athletes.firstOrNull { it.bib == ui.dnfBib }?.name
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = vm::dismissDnf,
             containerColor = RaceColors.card,
             title = { Text(ScreenCopy.dnfTitle(ui.dnfBib, dnfName), color = RaceColors.text) },
@@ -383,7 +384,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         )
     }
     if (ui.operatorAsk != null) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = {},
             containerColor = RaceColors.card,
             title = { Text("Смена оператора", color = RaceColors.text) },
@@ -490,7 +491,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         }
     }
     if (ui.federation != null) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = vm::hideFederation,
             containerColor = RaceColors.card,
             title = { Text("Протокол FIS", color = RaceColors.text) },
@@ -682,7 +683,7 @@ private fun TrainingScreen(
         InlineBar("Тренировка", onGuides = onGuides)
         val startNotice = ui.banner?.takeIf { it.contains("999") || it.contains("уже использовал") }
         if (startNotice != null) {
-            AlertDialog(
+            RaceAlert(
                 onDismissRequest = vm::dismissBanner,
                 containerColor = RaceColors.card,
                 title = {
@@ -710,7 +711,7 @@ private fun TrainingScreen(
         }
         laneAsk?.let { (lane, bib) ->
             val name = ui.athletes.firstOrNull { it.bib == bib }?.name?.takeIf { it.isNotBlank() }
-            AlertDialog(
+            RaceAlert(
                 onDismissRequest = { laneAsk = null },
                 containerColor = RaceColors.card,
                 title = { Text("Номер: ${name ?: Cmd.pad(bib, 3)}", color = RaceColors.text) },
@@ -721,7 +722,7 @@ private fun TrainingScreen(
             )
         }
         if (askNext && ui.nextAttemptBody.isNotEmpty()) {
-            AlertDialog(
+            RaceAlert(
                 onDismissRequest = { askNext = false },
                 containerColor = RaceColors.card,
                 title = { Text(ScreenCopy.attemptAsk(ui.nextAttemptBody).first, color = RaceColors.text) },
@@ -735,7 +736,7 @@ private fun TrainingScreen(
             )
         }
         if (askEnd) {
-            AlertDialog(
+            RaceAlert(
                 onDismissRequest = { askEnd = false },
                 containerColor = RaceColors.card,
                 title = { Text("Закончить «${ui.competitionName.ifBlank { "соревнование" }}»?", color = RaceColors.text) },
@@ -822,7 +823,7 @@ private fun TrainingScreen(
                 }
             }
             moveFrom?.let { from ->
-                AlertDialog(
+                RaceAlert(
                     onDismissRequest = { moveFrom = null },
                     containerColor = RaceColors.card,
                     title = { Text("Перенести результат", color = RaceColors.text) },
@@ -1099,7 +1100,7 @@ private fun TrainingScreen(
             val board = ordered.take(if (ui.role == PhoneRole.START) 5 else 12)
             if (confirmBoardDelete) {
                 val dropped = pool.size
-                AlertDialog(
+                RaceAlert(
                     onDismissRequest = { confirmBoardDelete = false },
                     containerColor = RaceColors.card,
                     title = { Text("Удалить результаты текущей тренировки?", color = RaceColors.text) },
@@ -1604,7 +1605,7 @@ private fun ProtocolScreen(
     val deleteTitle = "Удалить протокол «$periodText" +
         (if (chosen == "Все" || chosen == "Все виды") "" else " · $chosen") + "»?"
     if (confirmClear) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { confirmClear = false },
             containerColor = RaceColors.card,
             title = {
@@ -1627,7 +1628,7 @@ private fun ProtocolScreen(
         val name = row?.bib?.let { bib -> ui.athletes.firstOrNull { it.bib == bib }?.name }
         val who = ProtocolMenu.athleteLabel(row?.bib, name)
         val time = row?.seconds?.let { TimeFormat.format(it) } ?: row?.display
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { deleteId = null },
             containerColor = RaceColors.card,
             title = { Text(ScreenCopy.deleteAttemptTitle(who, time), color = RaceColors.text) },
@@ -1652,7 +1653,7 @@ private fun ProtocolScreen(
     diskAlert?.let { message ->
         val link = Regex("https?://\\S+").find(message)?.value?.trimEnd('.', ',')
         val published = message.startsWith("Ссылка на протокол:")
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { diskAlert = null },
             containerColor = RaceColors.card,
             title = { Text(if (published) ProtocolMenu.PUBLISH_TITLE else ProtocolMenu.DISK_ALERT, color = RaceColors.text) },
@@ -2796,7 +2797,7 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
                 SmallAction("Список в конец", RaceColors.accent) { vm.pultLoadList(false) }
                 var replaceQueue by remember { mutableStateOf(false) }
                 if (replaceQueue) {
-                    AlertDialog(
+                    RaceAlert(
                         onDismissRequest = { replaceQueue = false },
                         containerColor = RaceColors.card,
                         title = { Text("Заменить очередь пульта?", color = RaceColors.text) },
@@ -3423,7 +3424,7 @@ private fun QueueRow(ui: UiState, vm: ConsoleViewModel) {
     val listState = rememberLazyListState()
     var settled by remember { mutableIntStateOf(ui.shownBib) }
     menuBib?.let { bib ->
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { menuBib = null },
             containerColor = RaceColors.card,
             title = { Text("№ ${Cmd.pad(bib, 3)}", color = RaceColors.text) },
@@ -4061,24 +4062,32 @@ internal fun SmallAction(
     color: Color,
     modifier: Modifier = Modifier,
     mark: String? = null,
-    minHeight: androidx.compose.ui.unit.Dp = 52.dp,
+    minHeight: androidx.compose.ui.unit.Dp = 34.dp,
     labelSize: androidx.compose.ui.unit.TextUnit = 17.sp,
     onClick: () -> Unit,
 ) {
-    val light = RaceColors.appearance == ConsoleAppearance.LIGHT ||
-        RaceColors.appearance == ConsoleAppearance.SNOW ||
-        (RaceColors.appearance == ConsoleAppearance.SYSTEM && !RaceColors.systemInDark)
-    val ink = if (color == RaceColors.accent || color == RaceColors.wait || light) Color.Black else Color.White
-    Button(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = minHeight),
-        shape = RaceShape.chip,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = ink),
+    // Кнопки iOS 26: капсула. Акцент — .borderedProminent (белый текст на оранжевом);
+    // серая — .bordered с оттенком акцента; красная и жёлтая — .bordered своего цвета.
+    val bordered = color == RaceColors.cardHi || color == RaceColors.worst || color == RaceColors.wait
+    val tint = when (color) {
+        RaceColors.cardHi -> RaceColors.accent
+        else -> color
+    }
+    val fill = if (bordered) tint.copy(alpha = 0.18f) else color
+    val ink = if (bordered) tint else if (color.luminance() > 0.6f) Color.Black else Color.White
+    Row(
+        modifier
+            .heightIn(min = minHeight)
+            .clip(CircleShape)
+            .background(fill)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         if (mark != null) {
-            SymbolMark(mark, ink, 18.dp)
-            Spacer(Modifier.width(8.dp))
+            SymbolMark(mark, ink, 17.dp)
+            Spacer(Modifier.width(6.dp))
         }
         Text(title, color = ink, fontWeight = FontWeight.SemiBold, fontSize = labelSize, textAlign = TextAlign.Center)
     }
@@ -4136,7 +4145,7 @@ private fun BracketPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, o
         var rebuild by remember { mutableStateOf<Boolean?>(null) }
         var tree by remember { mutableStateOf(true) }
         rebuild?.let { cross ->
-            AlertDialog(
+            RaceAlert(
                 onDismissRequest = { rebuild = null },
                 containerColor = RaceColors.card,
                 title = { Text("Удалить сетку и построить заново?", color = RaceColors.text) },
@@ -4249,23 +4258,12 @@ internal fun Field(
     hint: String = "",
     onChange: (String) -> Unit,
 ) {
-    OutlinedTextField(
+    IosTextField(
         value = value,
-        onValueChange = onChange,
-        label = if (label.isNotEmpty()) {
-            { Text(label) }
-        } else {
-            null
-        },
-        placeholder = if (hint.isNotEmpty()) {
-            { Text(hint, color = RaceColors.secondary) }
-        } else {
-            null
-        },
-        singleLine = lines <= 1,
-        minLines = lines,
-        maxLines = lines,
-        textStyle = if (digits) {
+        onChange = onChange,
+        placeholder = label.ifEmpty { hint },
+        lines = lines,
+        style = if (digits) {
             androidx.compose.ui.text.TextStyle(
                 fontFamily = RaceType.face,
                 fontWeight = RaceType.weight,
@@ -4274,32 +4272,43 @@ internal fun Field(
                 color = RaceColors.text,
             )
         } else {
-            androidx.compose.ui.text.TextStyle(color = RaceColors.text, fontSize = 16.sp)
+            androidx.compose.ui.text.TextStyle(fontFamily = RaceFonts.text, color = RaceColors.text, fontSize = 17.sp)
         },
-        keyboardOptions = KeyboardOptions(
+        keyboard = KeyboardOptions(
             keyboardType = when {
                 number -> KeyboardType.Number
                 decimal -> KeyboardType.Decimal
+                password -> KeyboardType.Password
                 else -> KeyboardType.Text
             },
         ),
-        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-        modifier = Modifier.fillMaxWidth(),
-        colors = fieldColors(),
+        visual = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
     )
 }
 
 @Composable
 private fun IntField(label: String, value: Int, onChange: (Int) -> Unit) {
-    OutlinedTextField(
-        value = value.toString(),
-        onValueChange = { raw -> raw.filter { it.isDigit() }.take(4).toIntOrNull()?.let(onChange) },
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = Modifier.fillMaxWidth(),
-        colors = fieldColors(),
-    )
+    // Как строка Form на iPhone: подпись слева, число справа.
+    Row(
+        Modifier.fillMaxWidth().background(groupedCard, RoundedCornerShape(IosList.cornerRadius)).padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+        androidx.compose.foundation.text.BasicTextField(
+            value = value.toString(),
+            onValueChange = { raw -> raw.filter { it.isDigit() }.take(4).toIntOrNull()?.let(onChange) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontFamily = RaceFonts.text,
+                color = RaceColors.secondary,
+                fontSize = 17.sp,
+                textAlign = TextAlign.End,
+            ),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(RaceColors.accent),
+            modifier = Modifier.width(96.dp),
+        )
+    }
 }
 
 @Composable
@@ -4353,7 +4362,7 @@ private fun BackupPage(vm: ConsoleViewModel, onBack: () -> Unit) {
     }
     pending?.let { bundle ->
         val fresh = vm.backupNewCount(bundle)
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { pending = null },
             containerColor = RaceColors.card,
             title = {
@@ -4609,7 +4618,7 @@ private fun NewSessionPage(
         return
     }
     if (confirmDelete) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { confirmDelete = false },
             containerColor = RaceColors.card,
             title = { Text("Удалить все прошлые результаты?", color = RaceColors.text) },

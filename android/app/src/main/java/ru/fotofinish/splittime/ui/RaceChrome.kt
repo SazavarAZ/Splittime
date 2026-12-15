@@ -1,6 +1,5 @@
 package ru.fotofinish.splittime.ui
 
-import android.graphics.Typeface
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -36,12 +35,12 @@ object RaceShape {
 }
 
 /**
- * Цифры как `Theme.digits`: системное скруглённое начертание, тяжёлое, табличные цифры.
- * `sans-serif-rounded` есть на телефоне; если семейства нет, система подставит обычный гротеск.
+ * Цифры как `Theme.digits` (SF Pro Rounded, тяжёлое начертание): скруглённый Nunito
+ * из приложения — системного скруглённого шрифта на Android-телефонах обычно нет.
+ * Цифры у Nunito одной ширины, время не «прыгает».
  */
 object RaceType {
-    private val rounded: Typeface = Typeface.create("sans-serif-rounded", Typeface.BOLD)
-    val face: FontFamily = FontFamily(rounded)
+    val face: FontFamily = RaceFonts.digits
     val weight: FontWeight = FontWeight.ExtraBold
     const val TABULAR = "tnum"
 }
@@ -80,7 +79,7 @@ fun SectionLabel(text: String, color: Color = RaceColors.secondary) {
 
 /**
  * Нижний лист, как sheet на iPhone. Заголовок и кнопка закрытия остаются на месте,
- * когда тело листа прокручивается. `expanded` — лист на весь экран, без половины.
+ * когда тело листа прокручивается. Лист всегда на всю высоту, как на iPhone; `expanded` оставлен для совместимости.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,10 +87,11 @@ fun RaceSheet(
     onDismiss: () -> Unit,
     title: String,
     dismissLabel: String = "Закрыть",
-    expanded: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") expanded: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = expanded)
+    // Листы на iPhone открываются на всю высоту (detent .large), половинных почти нет.
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
@@ -106,7 +106,7 @@ fun RaceSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .then(if (expanded) Modifier.fillMaxHeight() else Modifier)
+                .fillMaxHeight()
                 .statusBarsPadding()
                 .padding(top = 10.dp)
                 .background(RaceColors.card, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
@@ -122,7 +122,7 @@ fun RaceSheet(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .then(if (expanded) Modifier.weight(1f) else Modifier)
+                    .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 16.dp),

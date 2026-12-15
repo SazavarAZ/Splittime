@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
@@ -58,6 +59,15 @@ object RaceFonts {
     )
 
     val text: FontFamily = FontFamily((100..900 step 100).map { inter(it) })
+
+    private fun nunito(weight: Int) = Font(
+        R.font.nunito_variable,
+        FontWeight(weight),
+        variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
+    )
+
+    /** Скруглённые цифры вместо SF Pro Rounded. */
+    val digits: FontFamily = FontFamily((200..900 step 100).map { nunito(it) })
 
     val symbolsOutline: FontFamily = FontFamily(Font(R.font.material_symbols_rounded))
     val symbolsFilled: FontFamily = FontFamily(Font(R.font.material_symbols_rounded_filled))
@@ -190,7 +200,7 @@ fun BarCapsuleButton(label: String, onClick: () -> Unit, prominent: Boolean = fa
     ) {
         Text(
             label,
-            color = if (prominent) Color.White else RaceColors.text,
+            color = if (prominent) Color.White else RaceColors.accent,
             fontSize = 17.sp,
             fontWeight = if (prominent) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -212,25 +222,43 @@ fun IosBar(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    Box(
-        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (leading != null) leading() else Spacer(Modifier.width(44.dp))
-            Spacer(Modifier.weight(1f))
-            if (trailing != null) trailing() else Spacer(Modifier.width(44.dp))
+    // Заголовок по центру экрана, а если там не помещается — по центру между кнопками (как в iOS 26).
+    androidx.compose.ui.layout.Layout(
+        content = {
+            Box { if (leading != null) leading() }
+            Box { if (trailing != null) trailing() }
+            Text(
+                title,
+                color = RaceColors.text,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        modifier = Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 16.dp),
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val lead = measurables[0].measure(loose)
+        val trail = measurables[1].measure(loose)
+        val gap = 12.dp.roundToPx()
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val side = maxOf(lead.width, trail.width)
+        val free = (w - lead.width - trail.width - 2 * gap).coerceAtLeast(0)
+        val title = measurables[2].measure(loose.copy(maxWidth = free))
+        val centered = (w - title.width) / 2
+        val x = if (centered >= side + gap || (lead.width == 0 && trail.width == 0)) {
+            centered
+        } else {
+            lead.width + gap + (free - title.width) / 2
         }
-        Text(
-            title,
-            color = RaceColors.text,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 96.dp),
-        )
+        layout(w, h) {
+            lead.place(0, (h - lead.height) / 2)
+            trail.place(w - trail.width, (h - trail.height) / 2)
+            title.place(x, (h - title.height) / 2)
+        }
     }
 }
 
@@ -250,6 +278,104 @@ fun DismissButton(label: String, onClick: () -> Unit) {
 
 /** Значения отступов списков iOS. */
 object IosList {
-    val cornerRadius = 24.dp
+    val cornerRadius = 26.dp
     val rowPadding = 16.dp
+}
+
+/**
+ * Предупреждение как `.alert` на iPhone (iOS 26): карточка со скруглением 34, заголовок и текст,
+ * кнопки — серые капсулы в ряд. Те же параметры, что у AlertDialog, чтобы заменить его один в один.
+ */
+@Composable
+fun RaceAlert(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") containerColor: Color = RaceColors.card,
+    properties: androidx.compose.ui.window.DialogProperties = androidx.compose.ui.window.DialogProperties(),
+) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalElevated provides true) {
+            androidx.compose.foundation.layout.Column(
+                modifier
+                    .widthIn(max = 320.dp)
+                    .fillMaxWidth()
+                    .background(RaceColors.card, androidx.compose.foundation.shape.RoundedCornerShape(34.dp))
+                    .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 16.dp),
+            ) {
+                if (title != null) {
+                    androidx.compose.material3.ProvideTextStyle(
+                        TextStyle(fontFamily = RaceFonts.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = RaceColors.text),
+                    ) { title() }
+                }
+                if (text != null) {
+                    Spacer(Modifier.height(6.dp))
+                    androidx.compose.material3.ProvideTextStyle(
+                        TextStyle(fontFamily = RaceFonts.text, fontSize = 15.sp, lineHeight = 20.sp, color = RaceColors.secondary),
+                    ) {
+                        Box(Modifier.heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) { text() }
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                    if (dismissButton != null) AlertCapsule(Modifier.weight(1f), dismissButton)
+                    AlertCapsule(Modifier.weight(1f), confirmButton)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlertCapsule(modifier: Modifier, content: @Composable () -> Unit) {
+    Box(
+        modifier
+            .heightIn(min = 48.dp)
+            .background(RaceColors.text.copy(alpha = 0.10f), CircleShape),
+        contentAlignment = Alignment.Center,
+        propagateMinConstraints = true,
+    ) { content() }
+}
+
+/**
+ * Поле ввода как `TextField` в форме iPhone: строка без рамки на карточке списка,
+ * подпись — серой подсказкой внутри пустого поля.
+ */
+@Composable
+fun IosTextField(
+    value: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    lines: Int = 1,
+    style: TextStyle = TextStyle(fontFamily = RaceFonts.text, color = RaceColors.text, fontSize = 17.sp),
+    keyboard: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default,
+    visual: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+) {
+    androidx.compose.foundation.text.BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = lines <= 1,
+        minLines = lines,
+        maxLines = if (lines <= 1) 1 else lines,
+        textStyle = style,
+        keyboardOptions = keyboard,
+        visualTransformation = visual,
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(RaceColors.accent),
+        modifier = modifier
+            .fillMaxWidth()
+            .background(groupedCard, androidx.compose.foundation.shape.RoundedCornerShape(IosList.cornerRadius))
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        decorationBox = { inner ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(placeholder, style = style.copy(color = RaceColors.text.copy(alpha = 0.3f)), maxLines = lines)
+                }
+                inner()
+            }
+        },
+    )
 }

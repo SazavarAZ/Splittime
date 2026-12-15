@@ -810,7 +810,7 @@ fun CoachWatchPage(
         return
     }
     other?.let { row ->
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { other = null },
             containerColor = RaceColors.card,
             title = { Text("Другой номер", color = RaceColors.text) },
@@ -831,7 +831,7 @@ fun CoachWatchPage(
         )
     }
     dsq?.let { row ->
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { dsq = null },
             containerColor = RaceColors.card,
             title = { Text("Дисквалификация", color = RaceColors.text) },
@@ -851,7 +851,7 @@ fun CoachWatchPage(
         )
     }
     dnfBib?.let { bib ->
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { dnfBib = null },
             containerColor = RaceColors.card,
             title = { Text("Не финишировал?", color = RaceColors.text) },

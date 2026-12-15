@@ -531,7 +531,7 @@ fun CourseVideoPage(vm: ConsoleViewModel, onBack: () -> Unit, onCamera: () -> Un
         }
     }
     if (editFile != null) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { editFile = null },
             containerColor = RaceColors.card,
             title = { Text("Номер спортсмена", color = RaceColors.text) },
@@ -641,7 +641,7 @@ fun StartListPage(vm: ConsoleViewModel, group: String? = null, onBack: () -> Uni
     val laterAttempt = ui.competitionLine.isNotEmpty() && ui.competitionRun > 1
     val preview = StartList.athletes(raw)
     if (confirmFill) {
-        AlertDialog(
+        RaceAlert(
             onDismissRequest = { confirmFill = false },
             containerColor = RaceColors.card,
             title = { Text("Заменить старт-лист всем списком по номерам?", color = RaceColors.text) },
