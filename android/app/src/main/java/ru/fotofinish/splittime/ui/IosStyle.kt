@@ -37,7 +37,6 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,24 +49,27 @@ import ru.fotofinish.splittime.R
  * Шрифты вместо системных шрифтов iPhone (SF Pro по лицензии Apple нельзя использовать на Android):
  * Inter для текста, Material Symbols Rounded для значков.
  */
-@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 object RaceFonts {
-    private fun inter(weight: Int) = Font(
-        R.font.inter_variable,
-        FontWeight(weight),
-        variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
-    )
-
-    val text: FontFamily = FontFamily((100..900 step 100).map { inter(it) })
-
-    private fun nunito(weight: Int) = Font(
-        R.font.nunito_variable,
-        FontWeight(weight),
-        variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
+    // Отдельный файл на каждую толщину: «переменный» шрифт Android кэширует по файлу
+    // и мог подставить не то начертание (цифры номеронабирателя выходили тонкими).
+    val text: FontFamily = FontFamily(
+        Font(R.font.inter_400, FontWeight.Normal),
+        Font(R.font.inter_500, FontWeight.Medium),
+        Font(R.font.inter_600, FontWeight.SemiBold),
+        Font(R.font.inter_700, FontWeight.Bold),
+        Font(R.font.inter_800, FontWeight.ExtraBold),
+        Font(R.font.inter_900, FontWeight.Black),
     )
 
     /** Скруглённые цифры вместо SF Pro Rounded. */
-    val digits: FontFamily = FontFamily((200..900 step 100).map { nunito(it) })
+    val digits: FontFamily = FontFamily(
+        Font(R.font.nunito_400, FontWeight.Normal),
+        Font(R.font.nunito_500, FontWeight.Medium),
+        Font(R.font.nunito_600, FontWeight.SemiBold),
+        Font(R.font.nunito_700, FontWeight.Bold),
+        Font(R.font.nunito_800, FontWeight.ExtraBold),
+        Font(R.font.nunito_900, FontWeight.Black),
+    )
 
     val symbolsOutline: FontFamily = FontFamily(Font(R.font.material_symbols_rounded))
     val symbolsFilled: FontFamily = FontFamily(Font(R.font.material_symbols_rounded_filled))

@@ -127,7 +127,7 @@ fun GroupDivider(startIndent: androidx.compose.ui.unit.Dp = 0.dp) {
 
 /** Сегмент как `.pickerStyle(.segmented)`. Скругление кнопки — 12. */
 @Composable
-fun Segmented(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+fun Segmented(options: List<String>, selected: String, fontSize: androidx.compose.ui.unit.TextUnit = 14.sp, onSelect: (String) -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(segmentTrack(), CircleShape).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -146,7 +146,7 @@ fun Segmented(options: List<String>, selected: String, onSelect: (String) -> Uni
                 Text(
                     option,
                     color = RaceColors.text,
-                    fontSize = 14.sp,
+                    fontSize = fontSize,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

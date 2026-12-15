@@ -227,10 +227,9 @@ fun HelpPage(onBack: () -> Unit) {
 fun SettingHint(step: String) {
     var open by remember { mutableStateOf(false) }
     var whole by remember { mutableStateOf(false) }
+    // HelpHint на iPhone: оранжевый «?» в круге (questionmark.circle).
     Box(Modifier.size(44.dp).clickable { open = true }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(20.dp).background(RaceColors.accent, CircleShape), contentAlignment = Alignment.Center) {
-            Text("?", color = RaceColors.background, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        }
+        SymbolMark("questionmark.circle", RaceColors.accent, 22.dp)
     }
     if (open) {
         val found = GuideBook.hint(step)
