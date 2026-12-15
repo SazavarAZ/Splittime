@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -131,10 +132,20 @@ private fun SheetPage(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
-        containerColor = RaceColors.background,
+        containerColor = Color.Transparent,
         contentColor = RaceColors.text,
+        dragHandle = null,
+        shape = androidx.compose.ui.graphics.RectangleShape,
+        tonalElevation = 0.dp,
     ) {
-        Box(Modifier.fillMaxHeight()) { content() }
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .padding(top = 10.dp)
+                .background(RaceColors.background, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
+                .padding(top = 6.dp),
+        ) { content() }
     }
 }
 
@@ -256,7 +267,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(item.icon(), contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
+                            SymbolMark(item.symbol, tint, 24.dp)
                             Text(
                                 item.title,
                                 color = tint,
@@ -2216,19 +2227,19 @@ private fun SettingsHome(pultSeen: Boolean, onBack: () -> Unit, onOpen: (String)
             inset = !sheet,
         ) {
             SettingsMenu.before().forEachIndexed { index, row ->
-                if (index > 0) GroupDivider()
+                if (index > 0) GroupDivider(58.dp)
                 SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) }
             }
         }
         GroupedSection("Во время тренировки", inset = !sheet) {
             SettingsMenu.during(pultSeen).forEachIndexed { index, row ->
-                if (index > 0) GroupDivider()
+                if (index > 0) GroupDivider(58.dp)
                 SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) }
             }
         }
         GroupedSection("После тренировки", "Протокол, Яндекс Диск, страница для родителей, копия данных.", inset = !sheet) {
             SettingsMenu.after().forEachIndexed { index, row ->
-                if (index > 0) GroupDivider()
+                if (index > 0) GroupDivider(58.dp)
                 SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) }
             }
         }

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.background
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,17 +95,30 @@ fun RaceSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
-        containerColor = RaceColors.card,
+        // Лист как на iPhone: не заходит под строку состояния, сверху виден затемнённый экран.
+        containerColor = Color.Transparent,
         contentColor = RaceColors.text,
+        dragHandle = null,
+        shape = androidx.compose.ui.graphics.RectangleShape,
+        tonalElevation = 0.dp,
     ) {
-        Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                Text(title, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text(dismissLabel, color = RaceColors.accent, fontSize = 17.sp) }
-            }
+        androidx.compose.runtime.CompositionLocalProvider(LocalElevated provides true) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (expanded) Modifier.fillMaxHeight() else Modifier)
+                .statusBarsPadding()
+                .padding(top = 10.dp)
+                .background(RaceColors.card, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
+                .padding(top = 6.dp),
+        ) {
+            // Шапка листа как на iPhone: «Закрыть»/«Отмена» слева на подложке, «Готово» справа оранжевым.
+            val confirm = BarDismiss.isConfirm(dismissLabel)
+            IosBar(
+                title,
+                leading = if (confirm) null else ({ DismissButton(dismissLabel, onDismiss) }),
+                trailing = if (confirm) ({ DismissButton(dismissLabel, onDismiss) }) else null,
+            )
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -113,6 +128,7 @@ fun RaceSheet(
                     .padding(bottom = 16.dp),
                 content = content,
             )
+        }
         }
     }
 }

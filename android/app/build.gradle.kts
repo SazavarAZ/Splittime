@@ -21,6 +21,7 @@ android {
         targetSdk = 35
         versionCode = 21
         versionName = "0.2.19"
+        manifestPlaceholders["appLabel"] = "СплитТайм SBL"
     }
 
     signingConfigs {
@@ -35,6 +36,12 @@ android {
     }
 
     buildTypes {
+        // Отладочная сборка ставится рядом с рабочей (своё имя пакета), данные рабочей не трогает.
+        debug {
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            manifestPlaceholders["appLabel"] = "СплитТайм превью"
+        }
         release {
             isMinifyEnabled = false
             if (releaseSigningFile.exists()) {

@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
         offerCoach(intent?.dataString)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
-        setContent { SplitTimeApp() }
+        setContent { ru.fotofinish.splittime.ui.SplitTimeTheme { SplitTimeApp() } }
     }
 
     override fun onNewIntent(intent: Intent) {
