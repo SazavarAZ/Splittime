@@ -59,7 +59,6 @@ import ru.fotofinish.splittime.protocol.FirstRun
 import ru.fotofinish.splittime.protocol.ScoreboardPlace
 import ru.fotofinish.splittime.protocol.SessionCodes
 import ru.fotofinish.splittime.protocol.StartList
-import ru.fotofinish.splittime.protocol.TerminalBook
 import ru.fotofinish.splittime.protocol.TimeFormat
 import kotlinx.coroutines.delay
 
@@ -257,64 +256,6 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
             fontSize = 34.sp,
             modifier = Modifier.align(Alignment.TopEnd).clickable(onClick = onClose).padding(16.dp),
         )
-    }
-}
-
-@Composable
-fun TerminalPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
-    var command by remember { mutableStateOf("") }
-    val context = LocalContext.current
-    InfoPage("Терминал", onBack) {
-        if (ui.log.isEmpty()) {
-            Text(TerminalBook.EMPTY, color = RaceColors.secondary)
-        } else {
-            ui.log.take(80).forEach { line ->
-                Text(line, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
-            }
-        }
-        Text("Табло", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TerminalBook.boards.forEach { place ->
-                val title = when (place) {
-                    ScoreboardPlace.NONE -> "Нет табло"
-                    ScoreboardPlace.FINISH -> "Табло финиш"
-                    ScoreboardPlace.START -> "Табло старт"
-                    else -> place.title
-                }
-                SmallAction(title, if (ui.canSend || ui.demo) RaceColors.accent else RaceColors.cardHi) {
-                    if (ui.canSend || ui.demo) {
-                        vm.updateSettings(ui.settings.copy(board = place.code))
-                        vm.applyScoreboard()
-                    }
-                }
-            }
-        }
-        Text("Команды", color = RaceColors.secondary, fontWeight = FontWeight.Bold)
-        TerminalBook.quick.chunked(4).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { cmd ->
-                    SmallAction(cmd, RaceColors.cardHi) { vm.sendCommand(cmd) }
-                }
-            }
-        }
-        Field(TerminalBook.PLACEHOLDER, command) { command = it }
-        SmallAction("Отправить", RaceColors.accent, Modifier.fillMaxWidth()) {
-            val text = command.trim()
-            if (text.isNotEmpty()) {
-                vm.sendCommand(text)
-                command = ""
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallAction("Поделиться", RaceColors.cardHi) {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, ui.log.joinToString("\n"))
-                }
-                context.startActivity(Intent.createChooser(send, "Терминал"))
-            }
-            SmallAction("Очистить", RaceColors.wait) { vm.clearLog() }
-        }
     }
 }
 

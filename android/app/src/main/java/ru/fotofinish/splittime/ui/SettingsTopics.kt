@@ -139,14 +139,15 @@ internal class FormRows {
     }
 
     /** Button в Form: вся строка — оранжевая подпись. */
-    fun button(title: String, symbol: String? = null, enabled: Boolean = true, color: Color? = null, onClick: () -> Unit) = row {
+    fun button(title: String, symbol: String? = null, enabled: Boolean = true, color: Color? = null, busy: Boolean = false, onClick: () -> Unit) = row {
         val tint = color ?: RaceColors.accent
         Row(
             Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.4f).clickable(enabled = enabled, onClick = onClick).formRow(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (symbol != null) FormIcon(symbol, tint)
-            Text(title, color = tint, fontSize = 17.sp)
+            Text(title, color = tint, fontSize = 17.sp, modifier = Modifier.weight(1f))
+            if (busy) Spinner()
         }
     }
 
@@ -193,11 +194,17 @@ internal class FormRows {
     }
 }
 
-private fun Modifier.formRow(): Modifier = heightIn(min = 52.dp).padding(vertical = 10.dp)
+internal fun Modifier.formRow(): Modifier = heightIn(min = 52.dp).padding(vertical = 10.dp)
 
 @Composable
-private fun FormIcon(symbol: String, tint: Color = RaceColors.accent) {
+internal fun FormIcon(symbol: String, tint: Color = RaceColors.accent) {
     Box(Modifier.width(34.dp)) { SymbolMark(symbol, tint, 20.dp) }
+}
+
+/** ProgressView в строке. */
+@Composable
+internal fun Spinner() {
+    androidx.compose.material3.CircularProgressIndicator(Modifier.padding(start = 8.dp).size(20.dp), color = RaceColors.secondary, strokeWidth = 2.dp)
 }
 
 @Composable
@@ -205,6 +212,7 @@ internal fun FormSection(
     header: String? = null,
     footer: String? = null,
     hint: String? = null,
+    headerTrailing: (@Composable () -> Unit)? = null,
     footerColor: Color? = null,
     footerMono: Boolean = false,
     build: FormRows.() -> Unit,
@@ -216,6 +224,7 @@ internal fun FormSection(
             Row(Modifier.fillMaxWidth().padding(start = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(header, color = RaceColors.secondary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (hint != null) SettingHint(hint)
+                headerTrailing?.invoke()
             }
         }
         Column(
@@ -610,7 +619,7 @@ private fun SensorHeader(ui: UiState, vm: ConsoleViewModel, footer: String) {
 }
 
 @Composable
-private fun ConnectedSensorCard(ui: UiState, onRefresh: () -> Unit) {
+internal fun ConnectedSensorCard(ui: UiState, onRefresh: () -> Unit) {
     val c: SensorConfig? = ui.sensorConfig
     val known = c?.number != null
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

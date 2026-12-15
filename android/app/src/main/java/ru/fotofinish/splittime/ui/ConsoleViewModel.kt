@@ -138,7 +138,31 @@ import kotlin.random.Random
 /** Ответ датчика на служебную команду, как BLEManager.SensorAnswer на iPhone. */
 data class SensorAnswer(val command: String, val text: String, val isError: Boolean, val at: Long)
 
+/** Всё, что показывает экран «Датчик» (ConnectView) и терминал. Отдельно от UiState: там предел числа полей. */
+data class LinkPage(
+    val wifi: Boolean = true,
+    val phase: String = "off",
+    val name: String = "",
+    /** На том конце мост, а не датчик напрямую. */
+    val isBridge: Boolean = true,
+    val bleDevices: List<BleUart.Found> = emptyList(),
+    val bleScanning: Boolean = false,
+    val bleLast: String? = null,
+    val bridge: ru.fotofinish.splittime.protocol.BridgeSensorState = ru.fotofinish.splittime.protocol.BridgeSensorState.Unknown,
+    val devices: List<ru.fotofinish.splittime.protocol.BridgeDevice> = emptyList(),
+    val logKnown: Boolean = false,
+    val logLast: Int = 0,
+    val logUsed: Int = 0,
+    val logTotal: Int = 0,
+    val logReceived: Int = 0,
+    val logImported: Int = 0,
+    val logTimes: List<Long> = emptyList(),
+) {
+    val ready: Boolean get() = phase == "ready"
+}
+
 data class UiState(
+    val link: LinkPage = LinkPage(),
     val linkTitle: String = "Не подключено",
     val bridgeTitle: String = "Состояние моста уточняется…",
     val sensorLine: String = "",
@@ -313,6 +337,7 @@ data class BenchmarkChoice(val bib: Int, val label: String)
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     // Выше init: publish() читает список уже при создании модели.
     private var sensorAnswers: List<SensorAnswer> = emptyList()
+    private var connectName: String? = null
     private var answerTo: Pair<String, Long>? = null
 
     private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
@@ -342,7 +367,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main.immediate) { refreshWifiLink("телефон снова в сети Wi-Fi") }
     }
     private val link = BridgeLink(viewModelScope, bindWifi = true) { wifiHold.current() }
-    private val ble = BleUart(app) { event ->
+    private val ble = BleUart(app, onDevices = { viewModelScope.launch(Dispatchers.Main.immediate) { publish() } }) { event ->
         viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
     }
     private var transportWifi = true
@@ -476,7 +501,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         console.demo = false
         cancelDemo()
         val (host, port) = parseBridgeAddress(prefs.getString("host", DEFAULT_HOST).orEmpty())
-        if (!quiet) state.value = state.value.copy(linkTitle = "Подключение к $BRIDGE_NAME…", demo = false)
+        if (!quiet) state.value = state.value.copy(
+            linkTitle = "Подключение к $BRIDGE_NAME…",
+            demo = false,
+            link = state.value.link.copy(wifi = true, phase = "connecting", name = BRIDGE_NAME),
+        )
         retryJob?.cancel()
         probeJob?.cancel()
         link.connect(host, port)
@@ -519,8 +548,60 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         cancelDemo()
         state.value = state.value.copy(linkTitle = "Поиск Bluetooth…", demo = false)
         retryJob?.cancel()
-        ble.scan()
+        connectName = null
+        ble.scan(prefs.getString("ble.last", null))
         publish()
+    }
+
+    /** Переключатель Bluetooth / Wi-Fi: рвёт прежнюю связь и ждёт выбора устройства или «Подключиться». */
+    fun chooseLink(wifi: Boolean) {
+        if (wifi == transportWifi) return
+        if (console.demo) setDemo(false)
+        disconnect()
+        transportWifi = wifi
+        prefs.edit().putString("linkKind", if (wifi) "wifi" else "ble").apply()
+        publish()
+    }
+
+    fun bluetoothOn(): Boolean = ble.enabled
+    fun bluetoothSupported(): Boolean = ble.supported
+
+    fun discoverBle() {
+        if (transportWifi || ble.ready || phase == "connecting" || !ble.enabled) return
+        ble.discover()
+        publish()
+    }
+
+    fun stopDiscoverBle() {
+        if (!transportWifi && ble.scanning && phase == "off") ble.close()
+    }
+
+    /** Нажатие на устройство в списке «Найденные устройства». */
+    fun connectBleDevice(address: String, name: String?) {
+        transportWifi = false
+        link.disconnect()
+        prefs.edit().putString("linkKind", "ble").putString("ble.last", address).apply()
+        userDisconnected = false
+        console.demo = false
+        cancelDemo()
+        retryJob?.cancel()
+        phase = "connecting"
+        connectName = name
+        ble.connectTo(address)
+        publish()
+    }
+
+    fun forgetDevice() {
+        prefs.edit().remove("ble.last").apply()
+        disconnect()
+    }
+
+    fun clearBridgeJournal() {
+        send("@logclear")
+        viewModelScope.launch {
+            delay(600)
+            send("@loginfo")
+        }
     }
 
     private fun transportReady() = if (transportWifi) link.ready else ble.ready
@@ -1481,7 +1562,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (!transportWifi) noteQuiet(CrashReports.Problem.SENSOR_LOST)
                 phase = "connecting"
-                console.banner = "Мост по Wi-Fi недоступен (${event.reason}). Подключите телефон к сети «SplitTimeSBL»: Настройки → Wi-Fi."
+                console.banner = if (transportWifi) {
+                    "Мост по Wi-Fi недоступен (${event.reason}). Подключите телефон к сети «SplitTimeSBL»: Настройки → Wi-Fi."
+                } else {
+                    "Bluetooth: ${event.reason}"
+                }
                 console.onLinkLost()
                 publish()
                 scheduleRetry(3_000)
@@ -1749,6 +1834,24 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             CompetitionRules.waiting(meet, console.results, console.course.map { it.bib })
         }
         state.value = UiState(
+            link = LinkPage(
+                wifi = transportWifi,
+                phase = if (phase == "ready" && !transportReady()) "connecting" else phase,
+                name = if (transportWifi) BRIDGE_NAME else connectName ?: ble.deviceName ?: "FotoFinish-Bridge",
+                isBridge = transportWifi || ble.bridge,
+                bleDevices = ble.found,
+                bleScanning = ble.scanning,
+                bleLast = prefs.getString("ble.last", null),
+                bridge = console.bridgeState,
+                devices = console.devices.toList(),
+                logKnown = console.logKnown,
+                logLast = console.logLast,
+                logUsed = console.logUsed,
+                logTotal = console.logTotal,
+                logReceived = console.logReceived,
+                logImported = console.logImported,
+                logTimes = console.logTimes.toList().asReversed(),
+            ),
             linkTitle = screenText(
                 when {
                     console.demo -> "ДЕМО-РЕЖИМ"
@@ -2815,6 +2918,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadJournal(full: Boolean) {
         console.logSyncing = true
+        console.logReceived = 0
+        console.logImported = 0
         send(if (full) "@log 0" else "@log ${console.syncedSeq}")
         publish()
     }
@@ -2843,6 +2948,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearLog() {
         console.log.clear()
+        console.logTimes.clear()
         publish()
     }
 

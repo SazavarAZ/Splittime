@@ -175,6 +175,12 @@ class JudgeConsole(
     var logLast: Int = 0
     var logKnown: Boolean = false
     var logSyncing: Boolean = false
+    var logUsed: Int = 0
+    var logTotal: Int = 0
+    var logReceived: Int = 0
+    var logImported: Int = 0
+    /** Время каждой строки `log`, для терминала. */
+    val logTimes = ArrayDeque<Long>()
     var clockPhase: String = "notSet"
     var clockSetAt: Long? = null
     var clockSync: String = "idle"
@@ -936,7 +942,13 @@ class JudgeConsole(
                     addLog("мост защищён паролем")
                 }
             }
-            is BridgeMessage.Record -> return importRecord(message.record)
+            is BridgeMessage.Record -> {
+                val had = results.size
+                logReceived += 1
+                val answer = importRecord(message.record)
+                logImported += (results.size - had).coerceAtLeast(0)
+                return answer
+            }
             is BridgeMessage.Logged -> {
                 syncedSeq = maxOf(syncedSeq, message.seq)
                 val text = message.text
@@ -956,7 +968,11 @@ class JudgeConsole(
                 bridgeId = message.id ?: bridgeId
                 logLast = message.last
                 logKnown = true
+                logUsed = message.used
+                logTotal = message.total
                 logSyncing = true
+                logReceived = 0
+                logImported = 0
                 nameBridge()
                 if (syncedSeq > 0 && message.last < syncedSeq) {
                     syncedSeq = 0
@@ -1698,7 +1714,9 @@ class JudgeConsole(
 
     private fun addLog(text: String) {
         log.addLast(text)
+        logTimes.addLast(clock())
         while (log.size > 200) log.removeFirst()
+        while (logTimes.size > log.size) logTimes.removeFirst()
     }
 
     companion object {

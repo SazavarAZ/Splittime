@@ -2197,7 +2197,8 @@ private fun MoreTabScreen(
             onPaste = { push("paste-saved:" + page.removePrefix("saved:")) },
         )
         page == "compare" -> ComparePage(ui) { goBack() }
-        page == "terminal" -> TerminalPage(ui, vm) { goBack() }
+        page == "connect" -> FormPage(onHubDone != null) { ConnectPage(ui, vm, onBack = { goBack() }, onNavigate = ::push) }
+        page == "terminal" -> FormPage(onHubDone != null) { TerminalPage(ui, vm) { goBack() } }
         page == "parents-qr" -> ParentsQrPage(ui, vm, onBack = { goBack() }, onSetup = { push("parents") }, sheet = true)
         page == "coach-qr" -> CoachQrPage(ui) { goBack() }
         page == "start-list" -> StartListPage(vm) { goBack() }
@@ -2251,7 +2252,6 @@ private fun MoreTabScreen(
         else -> {
             Column(Modifier.fillMaxSize()) {
                 val title = when (page) {
-                    "connect" -> "Датчик"
                     "pult" -> "Пульт"
                     "parents" -> "Страница для родителей"
                     "data-logo" -> "Логотип команды"
@@ -2694,10 +2694,6 @@ private fun dayStamp(ms: Long): String {
 
 @Composable
 private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onNavigate: (String) -> Unit = {}) {
-    DisposableEffect(Unit) {
-        vm.browseBridges()
-        onDispose { vm.stopBrowse() }
-    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Spacer(Modifier.height(8.dp))
         if (topic == "data-logo") Section("Логотип команды") {
@@ -2718,41 +2714,6 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
             SmallAction("Выбрать логотип из фото…", RaceColors.accent) { pickLogo.launch("image/*") }
             if (ui.logoCustom) SmallAction("Вернуть встроенный логотип", RaceColors.worst) { vm.resetLogo() }
             if (ui.logoFailed) Text("Не удалось прочитать картинку — выберите другую.", color = RaceColors.wait, fontSize = 13.sp)
-        }
-        if (topic == "connect") Section("Связь") {
-            MenuCard("Терминал", "команды и ответы датчика") { onNavigate("terminal") }
-            Text(ui.linkTitle, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-            Text(ui.bridgeTitle, color = RaceColors.secondary, fontSize = 13.sp)
-            if (ui.sensorLine.isNotEmpty()) Text(ui.sensorLine, color = RaceColors.text, fontSize = 14.sp)
-            ui.battery?.let { Text("Мост: $it", color = if (ui.batteryLow) RaceColors.worst else RaceColors.secondary, fontSize = 13.sp) }
-            Field("Адрес моста", ui.hostText, decimal = true) { vm.setHost(it) }
-            Text("Сеть моста по умолчанию — SplitTimeSBL, адрес 192.168.4.1, порт 8888.", color = RaceColors.secondary, fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Подключиться", RaceColors.accent) { vm.connect() }
-                SmallAction("Отключиться", RaceColors.cardHi) { vm.disconnect() }
-            }
-            val blePermit = androidx.activity.compose.rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
-            ) { granted -> if (granted.values.all { it }) vm.connectBle() }
-            SmallAction("Bluetooth к мосту или датчику", RaceColors.cardHi) {
-                blePermit.launch(
-                    arrayOf(
-                        android.Manifest.permission.BLUETOOTH_SCAN,
-                        android.Manifest.permission.BLUETOOTH_CONNECT,
-                        android.Manifest.permission.ACCESS_FINE_LOCATION,
-                    ),
-                )
-            }
-            Text("UART (FFE1, Nordic, Microchip). Имя FotoFinish-Bridge — мост, иначе датчик напрямую. Если за 15 с никого нет, связь возвращается на Wi-Fi.", color = RaceColors.secondary, fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction(if (ui.demo) "Выключить демо" else "Демо-режим", RaceColors.wait) { vm.setDemo(!ui.demo) }
-            }
-            if (ui.foundBridges.isNotEmpty()) {
-                Text("Мост в сети", color = RaceColors.secondary, fontSize = 12.sp)
-                ui.foundBridges.forEach { name ->
-                    TextButton(onClick = { vm.useFoundBridge(name) }) { Text(name, color = RaceColors.accent) }
-                }
-            }
         }
         if (topic == "pult") Section("Связь") {
             Text(if (ui.pultOnline) "Пульт на связи" else "Пульт не на связи", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
@@ -2981,39 +2942,6 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
             Text("Сейчас на странице", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
             Text(ui.competitionName.ifBlank { ui.variant.title }, color = RaceColors.text, fontWeight = FontWeight.Bold)
             Text("Результатов: ${ui.results.size}", color = RaceColors.secondary, fontSize = 13.sp)
-        }
-        if (topic == "connect") Section("Мост") {
-            Text("Команды @scan, @connect, @status, @ver, @wifi, @diag, @bat вводятся в терминале и на датчик не пересылаются.", color = RaceColors.secondary, fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Искать", RaceColors.accent) { vm.scanSensors() }
-                SmallAction("Загрузить пропущенные результаты", RaceColors.cardHi) { vm.loadJournal(false) }
-            }
-            SmallAction("Загрузить всю историю с моста", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.loadJournal(true) }
-            Text("Не светится — Bluetooth выключен. Часто мигает — включен, нет подключения. Светится красным — заряжается.", color = RaceColors.secondary, fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Версия моста", RaceColors.cardHi) { vm.sendCommand("@ver") }
-                SmallAction("Диагностика", RaceColors.cardHi) { vm.sendCommand("@diag") }
-                SmallAction("Wi-Fi", RaceColors.cardHi) { vm.sendCommand("@wifi") }
-            }
-            ui.wifiInfo?.let { Text(it, color = RaceColors.text, fontSize = 13.sp) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Один телефон: вкл", RaceColors.cardHi) { vm.sendCommand("@wifi single on") }
-                SmallAction("выкл", RaceColors.cardHi) { vm.sendCommand("@wifi single off") }
-            }
-            SmallAction("Отключить датчик", RaceColors.worst) { vm.disconnectSensor() }
-            if (ui.scanningSensors) Text("Мост ищет Bluetooth-устройства…", color = RaceColors.wait, fontSize = 13.sp)
-            ui.devices.forEach { line ->
-                val mac = line.split("  ").getOrNull(1)?.trim().orEmpty()
-                TextButton(onClick = { if (mac.isNotEmpty()) vm.connectSensor(mac) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(line, color = RaceColors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                }
-            }
-        }
-        if (topic == "connect") Section("Журнал связи") {
-            if (ui.log.isEmpty()) Text(ScreenCopy.LINK_LOG_EMPTY, color = RaceColors.secondary, fontSize = 13.sp)
-            ui.log.take(40).forEach { line ->
-                Text(line, color = RaceColors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-            }
         }
         Spacer(Modifier.height(16.dp))
     }

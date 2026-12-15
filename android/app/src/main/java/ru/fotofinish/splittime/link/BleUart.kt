@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
@@ -21,8 +22,26 @@ import java.util.UUID
  */
 class BleUart(
     context: Context,
+    private val onDevices: () -> Unit = {},
     private val listener: (BridgeLink.Event) -> Unit,
 ) {
+    /** Устройство из поиска, как `DiscoveredDevice` на iPhone. */
+    data class Found(val address: String, val name: String?, val rssi: Int)
+
+    /** Найденные устройства: сначала с именем, затем по силе сигнала. */
+    @Volatile var found: List<Found> = emptyList()
+        private set
+    val scanning: Boolean get() = scan != null
+    val enabled: Boolean get() = adapter?.isEnabled == true
+    val supported: Boolean get() = adapter != null
+    @Volatile var deviceName: String? = null
+        private set
+    private var chunk = DEFAULT_CHUNK
+    private val outbox = ArrayDeque<ByteArray>()
+    private var writing = false
+    private var pendingNotify = ArrayDeque<BluetoothGattDescriptor>()
+    private var devicesPosted = false
+
     private val app = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
     private val adapter = (app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
@@ -36,9 +55,17 @@ class BleUart(
     private val seen = ArrayList<String>()
     private var scan: ScanCallback? = null
 
+    /** Ищет мост и подключается к нему сам; `preferred` — адрес последнего выбранного устройства. */
+    fun scan(preferred: String? = null) = search(auto = true, preferred)
+
+    /** Только список найденных: подключение — по нажатию на строку. */
+    fun discover() = search(auto = false, preferred = null)
+
     @SuppressLint("MissingPermission")
-    fun scan() {
+    private fun search(auto: Boolean, preferred: String?) {
         close()
+        seen.clear()
+        found = emptyList()
         val scanner = adapter?.bluetoothLeScanner
         if (adapter == null || !adapter.isEnabled || scanner == null) {
             listener(BridgeLink.Event.Failed("Bluetooth выключен"))
@@ -46,11 +73,22 @@ class BleUart(
         }
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val name = result.device.name ?: return
-                if (seen.none { it.equals(name, true) }) seen += name
-                if (name.contains("FotoFinish", true)) {
+                val name = try {
+                    result.scanRecord?.deviceName ?: result.device.name
+                } catch (_: SecurityException) {
+                    null
+                }
+                note(Found(result.device.address, name, if (result.rssi == 127) -100 else result.rssi))
+                if (auto && result.device.address == preferred) {
                     stopScan()
-                    connect(result.device)
+                    connect(result.device, name)
+                    return
+                }
+                if (name == null) return
+                if (seen.none { it.equals(name, true) }) seen += name
+                if (auto && preferred == null && name.contains("FotoFinish", true)) {
+                    stopScan()
+                    connect(result.device, name)
                 }
             }
         }
@@ -58,36 +96,97 @@ class BleUart(
         try {
             scanner.startScan(callback)
         } catch (e: SecurityException) {
-            listener(BridgeLink.Event.Failed(e.message ?: "нет разрешения Bluetooth"))
+            scan = null
+            listener(BridgeLink.Event.Failed("нет разрешения Bluetooth"))
             return
         }
+        onDevices()
         handler.postDelayed({
-            if (ready || gatt != null) return@postDelayed
+            // Таймер прежнего поиска новый поиск не трогает.
+            if (scan !== callback) return@postDelayed
             stopScan()
-            if (BleLink.fallBackToWifi(true, false, seen)) {
+            onDevices()
+            if (auto && BleLink.fallBackToWifi(true, false, seen)) {
                 listener(BridgeLink.Event.Failed("По Bluetooth мост не найден — пробую Wi-Fi"))
+            } else if (auto) {
+                // Иначе «Подключение…» висело бы вечно: после отказа связь повторит поиск сама.
+                listener(BridgeLink.Event.Failed("выбранное устройство не найдено"))
             }
         }, BleLink.SCAN_MS)
     }
 
+    /** Обновление списка — не чаще двух раз в секунду: рядом бывают десятки устройств. */
+    private fun note(device: Found) {
+        val before = found.firstOrNull { it.address == device.address }
+        val kept = if (device.name == null && before?.name != null) device.copy(name = before.name) else device
+        found = (found.filter { it.address != device.address } + kept)
+            .sortedWith(compareByDescending<Found> { it.name != null }.thenByDescending { it.rssi })
+        if (devicesPosted) return
+        devicesPosted = true
+        handler.postDelayed({
+            devicesPosted = false
+            onDevices()
+        }, 500)
+    }
+
+    /** Нажатие на устройство в списке. */
+    fun connectTo(address: String) {
+        val name = found.firstOrNull { it.address == address }?.name
+        close()
+        val device = try {
+            adapter?.getRemoteDevice(address)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (device == null || !enabled) {
+            listener(BridgeLink.Event.Failed("Bluetooth выключен"))
+            return
+        }
+        connect(device, name)
+    }
+
     @SuppressLint("MissingPermission")
-    private fun connect(device: BluetoothDevice) {
-        bridge = BleLink.isBridge(device.name)
+    private fun connect(device: BluetoothDevice, name: String?) {
+        bridge = BleLink.isBridge(name)
+        deviceName = name
         try {
-            gatt = device.connectGatt(app, false, callback)
+            gatt = device.connectGatt(app, false, callback, BluetoothDevice.TRANSPORT_LE)
         } catch (e: SecurityException) {
             listener(BridgeLink.Event.Failed(e.message ?: "нет разрешения Bluetooth"))
         }
     }
 
-    @SuppressLint("MissingPermission")
+    /**
+     * Android принимает следующую запись только после ответа на предыдущую и не длиннее MTU − 3,
+     * поэтому команды идут очередью и по частям. На iPhone это делает система.
+     */
     fun send(bytes: ByteArray) {
+        handler.post {
+            if (writeChar == null) return@post
+            var at = 0
+            while (at < bytes.size) {
+                val end = minOf(at + chunk, bytes.size)
+                outbox.addLast(bytes.copyOfRange(at, end))
+                at = end
+            }
+            writeNext()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeNext() {
+        if (writing) return
         val g = gatt ?: return
         val ch = writeChar ?: return
+        val bytes = outbox.removeFirstOrNull() ?: return
         ch.writeType = writeType
         ch.value = bytes
         try {
-            g.writeCharacteristic(ch)
+            writing = g.writeCharacteristic(ch)
+            if (!writing) {
+                outbox.addFirst(bytes)
+                handler.postDelayed({ writeNext() }, 30)
+            }
         } catch (_: SecurityException) {
         }
     }
@@ -97,6 +196,10 @@ class BleUart(
         stopScan()
         ready = false
         writeChar = null
+        outbox.clear()
+        writing = false
+        pendingNotify.clear()
+        chunk = DEFAULT_CHUNK
         try {
             gatt?.close()
         } catch (_: SecurityException) {
@@ -119,14 +222,41 @@ class BleUart(
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 try {
-                    gatt.discoverServices()
+                    // Без этого команда длиннее 20 байт не пройдёт целиком.
+                    if (!gatt.requestMtu(247)) gatt.discoverServices()
                 } catch (_: SecurityException) {
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val was = ready
                 ready = false
-                if (was) listener(BridgeLink.Event.Closed)
+                handler.post {
+                    if (this@BleUart.gatt !== gatt) return@post
+                    close()
+                    listener(if (was) BridgeLink.Event.Closed else BridgeLink.Event.Failed("не удалось подключиться по Bluetooth"))
+                }
             }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) chunk = (mtu - 3).coerceAtLeast(DEFAULT_CHUNK)
+            if (writeChar == null) {
+                try {
+                    gatt.discoverServices()
+                } catch (_: SecurityException) {
+                }
+            }
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
+            handler.post {
+                writing = false
+                writeNext()
+            }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            handler.post { subscribeNext(gatt) }
         }
 
         @SuppressLint("MissingPermission")
@@ -153,20 +283,50 @@ class BleUart(
             } else {
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             }
+            val wanted = ArrayDeque<BluetoothGattDescriptor>()
             chars.filter {
                 it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ||
                     it.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
             }.forEach { ch ->
                 gatt.setCharacteristicNotification(ch, true)
+                ch.getDescriptor(uuid("00002902-0000-1000-8000-00805f9b34fb"))?.let { d ->
+                    d.value = if (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    } else {
+                        BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    }
+                    wanted += d
+                }
             }
-            ready = true
-            listener(BridgeLink.Event.Ready)
+            handler.post {
+                pendingNotify = wanted
+                subscribeNext(gatt)
+            }
         }
 
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             val value = characteristic.value ?: return
             if (value.isNotEmpty()) listener(BridgeLink.Event.Bytes(value))
         }
+    }
+
+    /** Подписка на ответы: без записи в 0x2902 устройство ничего не присылает. Связь готова после последней. */
+    @SuppressLint("MissingPermission")
+    private fun subscribeNext(g: BluetoothGatt) {
+        if (gatt !== g || ready) return
+        while (true) {
+            val next = pendingNotify.removeFirstOrNull() ?: break
+            try {
+                if (g.writeDescriptor(next)) return
+            } catch (_: SecurityException) {
+            }
+        }
+        ready = true
+        listener(BridgeLink.Event.Ready)
+    }
+
+    private companion object {
+        const val DEFAULT_CHUNK = 20
     }
 
     private fun uuid(text: String) = UUID.fromString(text)
