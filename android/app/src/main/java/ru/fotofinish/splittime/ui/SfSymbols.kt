@@ -207,6 +207,7 @@ object SfSymbols {
         "chevron.right" to "chevron_right",
         "chevron.left" to "chevron_left",
         "chevron.down" to "expand_more",
+        "chevron.up.circle" to "expand_circle_up",
         "chevron.up" to "expand_less",
         "ellipsis" to "more_horiz",
         "ellipsis.circle" to "more_horiz",

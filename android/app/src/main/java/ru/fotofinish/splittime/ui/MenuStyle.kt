@@ -344,11 +344,14 @@ fun SwipeRow(
     onLeading: (() -> Unit)? = null,
     second: String? = null,
     onSecond: (() -> Unit)? = null,
+    tint: Color = RaceColors.worst,
+    surface: Color = RaceColors.card,
     content: @Composable () -> Unit,
 ) {
     var offset by remember { mutableFloatStateOf(0f) }
     Box(Modifier.fillMaxWidth().clip(RaceShape.control)) {
-        Row(Modifier.matchParentSize()) {
+        // Кнопки рисуются только при сдвиге: иначе их цвет просвечивает по краю строки.
+        if (offset != 0f) Row(Modifier.matchParentSize()) {
             if (leading != null && onLeading != null) {
                 Box(
                     Modifier.width(120.dp).fillMaxHeight().background(RaceColors.accent).clickable {
@@ -369,7 +372,7 @@ fun SwipeRow(
                 ) { Text(second, color = Color.Black, fontWeight = FontWeight.SemiBold) }
             }
             Box(
-                Modifier.width(100.dp).fillMaxHeight().background(RaceColors.worst).clickable {
+                Modifier.width(100.dp).fillMaxHeight().background(tint).clickable {
                     onSwipe()
                     offset = 0f
                 },
@@ -377,17 +380,16 @@ fun SwipeRow(
             ) { Text(label, color = Color.White, fontWeight = FontWeight.SemiBold) }
         }
         Box(
-            Modifier.fillMaxWidth().offset { IntOffset(offset.toInt(), 0) }.background(RaceColors.card).pointerInput(onSwipe, onLeading, onSecond) {
+            Modifier.fillMaxWidth().offset { IntOffset(offset.toInt(), 0) }.background(surface).pointerInput(onSwipe, onLeading, onSecond) {
+                // Строка останавливается ровно на ширине кнопок.
+                val right = (if (second != null) 188.dp else 100.dp).toPx()
+                val left = if (leading != null) 120.dp.toPx() else 0f
                 detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, dx ->
-                        val min = if (second != null) -280f else -180f
-                        val max = if (leading != null) 160f else 0f
-                        offset = (offset + dx).coerceIn(min, max)
-                    },
+                    onHorizontalDrag = { _, dx -> offset = (offset + dx).coerceIn(-right, left) },
                     onDragEnd = {
                         offset = when {
-                            offset < -80f -> if (second != null) -220f else -140f
-                            offset > 80f && leading != null -> 140f
+                            offset < -right / 2 -> -right
+                            left > 0f && offset > left / 2 -> left
                             else -> 0f
                         }
                     },

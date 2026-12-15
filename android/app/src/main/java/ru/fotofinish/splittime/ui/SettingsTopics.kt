@@ -114,11 +114,15 @@ internal fun SettingsTopicPage(topic: String, ui: UiState, vm: ConsoleViewModel,
 internal class FormRows {
     val items = ArrayList<@Composable () -> Unit>()
 
-    fun row(content: @Composable () -> Unit) {
+    /** Отступ разделителя под строкой: на iPhone он начинается от текста, а не от значка. */
+    val indents = ArrayList<androidx.compose.ui.unit.Dp>()
+
+    fun row(indent: androidx.compose.ui.unit.Dp = 0.dp, content: @Composable () -> Unit) {
         items += content
+        indents += indent
     }
 
-    fun toggle(title: String, on: Boolean, symbol: String? = null, onChange: (Boolean) -> Unit) = row {
+    fun toggle(title: String, on: Boolean, symbol: String? = null, onChange: (Boolean) -> Unit) = row(if (symbol != null) 34.dp else 0.dp) {
         Row(Modifier.fillMaxWidth().clickable { onChange(!on) }.formRow(), verticalAlignment = Alignment.CenterVertically) {
             if (symbol != null) FormIcon(symbol)
             Text(title, color = RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
@@ -127,7 +131,7 @@ internal class FormRows {
     }
 
     /** NavigationLink: значок, подпись, значение справа и «›». */
-    fun link(title: String, symbol: String? = null, value: String = "", valueColor: Color? = null, onClick: () -> Unit) = row {
+    fun link(title: String, symbol: String? = null, value: String = "", valueColor: Color? = null, onClick: () -> Unit) = row(if (symbol != null) 34.dp else 0.dp) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onClick).formRow(), verticalAlignment = Alignment.CenterVertically) {
             if (symbol != null) FormIcon(symbol)
             Text(title, color = RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
@@ -139,7 +143,7 @@ internal class FormRows {
     }
 
     /** Button в Form: вся строка — оранжевая подпись. */
-    fun button(title: String, symbol: String? = null, enabled: Boolean = true, color: Color? = null, busy: Boolean = false, onClick: () -> Unit) = row {
+    fun button(title: String, symbol: String? = null, enabled: Boolean = true, color: Color? = null, busy: Boolean = false, onClick: () -> Unit) = row(if (symbol != null) 34.dp else 0.dp) {
         val tint = color ?: RaceColors.accent
         Row(
             Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.4f).clickable(enabled = enabled, onClick = onClick).formRow(),
@@ -158,28 +162,30 @@ internal class FormRows {
         }
     }
 
-    fun note(text: String, color: Color? = null, symbol: String? = null) = row {
+    fun note(text: String, color: Color? = null, symbol: String? = null) = row(if (symbol != null) 34.dp else 0.dp) {
         Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
             if (symbol != null) FormIcon(symbol, color ?: RaceColors.secondary)
             Text(text, color = color ?: RaceColors.secondary, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
 
-    fun field(placeholder: String, value: String, password: Boolean = false, lines: Int = 1, minLines: Int = 1, onChange: (String) -> Unit) = row {
+    fun field(placeholder: String, value: String, password: Boolean = false, lines: Int = 1, minLines: Int = 1, type: KeyboardType = KeyboardType.Text, words: Boolean = false, size: Int = 17, digits: Boolean = false, onChange: (String) -> Unit) = row {
+        val face = if (digits) RaceType.face else RaceFonts.text
+        val weight = if (digits) RaceType.weight else FontWeight.Normal
         BasicTextField(
             value = value,
             onValueChange = onChange,
             singleLine = lines == 1,
             maxLines = lines,
             minLines = minLines,
-            textStyle = TextStyle(fontFamily = RaceFonts.text, color = RaceColors.text, fontSize = 17.sp),
+            textStyle = TextStyle(fontFamily = face, fontWeight = weight, color = RaceColors.text, fontSize = size.sp),
             cursorBrush = SolidColor(RaceColors.accent),
-            keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else KeyboardType.Text),
+            keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else type, capitalization = if (words) androidx.compose.ui.text.input.KeyboardCapitalization.Words else androidx.compose.ui.text.input.KeyboardCapitalization.None),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier.fillMaxWidth().formRow(),
             decorationBox = { inner ->
                 Box(contentAlignment = if (minLines > 1) Alignment.TopStart else Alignment.CenterStart) {
-                    if (value.isEmpty()) Text(placeholder, color = RaceColors.text.copy(alpha = 0.3f), fontSize = 17.sp, maxLines = if (lines > 1) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    if (value.isEmpty()) Text(placeholder, color = RaceColors.text.copy(alpha = 0.3f), fontSize = size.sp, fontFamily = face, fontWeight = weight, maxLines = if (lines > 1) 2 else 1, overflow = TextOverflow.Ellipsis)
                     inner()
                 }
             },
@@ -217,9 +223,11 @@ internal fun FormSection(
     headerTrailing: (@Composable () -> Unit)? = null,
     footerColor: Color? = null,
     footerMono: Boolean = false,
+    footerFull: String? = null,
     build: FormRows.() -> Unit,
 ) {
-    val rows = FormRows().apply(build).items
+    val form = FormRows().apply(build)
+    val rows = form.items
     if (rows.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (header != null) {
@@ -233,11 +241,18 @@ internal fun FormSection(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(IosList.cornerRadius)).background(groupedCard).padding(horizontal = IosList.rowPadding),
         ) {
             rows.forEachIndexed { index, row ->
-                if (index > 0) GroupDivider()
+                if (index > 0) GroupDivider(form.indents[index - 1])
                 row()
             }
         }
-        if (footer != null) {
+        if (footer != null && footerFull != null) {
+            // InfoFooter: коротко, а полностью — по значку «i».
+            var show by remember { mutableStateOf(false) }
+            Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(if (show) footerFull else footer, color = RaceColors.secondary, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f, fill = false))
+                Box(Modifier.clickable { show = !show }) { SymbolMark(if (show) "chevron.up.circle" else "info.circle", RaceColors.accent, 18.dp) }
+            }
+        } else if (footer != null) {
             Text(
                 footer,
                 color = footerColor ?: RaceColors.secondary,
@@ -391,53 +406,14 @@ private fun BadgeDot(color: Color, text: String) {
 
 @Composable
 private fun RaceTopic(ui: UiState, vm: ConsoleViewModel, onNavigate: (String) -> Unit) {
-    var askNew by remember { mutableStateOf(false) }
-    var newTitle by remember { mutableStateOf("") }
     FormSection(footer = "Лыжи / сноуборд, по времени, челночный бег, параллельный и последовательный старт, шорт-трек. Выбранный режим работает на вкладке «Тренировка».") {
         link("Режим гонки", "square.grid.2x2", ui.variant.title) { onNavigate("modes") }
     }
-    val today = ui.rosterSource == "today"
-    FormSection("Спортсмены", if (today) "Отметьте галочками, кто сегодня на тренировке." else "Заготовленные списки групп и команд.") {
-        segmented(listOf("На сегодня", "Группа целиком"), if (today) "На сегодня" else "Группа целиком") {
-            if (it == "На сегодня") vm.useRosterToday() else vm.useRosterSaved()
-        }
-        if (today) {
-            link("На сегодня · ${ui.todayBibs.size} из ${ui.athletes.size}", "checklist") { onNavigate("today") }
-            link("Все спортсмены (эталон) · ${ui.athletes.size}", "person.3") { onNavigate("master") }
-        } else {
-            if (ui.savedLists.isEmpty()) note("Предварительных списков ещё нет — создайте первый.")
-            ui.savedLists.forEach { raw ->
-                val parts = raw.split("|")
-                val id = parts.getOrNull(0).orEmpty()
-                val selected = parts.getOrNull(3) == "1"
-                link(parts.getOrNull(1).orEmpty(), if (selected) "checkmark.circle.fill" else "list.bullet", parts.getOrNull(2).orEmpty()) {
-                    vm.useSavedList(id)
-                    onNavigate("saved:$id")
-                }
-            }
-            button("Новый предварительный список", "plus.circle") {
-                newTitle = ""
-                askNew = true
-            }
-        }
-    }
+    RosterSection(ui, vm, onNavigate)
     if (ui.pultSeen) {
         FormSection(footer = "Интервалы старта (всем одинаково или по номерам), очередь и события пульта.") {
             link("Выносной пульт", "keyboard", if (ui.pultOnline) "на связи" else "нет связи", if (ui.pultOnline) RaceColors.best else null) { onNavigate("pult") }
         }
-    }
-    if (askNew) {
-        RaceAlert(
-            onDismissRequest = { askNew = false },
-            title = { Text("Новый список", color = RaceColors.text) },
-            text = { Field("Название, например «Группа 2014»", newTitle) { newTitle = it } },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { vm.addSavedList(newTitle); askNew = false }) { Text("Создать", color = RaceColors.text) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { askNew = false }) { Text("Отмена", color = RaceColors.text) }
-            },
-        )
     }
 }
 

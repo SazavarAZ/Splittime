@@ -130,8 +130,13 @@ import ru.fotofinish.splittime.protocol.TrainingBoard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SheetPage(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+internal fun SheetPage(onDismiss: () -> Unit, locked: Boolean = false, content: @Composable () -> Unit) {
+    // `locked` — есть несохранённый ввод: смахиванием лист не закрыть, только кнопками.
+    val held by androidx.compose.runtime.rememberUpdatedState(locked)
+    val sheet = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden || !held },
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
@@ -307,7 +312,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                 ProtocolScreen(ui, vm, onGuides = openGuides, onCover = { protocolCover = it })
             }
             Box(Modifier.fillMaxSize().then(if (tab == JudgeTab.ATHLETES.ordinal) Modifier else Modifier.offset(x = 4000.dp))) {
-                AthletesScreen(ui, vm, athletePending, { athletePending = null }, onGuides = openGuides)
+                AthletesTab(ui, vm, athletePending, { athletePending = null }, onGuides = openGuides)
             }
             Box(Modifier.fillMaxSize().then(if (tab == JudgeTab.MORE.ordinal) Modifier else Modifier.offset(x = 4000.dp))) {
                 MoreTabScreen(
@@ -315,7 +320,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                     vm,
                     onAthletes = {
                         tab = JudgeTab.ATHLETES.ordinal
-                        athletePending = "today"
+                        athletePending = RosterRoute.TODAY
                     },
                     onTraining = {
                         tab = JudgeTab.TRAIN.ordinal
@@ -340,7 +345,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                     onAthletes = {
                         hubOpen = false
                         tab = JudgeTab.ATHLETES.ordinal
-                        athletePending = "today"
+                        athletePending = RosterRoute.TODAY
                     },
                     onTraining = {
                         hubOpen = false
@@ -649,7 +654,7 @@ private fun TrainingScreen(
         return
     }
     if (trainTop == "today") {
-        InfoPage("На сегодня", onBack = { trainStack = trainStack.dropLast(1) }) { TodayRosterForm(ui, vm) }
+        TodayRosterPage(ui, vm) { trainStack = trainStack.dropLast(1) }
         return
     }
     if (trainTop == "setup") {
@@ -665,6 +670,19 @@ private fun TrainingScreen(
     }
     val sessionOpen = ui.trainingOpen || ui.competitionLine.isNotEmpty()
     var nameEditor by remember { mutableStateOf<Int?>(null) }
+    var addBib by remember { mutableStateOf<Int?>(null) }
+    addBib?.let { bib ->
+        AthleteEditor(
+            ru.fotofinish.splittime.protocol.Athlete(bib, "", "", 0, ru.fotofinish.splittime.protocol.Gender.MALE),
+            onCancel = { addBib = null },
+            title = "Новый спортсмен",
+            taken = ui.activeAthletes.map { it.bib }.toSet(),
+            onSave = {
+                vm.saveIntoOpenRoster(it)
+                addBib = null
+            },
+        )
+    }
     nameEditor?.let { bib ->
         val athlete = ui.athletes.firstOrNull { it.bib == bib }
         if (athlete != null) {
@@ -928,8 +946,7 @@ private fun TrainingScreen(
             if (ui.entry.isNotEmpty() && ui.shownBib !in ui.athletes.map { it.bib } && ui.shownBib != Cmd.TRIAL_BIB && ui.shownBib != 0) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     SmallAction("Добавить в список спортсменов", RaceColors.cardHi, mark = "person.crop.circle.badge.plus", labelSize = 15.sp) {
-                        vm.setDraft(bib = ui.shownBib.toString())
-                        trainStack = listOf("today")
+                        addBib = ui.shownBib
                     }
                 }
             }
@@ -1942,146 +1959,6 @@ private fun ProtocolScreen(
     }
 }
 
-private fun shareRosterTemplate(context: android.content.Context, file: java.io.File) {
-    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-        type = "text/csv"
-        putExtra(android.content.Intent.EXTRA_STREAM, uri)
-        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        clipData = android.content.ClipData.newRawUri("шаблон", uri)
-    }
-    context.startActivity(android.content.Intent.createChooser(send, "Скачать пустой шаблон CSV"))
-}
-
-@Composable
-private fun AthletesScreen(ui: UiState, vm: ConsoleViewModel, pending: String? = null, onPendingConsumed: () -> Unit = {}, onGuides: () -> Unit = {}) {
-    val templateContext = androidx.compose.ui.platform.LocalContext.current
-    var page by remember { mutableStateOf<String?>(null) }
-    var cardBib by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(pending) {
-        if (pending != null) {
-            page = pending
-            cardBib = null
-            onPendingConsumed()
-        }
-    }
-    BackHandler(enabled = cardBib != null || page != null) {
-        if (cardBib != null) cardBib = null else page = null
-    }
-    if (cardBib != null) {
-        AthleteCardPage(ui, vm, cardBib!!) { cardBib = null }
-        return
-    }
-    if (page == "today") {
-        InfoPage("На сегодня", onBack = { page = null }) { TodayRosterForm(ui, vm) }
-        return
-    }
-    if (page == "lists") {
-        InfoPage("Список спортсменов", onBack = { page = null }) { RosterListsBody(ui, vm) { page = it } }
-        return
-    }
-    if (page == "master") {
-        MasterRosterPage(
-            ui,
-            onBack = { page = "lists" },
-            onSave = { athlete, previous -> vm.saveMaster(athlete, previous) },
-            onDelete = vm::deleteAthlete,
-            onPaste = { page = "paste-master" },
-            onClear = vm::clearAllAthletes,
-            onTemplate = { shareRosterTemplate(templateContext, vm.writeEmptyRosterCsv()) },
-        )
-        return
-    }
-    val openPage = page
-    if (openPage == "paste" || openPage == "paste-master" || openPage?.startsWith("paste-saved:") == true) {
-        val into = when {
-            openPage == "paste-master" -> "master"
-            openPage.startsWith("paste-saved:") -> openPage.removePrefix("paste-saved:")
-            else -> vm.openPasteTarget()
-        }
-        PasteRosterPage(vm, into) {
-            page = when {
-                into == "master" -> "master"
-                into == "today" -> "lists"
-                else -> "saved:$into"
-            }
-        }
-        return
-    }
-    if (openPage?.startsWith("saved:") == true) {
-        val id = openPage.removePrefix("saved:")
-        SavedListEditor(ui, vm, onBack = { page = "lists" }, onPaste = { page = "paste-saved:$id" })
-        return
-    }
-    if (page == "compare") {
-        ComparePage(ui) { page = null }
-        return
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        InlineBar("Спортсмены", onGuides = onGuides)
-        if (ui.rosterSource == "today") {
-            MenuCard("Кто сегодня участвует · новый спортсмен", "${ui.todayBibs.size} из ${ui.athletes.size}") { page = "today" }
-        }
-        MenuCard("Списки спортсменов и данные", "эталон, импорт") { page = "lists" }
-        var query by remember { mutableStateOf("") }
-        Field("Фамилия или номер", query) { query = it }
-        val shown = ui.activeAthletes.filter { AthleteSearch.matches(it.name, it.bib, query) }
-        val marks = ru.fotofinish.splittime.protocol.TodayCaption.marks(
-            shown.map { it.bib },
-            ui.results,
-            System.currentTimeMillis(),
-            vm.sessionBounds(),
-        )
-        Text(ui.rosterTitle.substringBefore(" · "), color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        if (shown.isEmpty()) {
-            Text(
-                if (query.isNotEmpty()) {
-                    "Никого не нашлось."
-                } else {
-                    "В списке на сегодня пока никого. «Кто сегодня участвует» — выше."
-                },
-                color = RaceColors.secondary,
-            )
-        }
-        Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card)) {
-        shown.forEachIndexed { index, athlete ->
-            if (index > 0) GroupDivider()
-            Row(
-                Modifier.fillMaxWidth().clickable { cardBib = athlete.bib }.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "${Cmd.pad(athlete.bib, 3)} ${athlete.name}".trim(),
-                        color = RaceColors.text,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val mark = marks[athlete.bib]
-                    Text(
-                        ru.fotofinish.splittime.protocol.TodayCaption.line(athlete.birthYear, mark?.best, mark?.place, vm.goalSeconds(athlete.bib)),
-                        color = RaceColors.secondary,
-                        fontSize = 12.sp,
-                        fontFamily = RaceType.face,
-                        fontWeight = RaceType.weight,
-                    )
-                }
-                val mine = ui.results.filter { it.bib == athlete.bib && it.seconds != null && !it.demo }.sortedBy { it.at }
-                val bestTime = mine.minOfOrNull { it.seconds!! }
-                val gaps = if (bestTime != null && bestTime > 0 && mine.size >= 2) {
-                    mine.takeLast(8).map { (it.seconds!! / bestTime - 1.0) * 100.0 }
-                } else emptyList()
-                if (gaps.size >= 2) GapSparkline(gaps, Modifier.width(64.dp).height(26.dp))
-            }
-        }
-        }
-        Text("График — отставание от своего лучшего, в процентах. Выше — медленнее.", color = RaceColors.secondary, fontSize = 12.sp)
-        Text("Нажмите строку, чтобы открыть карточку.", color = RaceColors.secondary, fontSize = 12.sp)
-        Spacer(Modifier.height(12.dp))
-    }
-}
-
 @Composable
 private fun GuidesPage(onBack: () -> Unit, initial: String? = null, onHelp: (() -> Unit)? = null) {
     var opened by remember { mutableStateOf(initial) }
@@ -2159,7 +2036,6 @@ private fun MoreTabScreen(
     onHubDone: (() -> Unit)? = null,
     onHub: ((String) -> Unit)? = null,
 ) {
-    val templateContext = androidx.compose.ui.platform.LocalContext.current
     var stack by remember { mutableStateOf(listOf<String>()) }
     LaunchedEffect(pending) {
         if (pending != null) {
@@ -2198,34 +2074,9 @@ private fun MoreTabScreen(
             }
         }
         page == "stats" -> ProtocolScreen(ui, vm, title = "Статистика", onBack = { goBack() })
-        page == "roster" -> InfoPage("Список спортсменов", onBack = { goBack() }) {
-            RosterListsBody(ui, vm, onOpen = ::push)
-            SmallAction("Кто сегодня участвует · новый спортсмен", RaceColors.accent, Modifier.fillMaxWidth(), onClick = onAthletes)
-        }
-        page == "master" -> MasterRosterPage(
-            ui,
-            onBack = { goBack() },
-            onSave = { athlete, previous -> vm.saveMaster(athlete, previous) },
-            onDelete = vm::deleteAthlete,
-            onPaste = { push("paste-master") },
-            onClear = vm::clearAllAthletes,
-            onTemplate = { shareRosterTemplate(templateContext, vm.writeEmptyRosterCsv()) },
-        )
-        page == "paste" || page == "paste-master" || page.startsWith("paste-saved:") -> {
-            val into = when {
-                page == "paste-master" -> "master"
-                page.startsWith("paste-saved:") -> page.removePrefix("paste-saved:")
-                else -> vm.openPasteTarget()
-            }
-            PasteRosterPage(vm, into) { goBack() }
-        }
-        page.startsWith("saved:") -> SavedListEditor(
-            ui,
-            vm,
-            onBack = { goBack() },
-            onPaste = { push("paste-saved:" + page.removePrefix("saved:")) },
-        )
-        page == "compare" -> ComparePage(ui) { goBack() }
+        page == "roster" -> FormPage(onHubDone != null) { RosterListsPage(ui, vm, { goBack() }, ::push) }
+        page == RosterRoute.TODAY -> FormPage(onHubDone != null) { TodayRosterPage(ui, vm) { goBack() } }
+        page == RosterRoute.MASTER || page.startsWith(RosterRoute.SAVED) -> FormPage(onHubDone != null) { RosterEditPage(ui, vm, page) { goBack() } }
         page == "connect" -> FormPage(onHubDone != null) { ConnectPage(ui, vm, onBack = { goBack() }, onNavigate = ::push) }
         page == "terminal" -> FormPage(onHubDone != null) { TerminalPage(ui, vm) { goBack() } }
         page == "parents-qr" -> ParentsQrPage(ui, vm, onBack = { goBack() }, onSetup = { push("parents") }, sheet = true)
@@ -2323,7 +2174,7 @@ private fun moreSubtitle(ui: UiState, id: String, fallback: String): String = wh
 
 /** Список настроек — Form: в листе «?» фон и карточки «приподняты», как у листов iPhone. */
 @Composable
-private fun FormPage(inSheet: Boolean, content: @Composable () -> Unit) {
+internal fun FormPage(inSheet: Boolean, content: @Composable () -> Unit) {
     if (!inSheet) {
         content()
         return
@@ -4499,252 +4350,6 @@ private fun appendChip(current: String, chip: String): String {
     if (current.isBlank()) return chip
     if (current.split(',').any { it.trim() == chip }) return current
     return "$current, $chip"
-}
-
-@Composable
-private fun TodayRosterForm(ui: UiState, vm: ConsoleViewModel) {
-    val templateContext = androidx.compose.ui.platform.LocalContext.current
-    var bib by remember { mutableStateOf(ui.draftBib) }
-    var last by remember { mutableStateOf(ui.draftLast) }
-    var first by remember { mutableStateOf(ui.draftFirst) }
-    var year by remember { mutableStateOf(ui.draftYear) }
-    var gender by remember { mutableStateOf(if (ui.draftGender == "Ж") "Ж" else "М") }
-    var rank by remember { mutableStateOf("") }
-    var club by remember { mutableStateOf("") }
-    var formNote by remember { mutableStateOf("") }
-    var rosterQuery by remember { mutableStateOf("") }
-    var filePreview by remember { mutableStateOf<Pair<String, ru.fotofinish.splittime.protocol.StartListBook.Preview>?>(null) }
-    Text("${ui.todayBibs.size} из ${ui.todayChecklist.size} на сегодня", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-    Text("Новый спортсмен", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    Field("Номер", bib, number = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
-    Field("Фамилия", last) { last = it }
-    Field("Имя", first) { first = it }
-    Field("Год рождения", year, number = true) { year = it.filter { ch -> ch.isDigit() }.take(4) }
-    Text("Пол", color = RaceColors.secondary, fontSize = 12.sp)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallAction("Мужской", if (gender == "М") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) {
-            gender = "М"
-            vm.setDraft(gender = "М")
-        }
-        SmallAction("Женский", if (gender == "Ж") RaceColors.accent else RaceColors.cardHi, Modifier.weight(1f)) {
-            gender = "Ж"
-            vm.setDraft(gender = "Ж")
-        }
-    }
-    Field("Разряд", rank) { rank = it }
-    Field("Клуб", club) { club = it }
-    SmallAction("В список на сегодня", RaceColors.accent, Modifier.fillMaxWidth()) {
-        val problem = vm.addAthlete(bib, last, first, year, gender, rank, club)
-        if (problem == null) {
-            formNote = "В списке на сегодня: № ${Cmd.pad(bib.toIntOrNull() ?: 0, 3)} $last $first"
-            bib = ""
-            last = ""
-            first = ""
-            year = ""
-            rank = ""
-            club = ""
-        } else {
-            formNote = problem
-        }
-    }
-    if (formNote.isNotEmpty()) {
-        Text(formNote, color = if (formNote.startsWith("В списке")) RaceColors.best else RaceColors.wait, fontWeight = FontWeight.SemiBold)
-    }
-    SmallAction("Скачать пустой шаблон CSV", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-        shareRosterTemplate(templateContext, vm.writeEmptyRosterCsv())
-    }
-    StartListFileButton { name, preview -> filePreview = name to preview }
-    filePreview?.let { (name, preview) ->
-        Text(name, color = RaceColors.secondary, fontSize = 12.sp)
-        Text("Найдено спортсменов: ${preview.athletes.size}", color = RaceColors.text, fontWeight = FontWeight.Bold)
-        SmallAction("Добавить и отметить на сегодня", RaceColors.accent, Modifier.fillMaxWidth()) {
-            vm.importOntoToday(preview.athletes)
-            filePreview = null
-        }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { vm.markEveryoneToday(true) }) { Text("Отметить всех", color = RaceColors.accent) }
-        TextButton(onClick = { vm.markEveryoneToday(false) }) { Text("Снять все", color = RaceColors.secondary) }
-    }
-    Field("Фамилия или номер", rosterQuery) { rosterQuery = it }
-        var card by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
-        card?.let { athlete ->
-            val taken = ui.athletes.map { it.bib }.toSet() - athlete.bib
-            AthleteEditor(athlete, onCancel = { card = null }, title = "Спортсмен", taken = taken, onSave = {
-                vm.saveAthlete(it, athlete.bib)
-                card = null
-            })
-        }
-        val rosterFound = ui.todayChecklist.filter { AthleteSearch.matches(it.name, it.bib, rosterQuery) }
-        if (ui.todayChecklist.isEmpty()) {
-            Text(ScreenCopy.ROSTER_EMPTY, color = RaceColors.secondary)
-        } else if (rosterFound.isEmpty()) {
-            Text(ScreenCopy.ROSTER_SEARCH_EMPTY, color = RaceColors.secondary)
-        }
-        rosterFound.forEach { athlete ->
-        val on = athlete.bib in ui.todayBibs
-        SwipeRow("Карточка", onSwipe = { card = athlete }) {
-        Row(
-            Modifier.fillMaxWidth().background(RaceColors.card).clickable { vm.setToday(athlete.bib, !on) }.padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(if (on) "✓" else "○", color = if (on) RaceColors.best else RaceColors.secondary, fontSize = 20.sp, modifier = Modifier.width(28.dp))
-            Text(Cmd.pad(athlete.bib, 3), color = RaceColors.accent, fontFamily = RaceType.face, fontWeight = RaceType.weight, fontSize = 17.sp, modifier = Modifier.width(48.dp))
-            Column(Modifier.weight(1f)) {
-                Text(athlete.name, color = RaceColors.text, fontSize = 17.sp)
-                if (athlete.details.isNotBlank()) Text(athlete.details, color = RaceColors.secondary, fontSize = 12.sp)
-            }
-        }
-        }
-    }
-}
-
-@Composable
-private fun RosterListsBody(ui: UiState, vm: ConsoleViewModel, onOpen: (String) -> Unit = {}) {
-    val mode = if (ui.rosterSource == "today") "На сегодня" else "Группа целиком"
-    Text("Список", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    Segmented(listOf("На сегодня", "Группа целиком"), mode) { choice ->
-        if (choice == "На сегодня") vm.useRosterToday() else vm.useRosterSaved()
-    }
-    if (ui.rosterSource == "today") {
-        MenuCard("На сегодня · ${ui.todayBibs.size} из ${ui.athletes.size}", "галочки") { onOpen("today") }
-        MenuCard("Все спортсмены (эталон) · ${ui.athletes.size}", "эталон") { onOpen("master") }
-        Text("Отметьте галочками, кто сегодня на тренировке.", color = RaceColors.secondary, fontSize = 13.sp)
-    } else {
-        if (ui.savedLists.isEmpty()) {
-            Text(ScreenCopy.SAVED_LISTS_EMPTY, color = RaceColors.secondary, fontSize = 13.sp)
-        }
-        ui.savedLists.forEach { raw ->
-            val parts = raw.split("|")
-            val id = parts.getOrNull(0).orEmpty()
-            val title = parts.getOrNull(1).orEmpty()
-            val count = parts.getOrNull(2).orEmpty()
-            val selected = parts.getOrNull(3) == "1"
-            MenuCard(if (selected) "✓ $title" else title, "$count · открыть") {
-                vm.useSavedList(id)
-                onOpen("saved:$id")
-            }
-            TextButton(onClick = { vm.removeSavedList(id) }, modifier = Modifier.fillMaxWidth()) {
-                Text("Удалить", color = RaceColors.worst)
-            }
-        }
-        var askNew by remember { mutableStateOf(false) }
-        var newTitle by remember { mutableStateOf("") }
-        SmallAction("Новый предварительный список", RaceColors.accent, Modifier.fillMaxWidth()) {
-            newTitle = ""
-            askNew = true
-        }
-        if (askNew) {
-            Field("Название, например «Группа 2014»", newTitle) { newTitle = it }
-            SmallAction("Создать", RaceColors.accent, Modifier.fillMaxWidth()) {
-                vm.addSavedList(newTitle)
-                askNew = false
-            }
-        }
-        Text("Заготовленные списки групп и команд.", color = RaceColors.secondary, fontSize = 13.sp)
-    }
-    MenuCard("Вставить списком", "из Excel или заметок") { onOpen("paste") }
-    MenuCard("Сравнение спортсменов", "лучшее и разброс") { onOpen("compare") }
-}
-
-@Composable
-private fun SavedListEditor(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onPaste: () -> Unit) {
-    var edit by remember { mutableStateOf<ru.fotofinish.splittime.protocol.Athlete?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    val listTitle = ui.rosterTitle.substringBefore(" · ").ifBlank { "Список" }
-    edit?.let { athlete ->
-        val taken = ui.activeAthletes.map { it.bib }.toSet() - athlete.bib
-        AthleteEditor(athlete, onCancel = { edit = null }, title = "Спортсмен", taken = taken, onSave = {
-            vm.saveSavedAthlete(it, athlete.bib)
-            edit = null
-        })
-    }
-    if (adding) {
-        val next = (0..998).firstOrNull { bib -> ui.activeAthletes.none { it.bib == bib } } ?: 0
-        AthleteEditor(
-            ru.fotofinish.splittime.protocol.Athlete(next, "", "", 2014, ru.fotofinish.splittime.protocol.Gender.MALE),
-            onCancel = { adding = false },
-            title = "Новый спортсмен",
-            taken = ui.activeAthletes.map { it.bib }.toSet(),
-            onSave = {
-                vm.saveSavedAthlete(it, null)
-                adding = false
-            },
-        )
-    }
-    InfoPage(listTitle, onBack) {
-        Text("${ui.activeAthletes.size} в этом списке. Правка не ставит номер на сегодня.", color = RaceColors.secondary, fontSize = 13.sp)
-        SmallAction("Добавить спортсмена", RaceColors.accent, Modifier.fillMaxWidth()) { adding = true }
-        SmallAction("Вставить списком (из Excel или заметок)", RaceColors.cardHi, Modifier.fillMaxWidth(), onClick = onPaste)
-        if (ui.activeAthletes.isEmpty()) {
-            Text("В этом списке пока никого.", color = RaceColors.secondary)
-        }
-        ui.activeAthletes.forEach { athlete ->
-            SwipeRow("Удалить", onSwipe = { vm.deleteSavedAthlete(athlete.bib) }) {
-                TextButton(onClick = { edit = athlete }, modifier = Modifier.fillMaxWidth()) {
-                    Text("${Cmd.pad(athlete.bib, 3)}  ${athlete.name}  ${athlete.details}", color = RaceColors.text)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AthleteCardPage(ui: UiState, vm: ConsoleViewModel, bib: Int, onBack: () -> Unit) {
-    val athlete = (ui.activeAthletes + ui.todayChecklist + ui.athletes).firstOrNull { it.bib == bib }
-    val mark = ru.fotofinish.splittime.protocol.TodayCaption.marks(
-        listOf(bib),
-        ui.results,
-        System.currentTimeMillis(),
-        vm.sessionBounds(),
-    )[bib]
-    val attempts = mark?.attempts.orEmpty()
-    val place = mark?.place
-    var goalOpen by remember { mutableStateOf(false) }
-    var goalText by remember { mutableStateOf("") }
-    InfoPage(athlete?.name?.ifEmpty { null } ?: "№ $bib", onBack) {
-        Text(athlete?.name?.ifBlank { null } ?: "№ ${Cmd.pad(bib, 3)}", color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-        athlete?.let { Text(it.details, color = RaceColors.secondary, fontSize = 13.sp) }
-        GroupedSection("Сегодня", inset = false) {
-            Text("Место", color = RaceColors.secondary, fontSize = 13.sp)
-            Text(place?.toString() ?: "—", color = RaceColors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Text("Цель", color = RaceColors.secondary, fontSize = 13.sp)
-            Text(vm.goalLineFor(bib).ifBlank { "не задана" }, color = RaceColors.text, fontSize = 17.sp, fontFamily = RaceType.face)
-            TextButton(onClick = { goalOpen = true }) { Text("Поставить цель на заезд", color = RaceColors.accent) }
-            Text("Ориентир по сезону", color = RaceColors.secondary, fontSize = 13.sp)
-            Text(vm.benchmarkLineFor(bib).ifBlank { "не выбран" }, color = RaceColors.text, fontSize = 15.sp)
-            vm.choicesFor(bib).forEach { choice ->
-                TextButton(onClick = { vm.setBenchmarkFor(bib, choice.bib) }) {
-                    Text(choice.label, color = RaceColors.accent, fontFamily = RaceType.face)
-                }
-            }
-            AttemptChart(AttemptSeries.times(attempts, bib), Modifier.height(70.dp))
-            if (attempts.isEmpty()) Text("Сегодня ещё не ехал", color = RaceColors.secondary)
-            attempts.forEachIndexed { index, row ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Попытка ${index + 1}", color = RaceColors.text, modifier = Modifier.weight(1f))
-                    DigitText(row.display, 18.sp, RaceColors.text)
-                }
-            }
-        }
-        GroupedSection("Прогресс по сезону", inset = false) {
-            val season = ui.results.filter { it.bib == bib && it.bib != Cmd.TRIAL_BIB }.mapNotNull { it.seconds }
-            val benchmark = vm.benchmarkLineFor(bib)
-            if (season.isEmpty()) {
-                Text(if (benchmark.isBlank()) ScreenCopy.SEASON_PICK else ScreenCopy.SEASON_NONE, color = RaceColors.secondary)
-            }
-            else Text("Лучшее ${TimeFormat.format(season.min())} · попыток ${season.size}", color = RaceColors.text, fontFamily = RaceType.face)
-        }
-    }
-    if (goalOpen) {
-        RaceSheet(onDismiss = { goalOpen = false }, title = "Цель") {
-            Field("Например 1:01.50", goalText, digits = true, decimal = true) { goalText = it }
-            TextButton(onClick = {
-                vm.setGoalFor(bib, goalText)
-                goalOpen = false
-            }) { Text("Сохранить", color = RaceColors.accent) }
-        }
-    }
 }
 
 /** Шапка вкладки без заголовка: только «?» слева, как на iPhone. */

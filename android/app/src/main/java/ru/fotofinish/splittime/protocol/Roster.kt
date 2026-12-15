@@ -61,6 +61,9 @@ data class SavedList(
     val athletes: List<Athlete> = emptyList(),
 )
 
+/** Предварительные списки для экрана и выбранный из них. */
+data class SavedLists(val all: List<SavedList> = emptyList(), val selected: String? = null)
+
 /** Пустой файл списка: те же столбцы, что шаблон iPhone. */
 object RosterTemplate {
     const val CSV = "\uFEFF№;Фамилия;Имя;Год;Пол;Разряд;Клуб;Группа\r\n"
@@ -293,7 +296,24 @@ class TodayRoster {
         order = orderNow
     }
 
+    /** Пример списка для демо-режима — с теми же номерами, что «Пример тренировки». */
+    fun addSample() {
+        val list = listOf(
+            Athlete(3, "Иванов", "Пётр", 2014, Gender.MALE, "II", "СШОР"),
+            Athlete(7, "Смирнов", "Артём", 2014, Gender.MALE, "III"),
+            Athlete(12, "Кузнецов", "Лев", 2014, Gender.MALE),
+            Athlete(15, "Петрова", "Анна", 2013, Gender.FEMALE, "I", "Ski&Board Liberty"),
+            Athlete(21, "Соколова", "Мария", 2013, Gender.FEMALE),
+            Athlete(24, "Волков", "Даниил", 2013, Gender.MALE, "II"),
+        )
+        val id = addSaved(SAMPLE_TITLE)
+        writeSaved(id, list, replace = true)
+        selectSaved(id)
+    }
+
     companion object {
+        const val SAMPLE_TITLE = "Пример (демо)"
+
         /**
          * Строка как в iOS `Roster.parse`: «номер; Фамилия; Имя; год; пол; разряд; клуб»
          * или через пробелы. Возвращает принятых и число отброшенных строк с номером.

@@ -24,6 +24,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -225,6 +226,8 @@ fun IosBar(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     // Заголовок по центру экрана, а если там не помещается — по центру между кнопками (как в iOS 26).
+    // Длинный заголовок сначала немного уменьшается и только потом обрезается.
+    var scale by androidx.compose.runtime.remember(title) { androidx.compose.runtime.mutableFloatStateOf(1f) }
     androidx.compose.ui.layout.Layout(
         content = {
             Box { if (leading != null) leading() }
@@ -232,11 +235,12 @@ fun IosBar(
             Text(
                 title,
                 color = RaceColors.text,
-                fontSize = 17.sp,
+                fontSize = (17 * scale).sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (it.hasVisualOverflow && scale > 0.8f) scale -= 0.05f },
             )
         },
         modifier = Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 16.dp),

@@ -303,7 +303,7 @@ data class UiState(
     val trainingEnded: Long? = null,
     val rosterTitle: String = "На сегодня",
     val rosterSource: String = "today",
-    val savedLists: List<String> = emptyList(),
+    val savedLists: ru.fotofinish.splittime.protocol.SavedLists = ru.fotofinish.splittime.protocol.SavedLists(),
     val activeAthletes: List<Athlete> = emptyList(),
     val pageOpens: Int = 0,
     val coachCode: String = "",
@@ -2025,10 +2025,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             trainingEnded = endedAt(),
             rosterTitle = screenText(roster.activeTitle()),
             rosterSource = if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED) "saved" else "today",
-            savedLists = roster.saved.map { list ->
-                val mark = if (list.id == roster.selectedSaved) "1" else "0"
-                "${list.id}|${list.title}|${list.athletes.size}|$mark"
-            },
+            savedLists = ru.fotofinish.splittime.protocol.SavedLists(roster.saved.toList(), roster.selectedSaved),
             activeAthletes = roster.activePeople(),
             pageOpens = pageOpens,
             coachCode = screenText(coachShortCode()),
@@ -2553,8 +2550,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         saveRace()
     }
 
-    fun saveSavedAthlete(athlete: ru.fotofinish.splittime.protocol.Athlete, previous: Int? = null) {
-        val id = roster.selectedSaved ?: return
+    fun saveSavedAthlete(id: String, athlete: ru.fotofinish.splittime.protocol.Athlete, previous: Int? = null) {
         val clean = athlete.trimmed()
         val current = roster.saved.firstOrNull { it.id == id }?.athletes.orEmpty()
             .filter { it.bib != clean.bib && it.bib != previous }
@@ -2563,13 +2559,40 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun deleteSavedAthlete(bib: Int) {
-        val id = roster.selectedSaved ?: return
+    fun deleteSavedAthlete(id: String, bib: Int) {
         val left = roster.saved.firstOrNull { it.id == id }?.athletes?.filter { it.bib != bib }.orEmpty()
         roster.writeSaved(id, left, replace = true)
         saveRoster()
         publish()
     }
+
+    /** Список из файла или вставки: в предварительный (`id`) или в общий. Отметки «на сегодня» не меняются. */
+    fun writeList(id: String?, list: List<ru.fotofinish.splittime.protocol.Athlete>, replace: Boolean) {
+        if (id != null) {
+            roster.writeSaved(id, list, replace)
+        } else {
+            if (replace) roster.master.clear()
+            roster.writeMaster(list)
+        }
+        saveRoster()
+        publish()
+    }
+
+    fun renameSavedList(id: String, title: String) {
+        val index = roster.saved.indexOfFirst { it.id == id }
+        if (index < 0) return
+        roster.saved[index] = roster.saved[index].copy(title = title)
+        saveRoster()
+        publish()
+    }
+
+    fun addSampleList() {
+        roster.addSample()
+        saveRoster()
+        publish()
+    }
+
+    fun benchmarkRefs(): Map<Int, Int> = benchmarks.all()
 
     /** Правка чужой сессии уходит на стартовый телефон по сети моста. */
     fun sendWatchedEdit(sessionUrl: String, edit: FinishEdit, done: (String) -> Unit) {
@@ -2601,8 +2624,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun useSavedList(id: String) {
-        roster.selectSaved(id)
+    fun useSavedList(id: String?) {
+        if (id == null) roster.selectedSaved = null else roster.selectSaved(id)
         saveRoster()
         publish()
     }

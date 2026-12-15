@@ -267,19 +267,19 @@ fun GapSparkline(values: List<Double>, modifier: Modifier = Modifier) {
     val hi = maxOf(0.0, values.max()).coerceAtLeast(lo + 0.01)
     Canvas(modifier) {
         val span = (hi - lo).toFloat()
-        fun y(v: Double) = 4f + ((v - lo) / span).toFloat() * (size.height - 8f)
+        fun y(v: Double) = 4.dp.toPx() + ((v - lo) / span).toFloat() * (size.height - 8.dp.toPx())
         fun x(i: Int) = i * size.width / (values.size - 1).coerceAtLeast(1)
         val y0 = y(0.0)
         drawLine(
             RaceColors.secondary.copy(alpha = 0.6f),
             Offset(0f, y0),
             Offset(size.width, y0),
-            strokeWidth = 2f,
-            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+            strokeWidth = 1.dp.toPx(),
+            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
         )
         val pts = values.indices.map { Offset(x(it), y(values[it])) }
-        for (i in 0 until pts.lastIndex) drawLine(RaceColors.accent, pts[i], pts[i + 1], strokeWidth = 4f, cap = StrokeCap.Round)
-        pts.forEach { drawCircle(RaceColors.accent, 4f, it) }
+        for (i in 0 until pts.lastIndex) drawLine(RaceColors.accent, pts[i], pts[i + 1], strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
+        pts.forEach { drawCircle(RaceColors.accent, 3.dp.toPx(), it) }
     }
 }
 
@@ -453,60 +453,6 @@ fun AthleteComparePanel(rows: List<AthleteCompare.Row>, lines: List<Pair<String,
             SectionLabel(ProtocolMenu.CHART)
             MultiAttemptChart(lines)
             Text(ProtocolMenu.CHART_NOTE, color = RaceColors.secondary, fontSize = 11.sp)
-        }
-    }
-}
-
-@Composable
-fun AthleteEditor(
-    athlete: Athlete,
-    onCancel: () -> Unit,
-    onSave: (Athlete) -> Unit,
-    title: String = "Спортсмен",
-    taken: Set<Int> = emptySet(),
-) {
-    var bib by remember { mutableStateOf(athlete.bib.toString()) }
-    var last by remember { mutableStateOf(athlete.lastName) }
-    var first by remember { mutableStateOf(athlete.firstName) }
-    var year by remember { mutableStateOf(if (athlete.birthYear == 0) "" else athlete.birthYear.toString()) }
-    var gender by remember { mutableStateOf(athlete.gender) }
-    var rank by remember { mutableStateOf(athlete.rank) }
-    var club by remember { mutableStateOf(athlete.club) }
-    var problem by remember { mutableStateOf("") }
-    val ranks = listOf("", "МСМК", "МС", "КМС", "I", "II", "III", "I юн.", "II юн.", "III юн.")
-    val rankOptions = if (rank.isNotBlank() && rank !in ranks) ranks + rank else ranks
-    RaceSheet(onDismiss = onCancel, title = title) {
-        Text("Обязательно", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Field("Номер", bib, number = true, digits = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
-        Field("Фамилия", last) { last = it }
-        Field("Имя", first) { first = it }
-        Field("Год", year, number = true) { year = it.filter { ch -> ch.isDigit() }.take(4) }
-        Segmented(listOf("Мужской", "Женский"), if (gender == Gender.FEMALE) "Женский" else "Мужской") { pick ->
-            gender = if (pick == "Женский") Gender.FEMALE else Gender.MALE
-        }
-        Text("Необязательно", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text("Разряд", color = RaceColors.secondary, fontSize = 13.sp)
-        rankOptions.chunked(4).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { item ->
-                    TextButton(onClick = { rank = item }) {
-                        Text(item.ifBlank { "нет" }, color = if (rank == item) RaceColors.accent else RaceColors.text)
-                    }
-                }
-            }
-        }
-        Field("Клуб", club) { club = it }
-        if (problem.isNotEmpty()) Text(problem, color = RaceColors.wait, fontSize = 13.sp)
-        Row {
-            TextButton(onClick = onCancel) { Text("Отмена", color = RaceColors.secondary, fontSize = 17.sp) }
-            TextButton(onClick = {
-                problem = ru.fotofinish.splittime.protocol.AthleteForm.problem(bib, last, first, year, taken).orEmpty()
-                val number = bib.toIntOrNull()
-                val born = year.toIntOrNull()
-                if (problem.isEmpty() && number != null && born != null) {
-                    onSave(athlete.copy(bib = number, lastName = last.trim(), firstName = first.trim(), birthYear = born, gender = gender, rank = rank.trim(), club = club.trim()))
-                }
-            }) { Text("Сохранить", color = RaceColors.accent, fontSize = 17.sp) }
         }
     }
 }
@@ -791,18 +737,7 @@ fun StartListFileButton(onTable: (String, StartListBook.Preview) -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@rememberLauncherForActivityResult
         val name = uri.lastPathSegment ?: "start-list"
-        val table = if (name.endsWith(".xlsx", true) || bytes.size > 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
-            StartListBook.rows(bytes)
-        } else {
-            bytes.toString(Charsets.UTF_8).lineSequence().map { line ->
-                when {
-                    line.contains(';') -> line.split(';')
-                    line.contains('\t') -> line.split('\t')
-                    line.contains(',') -> line.split(',')
-                    else -> line.split(' ')
-                }.map { it.trim() }
-            }.toList()
-        }
+        val table = runCatching { StartListBook.table(bytes) }.getOrDefault(emptyList())
         onTable(name, StartListBook.preview(table))
     }
     SmallAction("Импорт из Excel или CSV…", RaceColors.cardHi, Modifier.fillMaxWidth()) { pick.launch("*/*") }

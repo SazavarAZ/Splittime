@@ -268,49 +268,96 @@ object StartListBook {
         val body = if (headerAt >= 0) table.drop(headerAt + 1) else table
         val columns = if (headerAt >= 0) table[headerAt] else emptyList()
         val years = Athlete.validYears(year)
+        // Без заголовков — как вставка: номер; фамилия; имя; год; пол; разряд; клуб.
+        if (headerAt < 0) {
+            map = mapOf(Field.BIB to 0, Field.LAST to 1, Field.FIRST to 2, Field.YEAR to 3, Field.GENDER to 4, Field.RANK to 5, Field.CLUB to 6)
+        }
+        val first = headerAt + 2
         val used = taken.toMutableSet()
-        val athletes = ArrayList<Athlete>()
+        val inFile = HashSet<Int>()
         val skipped = ArrayList<String>()
+        data class Draft(val athlete: Athlete, val line: Int, val bib: Int?, val guess: Boolean)
+        val drafts = ArrayList<Draft>()
+        body.forEachIndexed { offset, row ->
+            fun cell(field: Field) = map[field]?.let { row.getOrNull(it) }.orEmpty().trim()
+            fun split(text: String): Pair<String, String> {
+                // Отчество в список не идёт.
+                val parts = text.split(' ', '\u00A0').filter { it.isNotBlank() }
+                return parts.firstOrNull().orEmpty() to parts.getOrNull(1).orEmpty()
+            }
+            val line = first + offset
+            var last = cell(Field.LAST)
+            var name = cell(Field.FIRST)
+            if (map.containsKey(Field.FIO)) {
+                val (l, f) = split(cell(Field.FIO))
+                if (last.isEmpty()) last = l
+                if (name.isEmpty()) name = f
+            } else if (name.isEmpty() && last.contains(" ")) {
+                val (l, f) = split(last)
+                last = l
+                name = f
+            }
+            if (last.isEmpty() && name.isEmpty()) return@forEachIndexed
+            val born = yearOf(cell(Field.YEAR), years)
+            if (born == null) {
+                skipped += "Строка $line: $last $name — нет года рождения"
+                return@forEachIndexed
+            }
+            if (name.isEmpty()) {
+                skipped += "Строка $line: $last — нет имени"
+                return@forEachIndexed
+            }
+            val gender = genderOf(cell(Field.GENDER)) ?: genderOf(cell(Field.GROUP))
+            // Номер из файла остаётся: тот же номер в списке — это обновление карточки. Повтор в файле — без номера.
+            val bib = bibOf(cell(Field.BIB))?.takeIf { it in 1..998 && inFile.add(it) }
+            if (bib != null) used += bib
+            drafts += Draft(
+                Athlete(bib ?: 0, last, name, born, gender ?: genderByLastName(last), cell(Field.RANK), cell(Field.CLUB)).trimmed(),
+                line, bib, gender == null,
+            )
+        }
+        // Свободные номера — после всех строк, чтобы не занять номер, который стоит в файле ниже.
+        val athletes = ArrayList<Athlete>()
         val guessed = ArrayList<Int>()
         val assigned = ArrayList<Int>()
-        for (row in body) {
-            if (row.all { it.isBlank() }) continue
-            fun cell(field: Field) = map[field]?.let { row.getOrNull(it).orEmpty() }.orEmpty()
-            val fio = cell(Field.FIO).ifBlank { listOf(cell(Field.LAST), cell(Field.FIRST)).filter { it.isNotBlank() }.joinToString(" ") }
-            val parts = fio.split(" ").filter { it.isNotBlank() }
-            val last = parts.getOrNull(0).orEmpty()
-            val first = parts.getOrNull(1).orEmpty()
-            if (last.isBlank() || first.isBlank()) {
-                skipped += "Нет фамилии и имени: ${row.joinToString(" ")}"
-                continue
-            }
-            val born = yearOf(cell(Field.YEAR).ifBlank { row.getOrNull(3).orEmpty() }, years)
-            if (born == null) {
-                skipped += "Нет года: $last $first"
-                continue
-            }
-            var gender = Gender.parse(cell(Field.GENDER).ifBlank { row.getOrNull(4).orEmpty() })
-            var guess = false
-            if (gender == null) {
-                gender = genderByLastName(last)
-                guess = true
-            }
-            var bib = bibOf(cell(Field.BIB).ifBlank { if (map.isEmpty()) row.getOrNull(0).orEmpty() else "" })
-            var gave = false
-            if (bib == null || bib in used || bib !in 1..998) {
-                bib = (1..998).firstOrNull { it !in used }
-                gave = bib != null
-            }
+        for (draft in drafts) {
+            val bib = draft.bib ?: (1..998).firstOrNull { it !in used }
             if (bib == null) {
-                skipped += "Нет свободного номера: $last $first"
+                skipped += "Строка ${draft.line}: свободных номеров не осталось"
                 continue
             }
             used += bib
-            if (gave) assigned += bib
-            if (guess) guessed += bib
-            athletes += Athlete(bib, last, first, born, gender, cell(Field.RANK), cell(Field.CLUB)).trimmed()
+            if (draft.bib == null) assigned += bib
+            if (draft.guess) guessed += bib
+            athletes += draft.athlete.copy(bib = bib)
         }
         return Preview(athletes, columns, skipped, guessed, assigned)
+    }
+
+    /** «девушки 2014», «юноши», «М» → пол. */
+    private fun genderOf(raw: String): Gender? {
+        val text = raw.trim().lowercase()
+        if (listOf("жен", "дев", "girl", "women", "woman", "female", "lady", "ladies").any { it in text }) return Gender.FEMALE
+        if (listOf("муж", "мал", "юнош", "boy", "men", "man", "male").any { it in text }) return Gender.MALE
+        return Gender.parse(text)
+    }
+
+    /** Строки файла: .xlsx или текст. Русский Excel пишет CSV и в UTF-8, и в Windows-1251. */
+    fun table(bytes: ByteArray): List<List<String>> {
+        if (bytes.size > 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) return rows(bytes)
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            bytes.toString(java.nio.charset.Charset.forName("windows-1251"))
+        }
+        return text.removePrefix("\uFEFF").lineSequence().map { line ->
+            when {
+                line.contains(';') -> line.split(';')
+                line.contains('\t') -> line.split('\t')
+                line.contains(',') -> line.split(',')
+                else -> line.split(' ')
+            }.map { it.trim() }
+        }.toList()
     }
 
     fun rows(xlsx: ByteArray): List<List<String>> {
