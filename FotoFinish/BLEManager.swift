@@ -13,9 +13,152 @@ struct DiscoveredDevice: Identifiable, Equatable {
 struct LogLine: Identifiable {
     enum Kind { case sent, received, info, error }
     let id = UUID()
-    let date = Date()
+    let date: Date
     let kind: Kind
     let text: String
+
+    init(date: Date = Date(), kind: Kind, text: String) {
+        self.date = date
+        self.kind = kind
+        self.text = text
+    }
+}
+
+/// Журнал терминала по дням в «Документах». Файл есть только у дня, когда приложение писало строки.
+struct SessionLog {
+    var folder: URL
+
+    static func documents() -> SessionLog {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return SessionLog(folder: base.appendingPathComponent("session-log", isDirectory: true))
+    }
+
+    func key(_ date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    func file(_ day: String) -> URL { folder.appendingPathComponent(day + ".txt") }
+
+    func hasEntries(on date: Date) -> Bool { io.sync { fileSize(file(key(date))) > 0 } }
+
+    /// Дни с непустым файлом, новые сверху. Дней без запуска нет.
+    func days() -> [String] {
+        io.sync {
+            let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+            return urls.compactMap { url -> String? in
+                guard url.pathExtension == "txt" else { return nil }
+                let day = url.deletingPathExtension().lastPathComponent
+                guard day.count == 10, fileSize(url) > 0 else { return nil }
+                return day
+            }.sorted(by: >)
+        }
+    }
+
+    func text(day: String) -> String { io.sync { read(day) } }
+
+    func tail(day: String, maxLines: Int) -> [LogLine] {
+        io.sync {
+            let rows = read(day).split(separator: "\n", omittingEmptySubsequences: true)
+            return rows.suffix(maxLines).compactMap { Self.parse(String($0), day: day) }
+        }
+    }
+
+    func append(_ line: LogLine) {
+        io.sync {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = file(key(line.date))
+            let row = (Self.format(line) + "\n").data(using: .utf8) ?? Data()
+            if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                try? handle.seekToEnd()
+                try? handle.write(contentsOf: row)
+            } else {
+                try? row.write(to: url)
+            }
+        }
+    }
+
+    private func read(_ day: String) -> String {
+        (try? String(contentsOf: file(day), encoding: .utf8)) ?? ""
+    }
+
+    /// Копия дня во временный файл для «Поделиться». Пустой день не отдаём.
+    func export(day: String) -> URL? {
+        let body = text(day: day)
+        guard !body.isEmpty else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Журнал_\(day).txt")
+        guard (try? body.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
+        return url
+    }
+
+    static func title(_ day: String) -> String {
+        guard let date = dayStamp.date(from: day) else { return day }
+        return dayTitle.string(from: date)
+    }
+
+    static func format(_ line: LogLine) -> String {
+        let mark: String
+        switch line.kind {
+        case .sent: mark = "→"
+        case .received: mark = "←"
+        case .info: mark = "•"
+        case .error: mark = "!"
+        }
+        return "\(clock.string(from: line.date)) \(mark) \(line.text.replacingOccurrences(of: "\n", with: " "))"
+    }
+
+    static func parse(_ row: String, day: String) -> LogLine? {
+        guard row.count > 14 else { return nil }
+        let time = String(row.prefix(12))
+        let rest = row.dropFirst(13)
+        guard let gap = rest.firstIndex(of: " ") else { return nil }
+        let kind: LogLine.Kind
+        switch String(rest[..<gap]) {
+        case "→": kind = .sent
+        case "←": kind = .received
+        case "•": kind = .info
+        case "!": kind = .error
+        default: return nil
+        }
+        let text = String(rest[rest.index(after: gap)...])
+        return LogLine(date: stamp.date(from: day + " " + time) ?? Date(), kind: kind, text: text)
+    }
+
+    private func fileSize(_ url: URL) -> Int {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    }
+
+    private let io = DispatchQueue(label: "ru.fotofinish.session-log")
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+    private static let stamp: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return f
+    }()
+    private static let dayStamp: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private static let dayTitle: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "d MMMM yyyy"
+        return f
+    }()
 }
 
 enum LineEnding: String, CaseIterable, Identifiable {
@@ -65,6 +208,7 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var devices: [DiscoveredDevice] = []
     @Published private(set) var status: LinkStatus = .disconnected
     @Published private(set) var log: [LogLine] = []
+    private let sessionLog = SessionLog.documents()
     @Published private(set) var lastReceived: String = ""
     @Published private(set) var recentReceived: [String] = []
 
@@ -1150,6 +1294,8 @@ final class BLEManager: NSObject, ObservableObject {
         linkKind = LinkKind(rawValue: defaults.string(forKey: Keys.linkKind) ?? "") ?? .wifi
         wifiHost = defaults.string(forKey: Keys.wifiHost) ?? WiFiLink.defaultHost
         super.init()
+        log = sessionLog.tail(day: sessionLog.key(Date()), maxLines: 1000)
+        addLog(.info, "приложение запущено")
         central = CBCentralManager(delegate: self, queue: .main,
                                    options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restoreID])
         // К мосту по Wi-Fi подключаемся всегда: переключатель «Автоподключение к последнему датчику»
@@ -1692,37 +1838,15 @@ final class BLEManager: NSObject, ObservableObject {
         if let pw, !pw.isEmpty { Keychain.save(pw, account: ownerPasswordAccount) } else { Keychain.delete(ownerPasswordAccount) }
     }
 
+    /// Экран терминала. Сохранённый день на диске не трогаем.
     func clearLog() {
         log.removeAll()
     }
 
-    var logText: String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss.SSS"
-        return log.map { line in
-            let arrow: String
-            switch line.kind {
-            case .sent: arrow = "→"
-            case .received: arrow = "←"
-            case .info: arrow = "•"
-            case .error: arrow = "!"
-            }
-            return "\(f.string(from: line.date)) \(arrow) \(line.text)"
-        }.joined(separator: "\n")
-    }
+    func hasSavedLog(on date: Date = Date()) -> Bool { sessionLog.hasEntries(on: date) }
 
-    /// Журнал во временный файл для «Поделиться».
-    func exportLog() -> URL? {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd_HH-mm"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Журнал_\(f.string(from: Date())).txt")
-        do {
-            try logText.write(to: url, atomically: true, encoding: .utf8)
-            return url
-        } catch {
-            return nil
-        }
-    }
+    /// Весь день, не только хвост на экране.
+    func exportLog(on date: Date = Date()) -> URL? { sessionLog.export(day: sessionLog.key(date)) }
 
     static func maskSecrets(_ text: String) -> String {
         let lower = text.lowercased()
@@ -1775,8 +1899,10 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     fileprivate func addLog(_ kind: LogLine.Kind, _ text: String) {
-        log.append(LogLine(kind: kind, text: text))
+        let line = LogLine(kind: kind, text: text)
+        log.append(line)
         if log.count > 1000 { log.removeFirst(log.count - 1000) }
+        sessionLog.append(line)
     }
 
     private func markBridgeScanning() {

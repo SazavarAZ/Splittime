@@ -5700,3 +5700,48 @@ final class RaceJudgementTests: XCTestCase {
         XCTAssertFalse(check.absorb("Start 1"))
     }
 }
+
+final class SessionLogTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUp() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func testOnlyDaysTheAppWrote() throws {
+        let store = SessionLog(folder: folder)
+        XCTAssertTrue(store.days().isEmpty)
+        XCTAssertNil(store.export(day: "2026-12-15"))
+        var c = DateComponents()
+        c.calendar = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone.current
+        c.year = 2026; c.month = 12; c.day = 15; c.hour = 10; c.minute = 0; c.second = 1
+        let day = c.date!
+        let earlier = c.calendar!.date(byAdding: .day, value: -1, to: day)!
+        store.append(LogLine(date: day, kind: .info, text: "приложение запущено"))
+        store.append(LogLine(date: day.addingTimeInterval(3), kind: .error, text: "Связь\nпотеряна"))
+        store.append(LogLine(date: earlier, kind: .sent, text: "#T"))
+        FileManager.default.createFile(atPath: store.file("2026-01-01").path, contents: Data())
+        XCTAssertEqual(store.days(), [store.key(day), store.key(earlier)])
+        XCTAssertFalse(store.days().contains("2026-01-01"))
+        XCTAssertTrue(store.text(day: store.key(day)).contains("приложение запущено"))
+        XCTAssertTrue(store.text(day: store.key(day)).contains("Связь потеряна"))
+        XCTAssertFalse(store.text(day: store.key(day)).contains("\nпотеряна"))
+        let tail = store.tail(day: store.key(day), maxLines: 1)
+        XCTAssertEqual(tail.count, 1)
+        XCTAssertEqual(tail[0].kind, .error)
+        XCTAssertEqual(tail[0].text, "Связь потеряна")
+        let sent = store.tail(day: store.key(earlier), maxLines: 1)
+        XCTAssertEqual(sent.first?.kind, .sent)
+        XCTAssertEqual(sent.first?.text, "#T")
+        let url = try XCTUnwrap(store.export(day: store.key(day)))
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), store.text(day: store.key(day)))
+        XCTAssertTrue(store.hasEntries(on: day))
+        XCTAssertFalse(store.hasEntries(on: c.calendar!.date(byAdding: .day, value: 1, to: day)!))
+    }
+}
