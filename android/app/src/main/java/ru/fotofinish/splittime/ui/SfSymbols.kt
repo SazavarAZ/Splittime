@@ -171,6 +171,10 @@ object SfSymbols {
 
         // Действия и навигация
         "plus" to "add",
+        "minus" to "remove",
+        "chevron.up.chevron.down" to "unfold_more",
+        "flag.fill" to "flag",
+        "list.bullet" to "format_list_bulleted",
         "plus.circle" to "add_circle",
         "plus.circle.fill" to "add_circle",
         "trash" to "delete",

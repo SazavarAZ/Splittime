@@ -111,6 +111,7 @@ import ru.fotofinish.splittime.protocol.YandexDiskApi
 import ru.fotofinish.splittime.protocol.ModeInfo
 import ru.fotofinish.splittime.protocol.MoreBack
 import ru.fotofinish.splittime.protocol.HubMenu
+import ru.fotofinish.splittime.protocol.MenuRow
 import ru.fotofinish.splittime.protocol.MoreMenu
 import ru.fotofinish.splittime.protocol.SettingsMenu
 import ru.fotofinish.splittime.protocol.StartTools
@@ -186,7 +187,11 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         if (!ui.observer) joinSeen = false
     }
     var hubOpen by remember { mutableStateOf(false) }
-    val openGuides = { hubOpen = true }
+    var hubStart by remember { mutableStateOf(listOf("hub")) }
+    val openGuides = {
+        hubStart = listOf("hub")
+        hubOpen = true
+    }
     var splash by remember { mutableStateOf(true) }
     var onboard by remember { mutableStateOf(vm.onboardingPending()) }
     if (splash) {
@@ -319,6 +324,11 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                     onShowTraining = { tab = JudgeTab.TRAIN.ordinal },
                     pending = morePending,
                     onPendingConsumed = { morePending = null },
+                    // Как hub.open(.settings): «Настройки» открываются внутри меню «?», «‹» ведёт в «Меню».
+                    onHub = { page ->
+                        hubStart = if (page == "hub") listOf("hub") else listOf("hub", page)
+                        hubOpen = true
+                    },
                 )
             }
         }
@@ -341,7 +351,7 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                         hubOpen = false
                         tab = JudgeTab.TRAIN.ordinal
                     },
-                    pending = listOf("hub"),
+                    pending = hubStart,
                     onPendingConsumed = {},
                     onHubDone = { hubOpen = false },
                 )
@@ -2118,6 +2128,7 @@ private fun MoreTabScreen(
     pending: List<String>?,
     onPendingConsumed: () -> Unit,
     onHubDone: (() -> Unit)? = null,
+    onHub: ((String) -> Unit)? = null,
 ) {
     val templateContext = androidx.compose.ui.platform.LocalContext.current
     var stack by remember { mutableStateOf(listOf<String>()) }
@@ -2133,21 +2144,28 @@ private fun MoreTabScreen(
     val hubRoot = page == "hub" && stack.size == 1 && onHubDone != null
     BackHandler(enabled = page != null) { if (hubRoot) onHubDone?.invoke() else goBack() }
     when {
-        page == null -> MoreHome(ui, ::push)
-        page == "settings" -> SettingsHome(ui.pultSeen, onBack = { goBack() }, ::push, sheet = true)
+        page == null -> if (onHubDone == null) MoreHome(ui) { id -> if ((id == "settings" || id == "hub") && onHub != null) onHub(id) else push(id) }
+        page == "settings" -> FormPage(onHubDone != null) { SettingsHome(ui, onBack = { goBack() }, ::push) }
+        SettingsTopics.title(page) != null -> FormPage(onHubDone != null) { SettingsTopicPage(page, ui, vm, onBack = { goBack() }, onNavigate = ::push) }
         page == "guides" -> GuidesPage(onBack = { goBack() }, onHelp = { push("help") })
         page.startsWith("guide:") -> GuidesPage(onBack = { goBack() }, initial = page.removePrefix("guide:"), onHelp = { push("help") })
-        page == "hub" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        page == "hub" -> Column(Modifier.fillMaxSize()) {
             InlineBar("Меню", onBack = if (hubRoot) null else ({ goBack() })) {
-                TextButton(onClick = { if (hubRoot) onHubDone?.invoke() else goBack() }) { Text("Готово", color = RaceColors.accent) }
+                BarCapsuleButton("Готово", { if (hubRoot) onHubDone?.invoke() else goBack() })
             }
-            HubMenu.tiles.forEach { row ->
-                val live = when (row.id) {
-                    "sensor", "connect" -> ui.sensorLine.ifBlank { row.subtitle }
-                    "parents" -> if (ui.shareUrl.isNotBlank()) "включена" else row.subtitle
-                    else -> row.subtitle
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                HubMenu.tiles.forEach { row ->
+                    val live = when (row.id) {
+                        "connect" -> when {
+                            ui.demo -> "Демо-режим · подключить мост и датчик"
+                            ui.linkReady -> "Подключено · мост, журнал, терминал"
+                            else -> row.subtitle
+                        }
+                        "parents" -> if (ui.lanOn && ui.shareUrl.isNotBlank()) "Страница для родителей включена · QR-код" else row.subtitle
+                        else -> row.subtitle
+                    }
+                    HubTile(row.title, live, row.symbol) { push(row.id) }
                 }
-                HubTile(row.title, live, row.symbol) { push(if (row.id == "settings") "settings" else row.id) }
             }
         }
         page == "stats" -> ProtocolScreen(ui, vm, title = "Статистика", onBack = { goBack() })
@@ -2199,8 +2217,7 @@ private fun MoreTabScreen(
             ui.banner?.let { Text(it, color = RaceColors.wait, fontWeight = FontWeight.SemiBold) }
             TrialStep(ui, vm, showArm = true)
         }
-        page == "readiness" -> InfoPage("Готовность", onBack = { goBack() }, sheet = true) {
-            TextButton(onClick = vm::refreshReadiness) { Text("Проверить всё", color = RaceColors.accent) }
+        page == "readiness" -> InfoPage("Готовность", onBack = { goBack() }, trailing = { BarCircleButton("arrow.clockwise", vm::refreshReadiness, RaceColors.accent) }) {
             ui.readiness.forEach { CheckRow(it, vm) }
         }
         page == "today" -> SheetPage(onDismiss = { goBack() }) {
@@ -2233,7 +2250,14 @@ private fun MoreTabScreen(
         }
         else -> {
             Column(Modifier.fillMaxSize()) {
-                TextButton(onClick = { goBack() }) { Text("Назад", color = RaceColors.accent) }
+                val title = when (page) {
+                    "connect" -> "Датчик"
+                    "pult" -> "Пульт"
+                    "parents" -> "Страница для родителей"
+                    "data-logo" -> "Логотип команды"
+                    else -> ""
+                }
+                InlineBar(title, onBack = { goBack() })
                 Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, page, ::push) }
             }
         }
@@ -2243,8 +2267,9 @@ private fun MoreTabScreen(
 @Composable
 private fun MoreHome(ui: UiState, onOpen: (String) -> Unit) {
     val tiles = MoreMenu.tiles(ui.pultSeen)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        InlineBar("Ещё", onGuides = { onOpen("hub") })
+    Column(Modifier.fillMaxSize()) {
+    InlineBar("Ещё", onGuides = { onOpen("hub") })
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         tiles.filter { it.wide }.forEach { row ->
             WideTile(row.title, moreSubtitle(ui, row.id, row.subtitle), row.symbol) { onOpen(row.id) }
         }
@@ -2258,6 +2283,7 @@ private fun MoreHome(ui: UiState, onOpen: (String) -> Unit) {
             }
         }
     }
+    }
 }
 
 private fun moreSubtitle(ui: UiState, id: String, fallback: String): String = when (id) {
@@ -2266,39 +2292,37 @@ private fun moreSubtitle(ui: UiState, id: String, fallback: String): String = wh
     else -> fallback
 }
 
+/** Список настроек — Form: в листе «?» фон и карточки «приподняты», как у листов iPhone. */
 @Composable
-private fun SettingsHome(pultSeen: Boolean, onBack: () -> Unit, onOpen: (String) -> Unit, sheet: Boolean = false) {
-    val body: @Composable ColumnScope.() -> Unit = {
-        GroupedSection(
-            "До тренировки",
-            "Связь с мостом, датчики, табло, часы, режим гонки и списки. Команды из «Мост», «Датчик» и «Часы» уходят на подключённое оборудование.",
-            inset = !sheet,
-        ) {
-            SettingsMenu.before().forEachIndexed { index, row ->
-                if (index > 0) GroupDivider(58.dp)
-                SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) }
-            }
-        }
-        GroupedSection("Во время тренировки", inset = !sheet) {
-            SettingsMenu.during(pultSeen).forEachIndexed { index, row ->
-                if (index > 0) GroupDivider(58.dp)
-                SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) }
-            }
-        }
-        GroupedSection("После тренировки", "Протокол, Яндекс Диск, страница для родителей, копия данных.", inset = !sheet) {
-            SettingsMenu.after().forEachIndexed { index, row ->
-                if (index > 0) GroupDivider(58.dp)
-                SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
+private fun FormPage(inSheet: Boolean, content: @Composable () -> Unit) {
+    if (!inSheet) {
+        content()
+        return
     }
-    if (sheet) {
-        RaceSheet(onDismiss = onBack, title = "Настройки", dismissLabel = "Закрыть", expanded = true, content = body)
-    } else {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            InlineBar("Настройки", onBack = onBack)
-            body()
+    androidx.compose.runtime.CompositionLocalProvider(LocalElevated provides true) {
+        Box(Modifier.fillMaxSize().background(RaceColors.card, RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))) { content() }
+    }
+}
+
+@Composable
+private fun SettingsHome(ui: UiState, onBack: () -> Unit, onOpen: (String) -> Unit) {
+    @Composable
+    fun rows(list: List<MenuRow>) = list.forEachIndexed { index, row ->
+        if (index > 0) GroupDivider(56.dp)
+        SettingsRow(row.title, row.subtitle, row.symbol) { onOpen(row.id) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        InlineBar("Настройки", onBack = onBack) { StatusBadge(ui) }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            GroupedSection(
+                "До тренировки",
+                "Связь с мостом, датчики, табло, часы, режим гонки и списки. Команды из «Мост», «Датчик» и «Часы» уходят на подключённое оборудование.",
+            ) { rows(SettingsMenu.before()) }
+            GroupedSection("Во время тренировки") { rows(SettingsMenu.during(ui.pultSeen)) }
+            GroupedSection("После тренировки", "Протокол, Яндекс Диск, страница для родителей, копия данных.") { rows(SettingsMenu.after()) }
         }
     }
 }
@@ -2309,6 +2333,7 @@ internal fun InfoPage(
     onBack: () -> Unit,
     sheet: Boolean = false,
     dismiss: String = "Закрыть",
+    trailing: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (sheet) {
@@ -2316,7 +2341,7 @@ internal fun InfoPage(
         return
     }
     Column(Modifier.fillMaxSize()) {
-        InlineBar(title, onBack = onBack)
+        InlineBar(title, onBack = onBack, trailing = trailing)
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2694,29 +2719,6 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
             if (ui.logoCustom) SmallAction("Вернуть встроенный логотип", RaceColors.worst) { vm.resetLogo() }
             if (ui.logoFailed) Text("Не удалось прочитать картинку — выберите другую.", color = RaceColors.wait, fontSize = 13.sp)
         }
-        if (topic == "phone") Section("Телефон") {
-            Text("Где стоит этот телефон. Роли «Я на старте», «Я на финише» и «Я смотрю» выбираются на вкладке «Тренировка».", color = RaceColors.secondary, fontSize = 13.sp)
-            Segmented(
-                listOf("На старте", "На финише"),
-                if (ui.role == PhoneRole.FINISH) "На финише" else "На старте",
-            ) { pick -> vm.setRole(if (pick == "На финише") PhoneRole.FINISH else PhoneRole.START) }
-            SwitchRow("Кнопка «Видео финиша»", ui.finishVideo) { vm.setFinishVideo(!ui.finishVideo) }
-        }
-        if (topic == "phone") Section("Оформление") {
-            Segmented(
-                ConsoleAppearance.entries.map { it.title },
-                ConsoleAppearance.entries.firstOrNull { it.storage == ui.appearance }?.title ?: ConsoleAppearance.entries.first().title,
-            ) { title ->
-                ConsoleAppearance.entries.firstOrNull { it.title == title }?.let(vm::setAppearance)
-            }
-            SwitchRow("Режим «В перчатках»", ui.gloves) { vm.setGloves(!ui.gloves) }
-            SwitchRow("Кнопки громкости: «+» СТАРТ, «−» сошёл", ui.volumeKeys) { vm.setVolumeKeys(!ui.volumeKeys) }
-            Text("«Снег» — для яркого солнца: чёрное на белом, крупные цифры, без серых подписей. Кнопки громкости работают на «Тренировке» во время тренировки: «+» — СТАРТ, «−» — окно «сошёл» для первого на трассе; громкость при этом не меняется. «В перчатках» — на «Тренировке» крупные клавиши и только номер, СТАРТ, кто на трассе и табло.", color = RaceColors.secondary, fontSize = 12.sp)
-        }
-        if (topic == "phone") Section("Экран блокировки") {
-            SwitchRow("На экране блокировки", ui.liveBoard) { vm.setLiveBoard(!ui.liveBoard) }
-            Text("Кто на трассе с бегущим временем и последний финиш с местом — на экране блокировки. Исчезает через 20 минут без стартов и финишей.", color = RaceColors.secondary, fontSize = 12.sp)
-        }
         if (topic == "connect") Section("Связь") {
             MenuCard("Терминал", "команды и ответы датчика") { onNavigate("terminal") }
             Text(ui.linkTitle, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
@@ -2751,35 +2753,6 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
                     TextButton(onClick = { vm.useFoundBridge(name) }) { Text(name, color = RaceColors.accent) }
                 }
             }
-        }
-        if (topic == "link") Section("Связь сейчас") {
-            Text(ui.linkTitle, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-            Text(ui.bridgeTitle, color = RaceColors.secondary, fontSize = 13.sp)
-        }
-        if (topic == "link") Section("Пароль моста") {
-            SettingHint("Установите пароль")
-            Field("Пароль моста", ui.password, password = true) { vm.setPassword(it) }
-            var owner by remember { mutableStateOf(vm.ownerPassword()) }
-            Field("Системный пароль владельца", owner, password = true) { owner = it }
-            SmallAction("Запомнить пароль в приложении", RaceColors.cardHi) { vm.setPassword(ui.password) }
-            SmallAction("Запомнить системный пароль", RaceColors.cardHi) { vm.setOwnerPassword(owner) }
-            Text("Не короче 6 символов. «Войти» запоминает пароль и шлёт @auth. «Сменить на мосту» — @setpass, запоминается после ответа моста. Снять пароль можно только по USB. Отвергнутый пароль сам больше не повторяется.", color = RaceColors.secondary, fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Войти", RaceColors.accent) { vm.login() }
-                SmallAction("Сменить на мосту", RaceColors.cardHi) { vm.setBridgePassword() }
-            }
-            if (ui.authFailed) Text("Мост не принял пароль", color = RaceColors.worst, fontSize = 13.sp)
-        }
-        if (topic == "link") Section("Связь") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LineEnding.entries.forEach { ending ->
-                    TextButton(onClick = { vm.setLineEnding(ending) }) {
-                        Text(ending.title, color = if (ui.lineEnding == ending) RaceColors.accent else RaceColors.secondary)
-                    }
-                }
-            }
-            SwitchRow("Автоподключение к последнему датчику", ui.autoReconnect) { vm.setAutoReconnect(!ui.autoReconnect) }
-            Text("Serial Bluetooth Terminal по умолчанию отправляет CR+LF. Если датчик не реагирует на команды, попробуйте другой вариант.", color = RaceColors.secondary, fontSize = 12.sp)
         }
         if (topic == "pult") Section("Связь") {
             Text(if (ui.pultOnline) "Пульт на связи" else "Пульт не на связи", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
@@ -2945,92 +2918,6 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
             }
             Text("Лента 58 или 80 мм: место, номер, имя и результат. Принтер выбирает окно печати Android.", color = RaceColors.secondary, fontSize = 12.sp)
         }
-        if (topic == "sound") Section("Голос") {
-            SwitchRow("Объявлять результат", ui.voiceOn) { vm.setVoice(!ui.voiceOn) }
-            if (ui.voiceOn) {
-                SwitchRow("Вызывать на старт (интервал)", ui.voiceCall) { vm.setVoiceCall(!ui.voiceCall) }
-                SmallAction("Проверить голос", RaceColors.cardHi) { vm.checkVoice() }
-            }
-            SwitchRow("Сигналы последних 5 секунд интервала", ui.intervalBeeps) { vm.setIntervalBeeps(!ui.intervalBeeps) }
-            Text("На финише телефон говорит номер, время до сотых и место. В соревновании с интервалом старта — «На старт номер 7» за 10 секунд и короткие сигналы.", color = RaceColors.secondary, fontSize = 12.sp)
-        }
-        if (topic == "sound") Section("Сигнал на финише") {
-            SwitchRow("Звук на финише", ui.finishSound) { vm.setFinishSound(!ui.finishSound) }
-            SwitchRow("Вибрация на финише", ui.finishVibration) { vm.setFinishVibration(!ui.finishVibration) }
-        }
-        if (topic == "data") Section("Результаты и данные") {
-            MenuCard("Страница, Яндекс Облако, Telegram", "QR-код, ссылка, канал") { onNavigate("parents") }
-            MenuCard("Как это работает", "Результаты для родителей") { onNavigate("guide:parents") }
-            Text("Яндекс Диск", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-                if (ui.diskSignedIn) {
-                    Text("Вход выполнен", color = RaceColors.best, fontWeight = FontWeight.SemiBold)
-                    SmallAction("Отправить на Яндекс Диск", RaceColors.accent) { vm.uploadToDisk() }
-                    SmallAction("Выйти из Яндекс Диска", RaceColors.worst) { vm.signOutDisk() }
-                } else {
-                    var diskClient by remember { mutableStateOf(ui.diskClient) }
-                    var diskToken by remember { mutableStateOf("") }
-                    Field("ClientID приложения с oauth.yandex.ru", diskClient) {
-                        diskClient = it
-                        vm.setDiskClient(it)
-                    }
-                    val login = vm.diskAuthorizeUrl()
-                    var diskPage by remember { mutableStateOf(false) }
-                    SmallAction("Войти в Яндекс Диск", if (login == null) RaceColors.cardHi else RaceColors.accent) {
-                        diskPage = login != null
-                    }
-                    if (diskPage && login != null) {
-                        Text("Вход открыт здесь. Токен с oauth.yandex.ru подставится сам, когда страница его покажет.", color = RaceColors.secondary, fontSize = 12.sp)
-                        androidx.compose.ui.viewinterop.AndroidView(
-                            factory = { ctx ->
-                                android.webkit.WebView(ctx).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    webViewClient = object : android.webkit.WebViewClient() {
-                                        override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                                            val found = YandexDiskApi.token(url.orEmpty())
-                                                ?: view?.url?.let { YandexDiskApi.token(it) }
-                                            if (found != null) {
-                                                vm.signInDisk(found)
-                                                diskPage = false
-                                            }
-                                        }
-                                    }
-                                    loadUrl(login)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().height(420.dp),
-                        )
-                    }
-                    Field("OAuth-токен", diskToken, password = true) { diskToken = it }
-                    SmallAction("Сохранить токен", RaceColors.cardHi) {
-                        val pasted = YandexDiskApi.token(diskToken) ?: diskToken
-                        vm.signInDisk(pasted)
-                        diskToken = ""
-                    }
-                }
-                if (ui.diskMessage.isNotEmpty()) Text(ui.diskMessage, color = RaceColors.secondary, fontSize = 13.sp)
-                Text(YandexDiskApi.FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
-                MenuCard(DataBackup.TITLE, "Сохранить копию и восстановить") { onNavigate("backup") }
-        }
-        if (topic == "data") Section("Логотип команды") {
-            val preview = remember(ui.logoStamp, ui.logoCustom) { vm.logoPreview() }
-            if (preview != null) {
-                Image(
-                    preview.asImageBitmap(),
-                    contentDescription = "Логотип команды",
-                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(Color.White),
-                    contentScale = ContentScale.Fit,
-                )
-            }
-            Text(if (ui.logoCustom) "Логотип: свой" else "Логотип: встроенный", color = RaceColors.text)
-            Text("В PDF-протоколах и на странице итога тренировки. Длинная сторона своего файла — не больше 600 точек.", color = RaceColors.secondary, fontSize = 12.sp)
-            val pickLogo = androidx.activity.compose.rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.GetContent(),
-            ) { uri -> if (uri != null) vm.setLogo(uri) }
-            SmallAction("Выбрать логотип из фото…", RaceColors.accent) { pickLogo.launch("image/*") }
-            if (ui.logoCustom) SmallAction("Вернуть встроенный логотип", RaceColors.worst) { vm.resetLogo() }
-            if (ui.logoFailed) Text("Не удалось прочитать картинку — выберите другую.", color = RaceColors.wait, fontSize = 13.sp)
-        }
         if (topic == "parents") Section("У трассы, без интернета") {
             SwitchRow("Страница в локальной сети", ui.lanOn) { vm.setLanPage(!ui.lanOn) }
             if (ui.localUrl.isNotBlank()) {
@@ -3094,110 +2981,6 @@ private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onN
             Text("Сейчас на странице", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
             Text(ui.competitionName.ifBlank { ui.variant.title }, color = RaceColors.text, fontWeight = FontWeight.Bold)
             Text("Результатов: ${ui.results.size}", color = RaceColors.secondary, fontSize = 13.sp)
-        }
-        if (topic == "race") Section("Гонка и спортсмены") {
-            MenuCard("Режим гонки", ui.variant.title) { onNavigate("modes") }
-            MenuCard("Списки спортсменов", "${ui.athletes.size} в эталоне") { onNavigate("roster") }
-        }
-        if (topic == "sensor") Section("Подключённый датчик") {
-            Text(ui.sensorLine.ifBlank { "Датчик ещё не ответил" }, color = RaceColors.text)
-            Text("Запрос ?z читает то, что сейчас в датчике. Кнопки ниже пишут в подключённый датчик.", color = RaceColors.secondary, fontSize = 12.sp)
-            SmallAction("Запросить настройки", RaceColors.accent) { vm.sendCommand(Cmd.query) }
-        }
-        if (topic == "sensor") Section("Система") {
-            IntField("Группа", ui.settings.group) { vm.updateSettings(ui.settings.copy(group = it)) }
-            SmallAction("Группа ${Cmd.group(ui.settings.group)}", RaceColors.cardHi) { vm.sendCommand(Cmd.group(ui.settings.group)) }
-            IntField("Номер датчика", ui.settings.sensorNum) { vm.updateSettings(ui.settings.copy(sensorNum = it)) }
-            IntField("Всего датчиков", ui.settings.sensorTotal) { vm.updateSettings(ui.settings.copy(sensorTotal = it)) }
-            SmallAction("Номер ${Cmd.sensorId(ui.settings.sensorNum, ui.settings.sensorTotal)}", RaceColors.cardHi) {
-                vm.sendCommand(Cmd.sensorId(ui.settings.sensorNum, ui.settings.sensorTotal))
-            }
-        }
-        if (topic == "sensor") Section("Табло") {
-            Text("Табло: 0 нет, 1 в конце, 2 в начале, 3 и там и там. «На оба датчика» пишет #b стартовому, переключает мост на финишный и возвращает.", color = RaceColors.secondary, fontSize = 12.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Табло", color = RaceColors.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                SettingHint("Штатное табло системы")
-            }
-            IntField("Табло (0–3)", ui.settings.board) { vm.updateSettings(ui.settings.copy(board = it.coerceIn(0, 3))) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Табло ${Cmd.board(ui.settings.board)}", RaceColors.cardHi) { vm.sendCommand(Cmd.board(ui.settings.board)) }
-                SmallAction("На оба датчика", RaceColors.accent) { vm.applyScoreboard() }
-            }
-        }
-        if (topic == "sensor") Section("Режим работы") {
-            if (ui.variant == RaceVariant.SHORT_TRACK || ui.sensorMode == 2) {
-                Text("Для шорт-трека датчик должен быть один: отправьте #i1-1 и задайте время показа результата (#p).", color = RaceColors.wait, fontSize = 12.sp)
-                SmallAction("Сделать датчик единственным (#i1-1)", RaceColors.cardHi) { vm.sendCommand(Cmd.sensorId(1, 1)) }
-            }
-            TextButton(onClick = { vm.updateSettings(ui.settings.copy(auto = !ui.settings.auto)) }) {
-                Text(if (ui.settings.auto) "Подрежим: авто (#aa)" else "Подрежим: ручной (#ah)", color = RaceColors.text)
-            }
-            Text("Лыжи всегда включают ручной подрежим. Авто здесь — для «По времени», челнока и шорт-трека.", color = RaceColors.secondary, fontSize = 12.sp)
-            IntField("Отрезков челнока", ui.settings.segments) { vm.updateSettings(ui.settings.copy(segments = it.coerceIn(1, 99))) }
-            IntField("Показ результата, с", ui.settings.displayTime) { vm.updateSettings(ui.settings.copy(displayTime = it.coerceIn(1, 99))) }
-            TextButton(onClick = { vm.updateSettings(ui.settings.copy(splits = !ui.settings.splits)) }) {
-                Text(if (ui.settings.splits) "Промежуточные: время отрезков" else "Промежуточные: время от старта", color = RaceColors.text)
-            }
-        }
-        if (topic == "sensor") Section("Внешний сенсор") {
-            Text("Внешний сенсор", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-            ru.fotofinish.splittime.protocol.ExternalSensor.options.forEach { (code, title) ->
-                TextButton(onClick = { vm.updateSettings(ui.settings.copy(external = code)) }) {
-                    Text("${if (ui.settings.external == code) "● " else ""}$code. $title", color = if (ui.settings.external == code) RaceColors.accent else RaceColors.secondary, fontSize = 13.sp)
-                }
-            }
-            SmallAction("Сенсор ${Cmd.sensor(ui.settings.external)}", RaceColors.cardHi) { vm.sendCommand(Cmd.sensor(ui.settings.external)) }
-            TextButton(onClick = { vm.updateSettings(ui.settings.copy(contactsOpen = !ui.settings.contactsOpen)) }) {
-                Text(if (ui.settings.contactsOpen) "Контакты разомкнуты (#j1)" else "Контакты замкнуты (#j0)", color = RaceColors.text)
-            }
-            SmallAction(Cmd.contacts(ui.settings.contactsOpen), RaceColors.cardHi) { vm.sendCommand(Cmd.contacts(ui.settings.contactsOpen)) }
-        }
-        if (topic == "sensor") Section("Лидар") {
-            var lidar by remember { mutableStateOf(false) }
-            var width by remember { mutableStateOf(300) }
-            TextButton(onClick = { lidar = !lidar }) {
-                Text(if (lidar) "Лидар: включён" else "У меня версия с лидаром", color = RaceColors.text)
-            }
-            if (lidar) {
-                IntField("Ширина ворот, см", width) { width = it.coerceIn(10, 999) }
-                SmallAction("Ширина ${Cmd.width(width)}", RaceColors.cardHi) { vm.sendCommand(Cmd.width(width)) }
-            }
-            SmallAction("Отправить все настройки", RaceColors.accent, Modifier.fillMaxWidth()) {
-                vm.sendAllSettings(if (lidar) width else null)
-            }
-        }
-        if (topic == "service") Section("Подключённый датчик") {
-            Text(ui.sensorLine.ifBlank { "Датчик ещё не ответил" }, color = RaceColors.text)
-        }
-        if (topic == "service") Section("Дата и время") {
-            Text("Дата и время телефона уходят на стартовый датчик: #c, пауза, #d, на границе секунды #t. Если датчиков два — следом сверка #T и сброс.", color = RaceColors.secondary, fontSize = 12.sp)
-            SmallAction("Установить дату и время телефона", RaceColors.accent) { vm.sendClock() }
-        }
-        if (topic == "service") Section("Точность времени") {
-            var ppm by remember { mutableStateOf(vm.pref("clock.ppm")) }
-            Field("Поправка часов, ppm", ppm, decimal = true) { ppm = it }
-            SmallAction("Запомнить поправку", RaceColors.cardHi) { vm.setClockPpm(ppm) }
-        }
-        if (topic == "service") Section("Диагностика") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("Напряжение аккумулятора (#e)", RaceColors.cardHi) { vm.sendCommand(Cmd.battery) }
-                SmallAction("Версия", RaceColors.cardHi) { vm.sendCommand(Cmd.version) }
-                SmallAction("Радио", RaceColors.cardHi) { vm.sendCommand(Cmd.radio) }
-            }
-            ui.radio?.let { Text(it, color = RaceColors.text, fontSize = 13.sp) }
-        }
-        if (topic == "service") Section("Отчёты о сбоях") {
-            SmallAction(
-                if (ui.crashReports) "Отправлять отчёты о сбоях: включено" else "Отправлять отчёты о сбоях",
-                if (ui.crashReports) RaceColors.accent else RaceColors.cardHi,
-            ) { vm.setCrashReports(!ui.crashReports) }
-            SmallAction(
-                if (ui.crashTestSent) "Тестовый отчёт отправлен" else "Отправить тестовый отчёт",
-                if (ui.crashReports) RaceColors.cardHi else RaceColors.card,
-            ) { vm.sendCrashTest() }
-            Text(CrashReports.FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
-            Text("Отчёт уходит разработчику. Фамилии, номера, результаты и адреса запросов в него не попадают. Без интернета он лежит на телефоне.", color = RaceColors.secondary, fontSize = 12.sp)
         }
         if (topic == "connect") Section("Мост") {
             Text("Команды @scan, @connect, @status, @ver, @wifi, @diag, @bat вводятся в терминале и на датчик не пересылаются.", color = RaceColors.secondary, fontSize = 12.sp)

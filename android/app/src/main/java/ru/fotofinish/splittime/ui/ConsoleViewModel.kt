@@ -135,6 +135,9 @@ import java.util.Date
 import java.util.Locale
 import kotlin.random.Random
 
+/** Ответ датчика на служебную команду, как BLEManager.SensorAnswer на iPhone. */
+data class SensorAnswer(val command: String, val text: String, val isError: Boolean, val at: Long)
+
 data class UiState(
     val linkTitle: String = "Не подключено",
     val bridgeTitle: String = "Состояние моста уточняется…",
@@ -284,6 +287,10 @@ data class UiState(
     val pultResults: List<String> = emptyList(),
     val pultOnCourse: String = "",
     val sensorMode: Int? = null,
+    val sensorConfig: ru.fotofinish.splittime.protocol.SensorConfig? = null,
+    val sensorAnswers: List<SensorAnswer> = emptyList(),
+    val startMac: String = "",
+    val finishMac: String = "",
     val bracketHeats: List<String> = emptyList(),
     val bracketSize: Int = 8,
     val sensorBatteryLine: String = "",
@@ -921,18 +928,19 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         console.password = passwordDraft
         console.rejectedPassword = null
         savePrefs()
-        send("@auth ${console.password}")
+        if (console.password.isNotEmpty() && transportReady()) send("@auth ${console.password}")
         publish()
     }
 
-    fun setBridgePassword() {
+    fun setBridgePassword(owner: String = "") {
         if (passwordDraft.length < 6) {
             console.banner = "Пароль моста — не короче 6 символов"
             publish()
             return
         }
         pendingSetPass = passwordDraft
-        send("@setpass $passwordDraft")
+        val o = owner.trim()
+        send(if (o.isEmpty()) "@setpass $passwordDraft" else "@admin $o @setpass $passwordDraft")
         publish()
     }
 
@@ -1508,6 +1516,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             val reply = SensorReply.parse(line)
             if (reply is SensorReply.Radio) radioSamples += reply.rssi
         }
+        if (!burst) noteAnswer(line)
         val follow = console.ingest(line, burst)
         if (!console.pultOwnsStarts()) pultOverride = false
         maybeAutoRadio()
@@ -1519,6 +1528,25 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
         saveRace()
     }
+
+    private var sensorAnswers: List<SensorAnswer> = emptyList()
+    private var answerTo: Pair<String, Long>? = null
+
+    /** Ответ на команду за последние 8 с — для списка «Ответы датчика» в настройках. */
+    private fun noteAnswer(line: String) {
+        val (command, at) = answerTo ?: return
+        val now = System.currentTimeMillis()
+        if (now - at > 8_000 || line.startsWith("@")) return
+        val answer = SensorAnswers.of(line, command) ?: return
+        sensorAnswers = (listOf(SensorAnswer(command, answer.first, answer.second, now)) + sensorAnswers).take(12)
+    }
+
+    fun saveLidar(on: Boolean, width: Int) {
+        prefs.edit().putString("lidar.on", if (on) "1" else "0").putString("lidar.width", width.toString()).apply()
+    }
+
+    fun allSettingsCommands(lidarCm: Int?): List<String> =
+        SensorSetup.allCommands(console.modeCommands(), console.settings, lidarCm)
 
     private fun scheduleHandshake() {
         handshakeJob?.cancel()
@@ -1578,6 +1606,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (console.demo) {
             console.noteSent(text)
+            if (!text.startsWith("@")) answerTo = text to System.currentTimeMillis()
             demoRespond(text)
             return "Отправлено: $text"
         }
@@ -1602,6 +1631,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val ending = lineEnding().let { if (toBridge && it == LineEnding.NONE) "\r\n" else it.suffix }
         transportSend((text + ending).toByteArray())
         console.noteSent(text)
+        if (!toBridge) answerTo = text to System.currentTimeMillis()
         return "Отправлено: $text"
     }
 
@@ -1651,16 +1681,21 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                     demoRuns.removeFirstOrNull()?.job?.cancel()
                     console.ingest("DNF")
                 }
-                DemoSensor.Kind.BATTERY -> console.ingest("Vbat= 3.92")
-                DemoSensor.Kind.VERSION -> console.ingest("ver=3.3")
-                DemoSensor.Kind.QUERY -> console.ingest("z: !=0001_i=1-2_ver=3.3_b=0_Vbat=3.92_n=0_p=6_o=1_h=2_f=0_a=h")
-                DemoSensor.Kind.ID -> console.ingest(DemoSensor.ID_REPLY)
+                DemoSensor.Kind.BATTERY -> demoAnswer("Vbat= 3.92")
+                DemoSensor.Kind.VERSION -> demoAnswer("ver=3.3")
+                DemoSensor.Kind.QUERY -> demoAnswer("z: !=0001_i=1-2_ver=3.3_b=0_Vbat=3.92_n=0_p=6_o=1_h=2_f=0_a=h")
+                DemoSensor.Kind.ID -> demoAnswer(DemoSensor.ID_REPLY)
                 DemoSensor.Kind.BRIDGE -> console.ingest("@err в демо-режиме моста нет")
-                DemoSensor.Kind.OK -> console.ingest("Ok")
+                DemoSensor.Kind.OK -> demoAnswer("Ok")
             }
             publish()
             saveRace()
         }
+    }
+
+    private fun demoAnswer(line: String) {
+        noteAnswer(line)
+        console.ingest(line)
     }
 
     private fun cancelDemo() {
@@ -1895,6 +1930,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 if (console.pult.onCourse.isEmpty()) "" else console.pult.onCourse.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" },
             ),
             sensorMode = console.sensorConfig?.mode,
+            sensorConfig = console.sensorConfig,
+            sensorAnswers = sensorAnswers,
+            startMac = console.startMac.orEmpty(),
+            finishMac = console.finishMac.orEmpty(),
             sensorBatteryLine = screenText(
                 ru.fotofinish.splittime.protocol.SensorCharge.warning(
                     console.sensorBattery,

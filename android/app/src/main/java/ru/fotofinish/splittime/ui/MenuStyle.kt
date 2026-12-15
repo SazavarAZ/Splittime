@@ -232,12 +232,12 @@ fun WideTile(title: String, subtitle: String, symbol: String, onClick: () -> Uni
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { SymbolMark(symbol, box = 28.dp) }
-        Column(Modifier.weight(1f)) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { SymbolMark(symbol, box = 30.dp) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = RaceColors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, color = RaceColors.secondary, fontSize = 13.sp)
         }
-        Chevron()
+        SymbolMark("chevron.right", RaceColors.secondary, 17.dp)
     }
 }
 
@@ -280,7 +280,7 @@ fun HubTile(title: String, subtitle: String, symbol: String, onClick: () -> Unit
             Text(title, color = RaceColors.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(subtitle, color = RaceColors.secondary, fontSize = 15.sp)
         }
-        Chevron()
+        SymbolMark("chevron.right", RaceColors.secondary, 17.dp)
     }
 }
 
