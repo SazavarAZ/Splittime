@@ -15,6 +15,7 @@ object SfSymbols {
         "figure.skiing.downhill" to "downhill_skiing",
         "ski" to "downhill_skiing",
         "stopwatch" to "timer",
+        "timer" to "timer",
         "stopwatch.fill" to "timer",
         "timeTrial" to "timer",
         "arrow.left.arrow.right" to "swap_horiz",
@@ -179,6 +180,8 @@ object SfSymbols {
 
         // Действия и навигация
         "plus" to "add",
+        "minus.circle.fill" to "do_not_disturb_on",
+        "line.3.horizontal" to "menu",
         "minus" to "remove",
         "chevron.up.chevron.down" to "unfold_more",
         "flag.fill" to "flag",

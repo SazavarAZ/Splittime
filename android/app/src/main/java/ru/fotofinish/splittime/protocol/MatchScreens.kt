@@ -129,11 +129,6 @@ object BoardPool {
 
 /** Очередь старта соревнования: весь список или одна группа, по номерам. */
 object StartQueue {
-    const val LIST_TITLE = "Все спортсмены"
-
-    fun button(group: String?): String =
-        if (group.isNullOrBlank()) "Весь список «$LIST_TITLE»" else "Вся группа «$group»"
-
     fun fill(athletes: List<Athlete>, group: String?): List<Int> =
         athletes.filter { group.isNullOrBlank() || it.group == group }.map { it.bib }.distinct().sorted()
 

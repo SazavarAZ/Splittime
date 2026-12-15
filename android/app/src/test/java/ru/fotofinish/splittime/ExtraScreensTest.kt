@@ -12,7 +12,6 @@ import ru.fotofinish.splittime.protocol.FirstRun
 import ru.fotofinish.splittime.protocol.Gender
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.SessionCodes
-import ru.fotofinish.splittime.protocol.StartList
 import ru.fotofinish.splittime.protocol.TerminalBook
 import ru.fotofinish.splittime.protocol.TwoCoursesMerge
 import ru.fotofinish.splittime.protocol.WeatherNow
@@ -124,19 +123,6 @@ class ExtraScreensTest {
         assertEquals("Фальстарт", DsqReason.text("Фальстарт", 4, ""))
         assertNull(DsqReason.text("Другое", 0, "  "))
         assertEquals("Обгон", DsqReason.text("Другое", 0, " Обгон "))
-    }
-
-    @Test
-    fun startListKeepsTheFileOrderAndSkipsTheHeader() {
-        val text = """
-            №;Фамилия;Имя;Год;Пол
-            20;Прозоров;Петр;2012;М
-            11;Прозоров;Лев;2016;М
-            20;Прозоров;Петр;2012;М
-        """.trimIndent()
-        val bibs = StartList.athletes(text).map { it.bib }
-        assertEquals(listOf(20, 11), bibs)
-        assertEquals(Gender.MALE, StartList.athletes(text).first().gender)
     }
 
     private fun finish(id: Long, bib: Int?, seconds: Double, display: String = "", demo: Boolean = false) = ProtocolEntry(

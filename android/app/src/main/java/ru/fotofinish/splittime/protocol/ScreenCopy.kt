@@ -67,10 +67,7 @@ object ScreenCopy {
             if (it.endsWith(" ?") || it.endsWith("·?")) "Удалить попытку?" else it
         }
 
-    fun attemptAsk(body: String): Pair<String, String> {
-        val number = Regex("Попытка (\\d+)").find(body)?.groupValues?.getOrNull(1)
-        return if (number == null) "Начать попытку?" to "Начать" else "Начать попытку $number?" to "Начать попытку $number"
-    }
+    fun attemptAsk(run: Int): Pair<String, String> = "Начать попытку $run?" to "Начать попытку $run"
 
     /** Демо прячется, пока идёт тренировка, есть свежий результат или тренировка только что закончилась. */
     fun canShowSample(trainingOpen: Boolean, recentReal: Boolean, endedWithinWindow: Boolean) =

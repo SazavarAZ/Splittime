@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +24,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,21 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import ru.fotofinish.splittime.protocol.AthleteCompare
-import ru.fotofinish.splittime.protocol.ProtocolMenu
 import ru.fotofinish.splittime.protocol.countsOnBoard
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.DsqReason
 import ru.fotofinish.splittime.protocol.FirstRun
-import ru.fotofinish.splittime.protocol.ScoreboardPlace
 import ru.fotofinish.splittime.protocol.SessionCodes
-import ru.fotofinish.splittime.protocol.StartList
 import ru.fotofinish.splittime.protocol.TimeFormat
 import kotlinx.coroutines.delay
 
@@ -455,181 +447,6 @@ fun CoachQrPage(ui: UiState, onBack: () -> Unit) {
                 context.startActivity(Intent.createChooser(send, "Отправить ссылку тренерам"))
             }
         }
-    }
-}
-
-@Composable
-fun StartListPage(vm: ConsoleViewModel, group: String? = null, onBack: () -> Unit) {
-    val ui = vm.state.value
-    val people = (ui.activeAthletes + ui.athletes).distinctBy { it.bib }
-    val poolPeople = ui.activeAthletes
-    val lockedGroup = group?.ifBlank { null } ?: ui.competitionGroup.ifBlank { null }
-    var raw by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var addBib by remember { mutableStateOf("") }
-    var confirmFill by remember { mutableStateOf(false) }
-    var creating by remember { mutableStateOf(false) }
-    val templateContext = androidx.compose.ui.platform.LocalContext.current
-    var filePreview by remember { mutableStateOf<Pair<String, ru.fotofinish.splittime.protocol.StartListBook.Preview>?>(null) }
-    val order = remember {
-        androidx.compose.runtime.mutableStateListOf<Int>().apply { addAll(vm.draftStartBibs()) }
-    }
-    val pool = ru.fotofinish.splittime.protocol.StartQueue.pool(poolPeople, lockedGroup, order)
-    val laterAttempt = ui.competitionLine.isNotEmpty() && ui.competitionRun > 1
-    val preview = StartList.athletes(raw)
-    if (confirmFill) {
-        RaceAlert(
-            onDismissRequest = { confirmFill = false },
-            containerColor = RaceColors.card,
-            title = { Text("Заменить старт-лист всем списком по номерам?", color = RaceColors.text) },
-            confirmButton = {
-                TextButton(onClick = {
-                    order.clear()
-                    order.addAll(ru.fotofinish.splittime.protocol.StartQueue.fill(poolPeople, lockedGroup))
-                    confirmFill = false
-                }) { Text("Заменить", color = RaceColors.accent) }
-            },
-            dismissButton = { TextButton(onClick = { confirmFill = false }) { Text("Отмена", color = RaceColors.text) } },
-        )
-    }
-    InfoPage("Старт-лист", onBack) {
-        Text(
-            if (ui.competitionLine.isEmpty()) {
-                "Очередь старта соревнования. «Готово» записывает порядок и не даёт старт."
-            } else {
-                "Идёт попытка ${ui.competitionRun}: добавленные стартуют в конце этой попытки."
-            },
-            color = RaceColors.secondary,
-            fontSize = 13.sp,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                Field("Номер", addBib, number = true) { addBib = it.filter { ch -> ch.isDigit() }.take(3) }
-            }
-        }
-        SmallAction("Добавить номер", RaceColors.accent) {
-            val bib = addBib.toIntOrNull()
-            if (bib != null && bib in 0..998 && bib !in order) order.add(bib)
-            addBib = ""
-        }
-        SmallAction("Новый спортсмен…", RaceColors.cardHi, Modifier.fillMaxWidth()) { creating = true }
-        SmallAction("Скачать пустой шаблон CSV", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                templateContext,
-                "${templateContext.packageName}.files",
-                vm.writeEmptyRosterCsv(),
-            )
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/csv"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            templateContext.startActivity(Intent.createChooser(send, "Скачать пустой шаблон CSV"))
-        }
-        if (creating) {
-            val taken = people.map { it.bib }.toSet()
-            AthleteEditor(
-                ru.fotofinish.splittime.protocol.Athlete(0, "", "", 0, ru.fotofinish.splittime.protocol.Gender.MALE),
-                onCancel = { creating = false },
-                title = "Новый спортсмен",
-                taken = taken,
-                onSave = { athlete ->
-                    vm.saveIntoOpenRoster(athlete)
-                    if (athlete.bib !in order && athlete.bib in 0..998) order.add(athlete.bib)
-                    creating = false
-                },
-            )
-        }
-        if (pool.isNotEmpty()) {
-            Text(
-                "Из ${if (lockedGroup == null) "списка" else "группы"} «${lockedGroup ?: ui.rosterTitle.substringBefore(" · ")}», ещё не в старт-листе",
-                color = RaceColors.secondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            pool.forEach { athlete ->
-                TextButton(onClick = { if (athlete.bib !in order) order.add(athlete.bib) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("${Cmd.pad(athlete.bib, 3)}  ${athlete.name}", color = RaceColors.text, modifier = Modifier.weight(1f))
-                    Text("+", color = RaceColors.accent, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-        Text("Порядок старта · ${order.size}", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text("Порядок — перетаскиванием, убрать — крестиком.", color = RaceColors.secondary, fontSize = 12.sp)
-        if (order.isEmpty()) Text(ru.fotofinish.splittime.protocol.ScreenCopy.START_ORDER_EMPTY, color = RaceColors.secondary)
-        order.forEachIndexed { index, bib ->
-            val name = people.firstOrNull { it.bib == bib }?.name?.ifBlank { null } ?: "без карточки"
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.pointerInput(bib, order.size) {
-                    detectDragGesturesAfterLongPress(
-                        onDrag = { change, drag ->
-                            change.consume()
-                            val from = order.indexOf(bib)
-                            if (from < 0) return@detectDragGesturesAfterLongPress
-                            val shift = if (drag.y > 28f) 1 else if (drag.y < -28f) -1 else 0
-                            val to = (from + shift).coerceIn(0, order.lastIndex)
-                            if (to != from) {
-                                val moved = order.removeAt(from)
-                                order.add(to, moved)
-                            }
-                        },
-                    )
-                },
-            ) {
-                Text("${index + 1}", color = RaceColors.secondary, fontFamily = FontFamily.Monospace, modifier = Modifier.width(26.dp))
-                Text(Cmd.pad(bib, 3), color = RaceColors.accent, fontFamily = RaceType.face, fontWeight = FontWeight.Bold)
-                Text(name, color = if (name == "без карточки") RaceColors.secondary else RaceColors.text, modifier = Modifier.weight(1f), maxLines = 1)
-                SmallAction("×", RaceColors.worst) { order.remove(bib) }
-            }
-        }
-        if (!laterAttempt) {
-            SmallAction("По возрастанию номера", RaceColors.cardHi, Modifier.fillMaxWidth()) { order.sort() }
-            SmallAction("Жеребьёвка (случайный порядок)", RaceColors.cardHi, Modifier.fillMaxWidth()) { order.shuffle() }
-            SmallAction(ru.fotofinish.splittime.protocol.StartQueue.button(lockedGroup), RaceColors.accent, Modifier.fillMaxWidth()) {
-                if (ru.fotofinish.splittime.protocol.StartQueue.fill(poolPeople, lockedGroup).isNotEmpty()) confirmFill = true
-            }
-        }
-        SmallAction("Готово", RaceColors.accent, Modifier.fillMaxWidth()) {
-            vm.saveStartList(order.toList())
-            note = vm.state.value.banner.orEmpty()
-            onBack()
-        }
-        Text(
-            "CSV, текст или Excel (.xlsx): №, Фамилия, Имя, год, пол.",
-            color = RaceColors.secondary,
-            fontSize = 13.sp,
-        )
-        Field("Список", raw, lines = 4) { raw = it }
-        StartListFileButton { name, loaded -> filePreview = name to loaded }
-        filePreview?.let { (name, loaded) ->
-            StartListPreview(
-                name,
-                loaded,
-                onAdd = {
-                    loaded.athletes.forEach { athlete -> if (athlete.bib !in order) order.add(athlete.bib) }
-                    note = vm.applyImported(loaded.athletes, replace = false)
-                },
-                onReplace = {
-                    order.clear()
-                    order.addAll(loaded.athletes.map { it.bib })
-                    note = vm.applyImported(loaded.athletes, replace = true)
-                },
-            )
-        }
-        preview.forEachIndexed { index, athlete ->
-            Text("${index + 1}. ${Cmd.pad(athlete.bib, 3)}  ${athlete.name}", color = RaceColors.text)
-        }
-        SmallAction("Поставить этот порядок", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-            val parsed = preview.map { it.bib }
-            if (parsed.isNotEmpty()) {
-                order.clear()
-                order.addAll(parsed)
-            }
-            note = vm.applyStartList(raw)
-        }
-        if (note.isNotEmpty()) Text(note, color = RaceColors.text)
     }
 }
 

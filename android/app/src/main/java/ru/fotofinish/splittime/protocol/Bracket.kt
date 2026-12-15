@@ -4,9 +4,22 @@ import kotlin.math.abs
 import kotlin.math.min
 
 /** Сетка на вылет, как iOS `Bracket` в FotoFinish/Bracket.swift. Команд датчику здесь нет. */
-enum class KnockoutFormat(val title: String) {
-    PARALLEL("Параллель на вылет"),
-    SNOWBOARD_CROSS("Сноуборд-кросс"),
+enum class KnockoutFormat(val title: String, val short: String, val code: String, val subtitle: String) {
+    PARALLEL(
+        "Параллель на вылет", "Параллель", "parallel",
+        "Пары, два заезда со сменой трасс; проигравший первый стартует с отставанием (до 0,5 с)",
+    ),
+    SNOWBOARD_CROSS(
+        "Сноуборд-кросс", "Кросс", "cross",
+        "Заезды по четыре, двое лучших проходят дальше; места — по порядку финиша",
+    ),
+    ;
+
+    companion object {
+        val sizes = listOf(4, 8, 16, 32)
+
+        fun of(code: String?): KnockoutFormat? = entries.firstOrNull { it.code == code }
+    }
 }
 
 data class HeatEntry(
@@ -29,12 +42,6 @@ data class HeatEntry(
             return HeatEntry(run1 = time1, run1Status = status1, run2 = time2, run2Status = status2)
         }
 
-        /** Место в сноуборд-кроссе: число 1–4 или статус. */
-        fun fromPlace(raw: String): HeatEntry {
-            val (time, status) = mark(raw)
-            return HeatEntry(place = raw.trim().toIntOrNull(), status = status, time = time)
-        }
-
         private fun mark(raw: String): Pair<Double?, String?> {
             val text = raw.trim()
             if (text.isEmpty()) return null to null
@@ -53,6 +60,10 @@ class HeatOutcome {
     operator fun get(bib: Int): HeatEntry = entries[bib.toString()] ?: HeatEntry()
     operator fun set(bib: Int, value: HeatEntry) {
         entries[bib.toString()] = value
+    }
+
+    companion object {
+        fun of(values: Map<Int, HeatEntry>) = HeatOutcome().apply { values.forEach { (bib, entry) -> this[bib] = entry } }
     }
 }
 
@@ -226,6 +237,10 @@ data class Bracket(
         }
         return make(ranking)
     }
+
+    /** Заезд «как сейчас введено» — до сохранения. */
+    fun preview(heatId: String, outcome: HeatOutcome): Heat? =
+        copy(outcomes = HashMap(outcomes).apply { put(heatId, outcome) }).rounds().flatMap { it.heats }.firstOrNull { it.id == heatId }
 
     sealed class Slot {
         data class Bib(val bib: Int) : Slot()

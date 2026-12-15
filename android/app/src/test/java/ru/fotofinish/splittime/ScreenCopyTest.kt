@@ -17,7 +17,7 @@ class ScreenCopyTest {
         assertTrue(ScreenCopy.TRIAL_BIB_BODY.contains("Дайте спортсмену другой номер"))
         assertEquals("В этом соревновании у каждого 2 попытки.", ScreenCopy.attemptsUsed(2))
         assertEquals("№ 007 · Иванов — сошёл или не стартовал?", ScreenCopy.dnfTitle(7, "Иванов"))
-        assertEquals("Начать попытку 2?" to "Начать попытку 2", ScreenCopy.attemptAsk("Попытка 2 из 3. Порядок как в старт-листе."))
+        assertEquals("Начать попытку 2?" to "Начать попытку 2", ScreenCopy.attemptAsk(2))
     }
 
     @Test

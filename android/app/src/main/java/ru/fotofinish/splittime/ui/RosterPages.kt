@@ -74,7 +74,7 @@ internal object RosterRoute {
 
 /** Экран-форма: шапка и секции, прокрутка под шапкой. */
 @Composable
-private fun FormScreen(bar: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun FormScreen(bar: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().imePadding()) {
         bar()
         Column(
@@ -87,7 +87,7 @@ private fun FormScreen(bar: @Composable () -> Unit, content: @Composable ColumnS
 
 /** Лист-форма: «Отмена» слева, действие справа. */
 @Composable
-private fun FormSheet(
+internal fun FormSheet(
     title: String,
     onCancel: () -> Unit,
     action: String? = null,
@@ -108,9 +108,7 @@ private fun FormSheet(
                                 leading = { DismissButton("Отмена", onCancel) },
                                 trailing = action?.let {
                                     {
-                                        Box(Modifier.alpha(if (enabled) 1f else 0.4f)) {
-                                            BarCapsuleButton(it, { if (enabled) onAction() }, prominent = true)
-                                        }
+                                        BarCapsuleButton(it, onAction, enabled = enabled)
                                     }
                                 },
                             )
@@ -436,7 +434,7 @@ fun AthleteEditor(
 /** Открытая форма: кого правим и под каким номером он был (пусто — новый). */
 private data class EditAsk(val athlete: Athlete, val previous: Int?)
 
-private fun blank(bib: Int) = Athlete(bib, "", "", 0, Gender.MALE)
+internal fun blank(bib: Int) = Athlete(bib, "", "", 0, Gender.MALE)
 
 // На сегодня
 
@@ -509,7 +507,7 @@ internal fun TodayRosterPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Un
 
 /** «001», имя и подробности — строка любого списка. */
 @Composable
-private fun AthleteLine(athlete: Athlete, details: String = athlete.details) {
+internal fun AthleteLine(athlete: Athlete, details: String = athlete.details) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(Cmd.pad(athlete.bib, 3), color = RaceColors.accent, fontSize = 17.sp, fontWeight = FontWeight.Bold, style = TextStyle(fontFeatureSettings = RaceType.TABULAR))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -527,8 +525,8 @@ private fun LinkText(text: String, color: Color, enabled: Boolean, onClick: () -
 // Списки
 
 @Composable
-internal fun RosterListsPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onOpen: (String) -> Unit) {
-    FormScreen(bar = { InlineBar("Список спортсменов", onBack = onBack) }) { RosterSection(ui, vm, onOpen) }
+internal fun RosterListsPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, title: String = "Список спортсменов", onOpen: (String) -> Unit) {
+    FormScreen(bar = { InlineBar(title, onBack = onBack) }) { RosterSection(ui, vm, onOpen) }
 }
 
 /** Раздел «Спортсмены»: общий для «Списков спортсменов» и настроек гонки, как RosterSettingsSection. */
@@ -730,9 +728,9 @@ private fun PasteSheet(onCancel: () -> Unit, onAdd: (List<Athlete>) -> Unit) {
 
 // Импорт из файла
 
-private class StartListImport(val pick: () -> Unit, val template: (ConsoleViewModel) -> Unit)
+internal class StartListImport(val pick: () -> Unit, val template: (ConsoleViewModel) -> Unit)
 
-private fun FormRows.importRows(vm: ConsoleViewModel, import: StartListImport) {
+internal fun FormRows.importRows(vm: ConsoleViewModel, import: StartListImport) {
     button("Скачать пустой шаблон CSV", "arrow.down.doc") { import.template(vm) }
     button("Импорт из Excel или CSV…", "tablecells.badge.ellipsis") { import.pick() }
 }
@@ -744,7 +742,7 @@ private fun fileName(context: Context, uri: Uri): String =
 
 /** Выбор файла, окно проверки «Импорт старт-листа» и предупреждение, если в файле никого нет. */
 @Composable
-private fun rememberStartListImport(
+internal fun rememberStartListImport(
     taken: Set<Int>,
     addTitle: String,
     replaceTitle: String,

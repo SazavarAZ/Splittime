@@ -243,7 +243,7 @@ class GapCloseTest {
         val cross = Bracket.make(KnockoutFormat.SNOWBOARD_CROSS, listOf(1, 2, 3, 4), 4)
         val board = cross.rounds().first().heats.first { it.ranking == null }
         val places = HeatOutcome()
-        board.bibs.forEachIndexed { index, bib -> places[bib] = HeatEntry.fromPlace((index + 1).toString()) }
+        board.bibs.forEachIndexed { index, bib -> places[bib] = HeatEntry(place = index + 1) }
         cross.outcomes[board.id] = places
         assertEquals(board.bibs, cross.rounds().first().heats.first { it.id == board.id }.ranking)
     }
@@ -628,7 +628,7 @@ class GapCloseTest {
         val names = listOf(
             "linkTitle", "bridgeTitle", "sensorLine", "entry", "hostText", "password",
             "draftBib", "draftLast", "draftFirst", "draftYear", "draftGender", "trialText",
-            "competitionLine", "standings", "pultQueue", "bracketText", "goalLine", "benchmarkLine",
+            "competitionLine", "pultQueue", "goalLine", "benchmarkLine",
         )
         val state = UiState(
             linkTitle = screenText(null),
@@ -644,9 +644,7 @@ class GapCloseTest {
             draftGender = screenText(null),
             trialText = screenText(null),
             competitionLine = screenText(null),
-            standings = screenText(null),
             pultQueue = screenText(null),
-            bracketText = screenText(null),
             goalLine = screenText(null),
             benchmarkLine = screenText(null),
         )

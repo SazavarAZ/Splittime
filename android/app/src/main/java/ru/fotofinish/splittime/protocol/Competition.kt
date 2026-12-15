@@ -42,12 +42,11 @@ data class Competition(
     /** null — слалом по времени. «parallel» и «cross» — сетка на вылет. */
     val format: String? = null,
 ) {
-    val knockoutTitle: String?
-        get() = when (format) {
-            "parallel" -> "Параллель на вылет"
-            "cross" -> "Сноуборд-кросс"
-            else -> null
-        }
+    val knockout: KnockoutFormat? get() = KnockoutFormat.of(format)
+
+    /** «Слалом / гигант (время)» или формат сетки. */
+    val formatTitle: String get() = knockout?.title ?: "Слалом / гигант"
+
     val rankingTitle: String
         get() = when {
             attempts == 1 -> "одна попытка"
@@ -172,6 +171,23 @@ object CompetitionRules {
             }
         }
         return out
+    }
+
+    /** Посев в сетку: все с итогом квалификации по итогу, без деления на группы. */
+    fun qualification(c: Competition, results: List<ProtocolEntry>, groupOf: (Int) -> String?): List<Int> =
+        standings(c, results, groupOf).filter { it.total != null }
+            .sortedWith { a, b -> if (abs(a.total!! - b.total!!) > 0.0005) a.total.compareTo(b.total) else 0 }
+            .map { it.bib }
+
+    /** Посев без соревнования: лучшее время каждого по виду последнего результата, без демо при настоящих. */
+    fun seeds(board: List<ProtocolEntry>): List<Int> {
+        val real = if (board.any { !it.demo }) board.filter { !it.demo } else board
+        val mode = real.maxByOrNull { it.at }?.mode ?: return emptyList()
+        return real.filter { it.mode == mode && it.countsOnBoard() && it.bib != null && it.bib != Cmd.TRIAL_BIB }
+            .groupBy { it.bib!! }
+            .entries
+            .sortedBy { (_, rows) -> rows.minOf { it.seconds!! } }
+            .map { it.key }
     }
 
     private data class Quint(

@@ -600,13 +600,26 @@ class JudgeConsole(
         return true
     }
 
-    /** Перезаезд в соревновании: строка остаётся в протоколе с пометкой и не считается лучшей. */
+    /** Перезаезд: строка выходит из протокола соревнования (в журнале остаётся с пометкой), спортсмен снова в очереди попытки. */
     fun markRerun(id: Long): Boolean {
         if (role == PhoneRole.WATCH) return false
         val item = results.firstOrNull { it.id == id } ?: return false
         if (item.competitionId == null) return false
-        val note = listOf(item.note, "перезаезд").filter { it.isNotEmpty() }.distinct().joinToString("; ")
-        replace(item.copy(note = note, manual = true))
+        val run = item.run?.let { " $it" }.orEmpty()
+        val note = listOf(item.note, "перезаезд: попытка$run не засчитана").filter { it.isNotEmpty() }.distinct().joinToString("; ")
+        replace(item.copy(note = note, manual = true, competitionId = null, run = null))
+        return true
+    }
+
+    /** Вписать попытку соревнования вручную: время или DNF / DNS / DSQ. */
+    fun addCompetitionResult(bib: Int, run: Int, text: String): Boolean {
+        val meet = competition ?: return false
+        if (role == PhoneRole.WATCH || bib !in 1..998 || run !in 1..meet.attempts) return false
+        val upper = text.trim().uppercase()
+        val status = upper in setOf("DNF", "DNS", "DSQ")
+        val seconds = if (status) null else TimeFormat.seconds(text.trim()) ?: return false
+        val id = addResult(clock(), bib, seconds, if (status) upper else TimeFormat.format(seconds!!), "", true, "нет результата; изменено вручную", null)
+        results.firstOrNull { it.id == id }?.let { replace(it.copy(run = run)) }
         return true
     }
 

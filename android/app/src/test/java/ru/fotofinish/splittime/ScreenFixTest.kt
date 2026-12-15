@@ -72,14 +72,12 @@ class ScreenFixTest {
     }
 
     @Test
-    fun startQueueLabelsAndPool() {
+    fun startQueueFillAndPool() {
         val people = listOf(
             Athlete(3, "Петров", "Пётр", 2014, Gender.MALE),
             Athlete(1, "Иванов", "Иван", 2014, Gender.MALE),
             Athlete(2, "Соколова", "Анна", 2015, Gender.FEMALE),
         )
-        assertEquals("Весь список «Все спортсмены»", StartQueue.button(null))
-        assertEquals("Вся группа «Ж, 2015 г.р.»", StartQueue.button("Ж, 2015 г.р."))
         assertEquals(listOf(1, 3), StartQueue.fill(people, "М, 2014 г.р."))
         assertEquals(listOf(3), StartQueue.pool(people, "М, 2014 г.р.", listOf(1)).map { it.bib })
     }

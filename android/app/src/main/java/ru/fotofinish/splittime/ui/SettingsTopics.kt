@@ -275,12 +275,12 @@ private fun MenuPicker(title: String, options: List<String>, selected: Int, modi
             Text(title, color = RaceColors.text, fontSize = 17.sp, modifier = if (long) Modifier.weight(1f) else Modifier)
             Text(
                 options.getOrNull(selected) ?: "—",
-                color = RaceColors.secondary,
+                color = RaceColors.accent,
                 fontSize = 17.sp,
                 textAlign = TextAlign.End,
                 modifier = Modifier.weight(1f).padding(start = 12.dp, end = 4.dp),
             )
-            SymbolMark("chevron.up.chevron.down", RaceColors.secondary, 14.dp)
+            SymbolMark("chevron.up.chevron.down", RaceColors.accent, 14.dp)
         }
         DropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(26.dp), containerColor = RaceColors.cardHi) {
             options.forEachIndexed { index, option ->
@@ -311,11 +311,17 @@ private fun bold(label: String, value: String): AnnotatedString = buildAnnotated
 private fun FormStepper(label: String, value: Int, range: IntRange, step: Int = 1, suffix: String = "", onChange: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(bold("$label: ", "$value$suffix"), color = RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
-        Row(Modifier.clip(CircleShape).background(RaceColors.text.copy(alpha = 0.12f)), verticalAlignment = Alignment.CenterVertically) {
-            StepHalf("minus", value > range.first) { onChange((value - step).coerceIn(range)) }
-            Box(Modifier.size(1.dp, 18.dp).background(RaceColors.text.copy(alpha = 0.2f)))
-            StepHalf("plus", value < range.last) { onChange((value + step).coerceIn(range)) }
-        }
+        StepCapsule(value, range, step, onChange)
+    }
+}
+
+/** Капсула «− | +». */
+@Composable
+internal fun StepCapsule(value: Int, range: IntRange, step: Int, onChange: (Int) -> Unit) {
+    Row(Modifier.clip(CircleShape).background(RaceColors.text.copy(alpha = 0.12f)), verticalAlignment = Alignment.CenterVertically) {
+        StepHalf("minus", value > range.first) { onChange((value - step).coerceIn(range)) }
+        Box(Modifier.size(1.dp, 18.dp).background(RaceColors.text.copy(alpha = 0.2f)))
+        StepHalf("plus", value < range.last) { onChange((value + step).coerceIn(range)) }
     }
 }
 

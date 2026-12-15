@@ -45,7 +45,6 @@ import ru.fotofinish.splittime.protocol.BatteryForecast
 import ru.fotofinish.splittime.protocol.BridgePassword
 import ru.fotofinish.splittime.protocol.BuiltinRoster
 import ru.fotofinish.splittime.protocol.BRIDGE_NAME
-import ru.fotofinish.splittime.protocol.CheckState
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.IdleTraining
 import ru.fotofinish.splittime.protocol.LinkWatch
@@ -60,10 +59,8 @@ import ru.fotofinish.splittime.protocol.ExternalSensor
 import ru.fotofinish.splittime.protocol.FederationProtocol
 import ru.fotofinish.splittime.protocol.FirstRun
 import ru.fotofinish.splittime.protocol.FinishEdit
-import ru.fotofinish.splittime.protocol.FisTime
 import ru.fotofinish.splittime.protocol.Gender
 import ru.fotofinish.splittime.protocol.GoalSave
-import ru.fotofinish.splittime.protocol.HeatEntry
 import ru.fotofinish.splittime.protocol.HeatOutcome
 import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LivePage
@@ -76,9 +73,7 @@ import ru.fotofinish.splittime.protocol.RunComparison
 import ru.fotofinish.splittime.protocol.PersistedRace
 import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolMenu
-import ru.fotofinish.splittime.protocol.ProtocolTable
 import ru.fotofinish.splittime.protocol.SessionCodes
-import ru.fotofinish.splittime.protocol.StartList
 import ru.fotofinish.splittime.protocol.TwoCoursesMerge
 import ru.fotofinish.splittime.protocol.WeatherNow
 import ru.fotofinish.splittime.protocol.SensorSetup
@@ -226,18 +221,15 @@ data class UiState(
     val competitionName: String = "",
     val competitionAttempts: Int = 2,
     val nextAttemptBody: String = "",
-    val standings: String = "",
     val operatorAsk: String? = null,
-    val federation: String? = null,
     val voiceOn: Boolean = false,
     val pultOnline: Boolean = false,
     val pultQueue: String = "",
-    val bracketText: String = "",
     val goalLine: String = "",
     val benchmarkLine: String = "",
     val benchmarkChoices: List<BenchmarkChoice> = emptyList(),
     val trainingOpen: Boolean = false,
-    val heat: HeatDraft? = null,
+    val bracket: Bracket? = null,
     val logoCustom: Boolean = false,
     val logoFailed: Boolean = false,
     val logoStamp: Int = 0,
@@ -315,8 +307,6 @@ data class UiState(
     val sensorAnswers: List<SensorAnswer> = emptyList(),
     val startMac: String = "",
     val finishMac: String = "",
-    val bracketHeats: List<String> = emptyList(),
-    val bracketSize: Int = 8,
     val sensorBatteryLine: String = "",
     val todayChecklist: List<Athlete> = emptyList(),
     val chargeCaption: String = "Заряд",
@@ -329,7 +319,6 @@ data class UiState(
 internal fun screenText(value: String?): String = value ?: ""
 
 /** Нерешённый заезд сетки, в который судья вписывает итог. */
-data class HeatDraft(val id: String, val title: String, val bibs: List<Int>, val parallel: Boolean)
 
 /** Строка выбора ориентира: 0 — «ровесник выберет приложение». */
 data class BenchmarkChoice(val bib: Int, val label: String)
@@ -436,7 +425,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var liveBoardOn = true
     private var autoReconnect = true
     private var pageOpens = 0
-    private var bracketSize = 8
     private var protocolSaveFailed = false
     private var modeBusyUntil = 0L
     private var crashTestSent = false
@@ -455,10 +443,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var tones: ToneGenerator? = null
     private var spokenId = 0L
     private var tts: TextToSpeech? = null
-    private var federation: String? = null
-    private var compName = "Слалом"
-    /** До init: publish() в конструкторе читает эти поля. Объявление ниже init оставляет String равным null. */
-    private var bracketText = ""
+    /** До init: publish() в конструкторе читает это поле. */
     private var bracket: Bracket? = null
 
     private data class DemoRun(val id: Long, val job: Job, val startedAt: Long)
@@ -1935,27 +1920,22 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             competitionName = screenText(console.competition?.name.orEmpty()),
             competitionAttempts = console.competition?.attempts ?: 2,
             nextAttemptBody = screenText(console.competition?.let { meet ->
-                val next = meet.run + 1
-                val order = if (meet.reverseTop > 0 && next > 1) {
-                    "Порядок обратный: первые ${meet.reverseTop} едут в конце."
+                val order = if (meet.reverseTop > 0) {
+                    "Первые ${meet.reverseTop} по сумме времени стартуют в обратном порядке, остальные — по результату."
                 } else {
-                    "Порядок как в старт-листе."
+                    "Порядок — по результату после попытки ${meet.run}."
                 }
-                val dnf = if (meet.dnfContinue) "Сошедшие продолжают." else "Сошедшие в эту попытку не выходят."
-                "Попытка $next из ${meet.attempts}. $order $dnf"
+                order + if (meet.dnfContinue) " Сошедшие — в конце." else " Сошедшие не стартуют."
             }.orEmpty()),
-            standings = screenText(standingsText()),
             operatorAsk = console.operatorRequest,
-            federation = federation,
             voiceOn = voiceOn,
             pultOnline = console.pult.online,
             pultQueue = screenText(console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" }),
-            bracketText = screenText(bracketText),
             goalLine = screenText(goalCaption()),
             benchmarkLine = screenText(benchmarkCaption()),
             benchmarkChoices = benchmarkChoices(),
             trainingOpen = trainingOpen(),
-            heat = openHeat(),
+            bracket = bracket,
             logoCustom = logoFile().exists(),
             logoFailed = logoFailed,
             logoStamp = logoStamp,
@@ -2050,14 +2030,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             sensorCaption = LinkStrip.sensor(console.sensorBattery, console.canSendToSensor() && !console.demo),
             radioCaption = LinkStrip.radio(radio),
             sensorVolts = console.sensorBattery,
-            bracketHeats = bracket?.rounds()?.flatMap { round ->
-                round.heats.map { heat ->
-                    val line = heat.bibs.joinToString("–") { Cmd.pad(it, 3) }.ifEmpty { "нет пары" }
-                    val decided = heat.ranking?.joinToString("–") { Cmd.pad(it, 3) }.orEmpty()
-                    "${round.title}|${heat.id}|${heat.title}|$line|$decided"
-                }
-            }.orEmpty(),
-            bracketSize = bracketSize,
         )
         speakLatest()
         refreshLiveBoard()
@@ -2213,6 +2185,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         installBuiltinRoster()
         console.announceShare = EditServer.shareUrl(accessKey)
+        loadCompetition()
         if (raceFile.exists()) {
             runCatching { gson.fromJson(raceFile.readText(), PersistedRace::class.java) }
                 .getOrNull()
@@ -3048,50 +3021,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return point.latitude to point.longitude
     }
 
-    /** Пишет открытый список и его порядок. Эталон и «на сегодня» вместе не заполняются. */
-    private fun placeOnActive(list: List<ru.fotofinish.splittime.protocol.Athlete>, replaceOrder: Boolean) {
-        val savedId = roster.selectedSaved
-        if (roster.source == ru.fotofinish.splittime.protocol.RosterSource.SAVED && savedId != null) {
-            roster.writeSaved(savedId, list, replace = false)
-        } else {
-            roster.writeToday(list)
-        }
-        val bibs = list.map { it.bib }
-        val kept = if (replaceOrder) {
-            bibs
-        } else {
-            val have = (if (roster.exclusiveOrder) roster.order else roster.queue().map { it.bib }).toMutableList()
-            bibs.forEach { if (it !in have) have += it }
-            have
-        }
-        roster.rememberOrder(kept, exclusive = true)
-    }
-
-    /** Порядок строк становится стартовым списком. Команду старта датчику это не шлёт. */
-    fun applyStartList(text: String): String {
-        val list = StartList.athletes(text)
-        if (list.isEmpty()) {
-            console.banner = "В списке нет строк с номером, фамилией, именем, годом и полом"
-            publish()
-            return console.banner.orEmpty()
-        }
-        placeOnActive(list, replaceOrder = true)
-        saveRoster()
-        console.banner = "Старт-лист: ${list.size}. Порядок записан, соревнование не начато."
-        publish()
-        return console.banner.orEmpty()
-    }
-
-    /** Порядок из предпросмотра Excel или CSV. Команду старта датчику это не шлёт и гонку не открывает. */
-    fun applyImported(list: List<ru.fotofinish.splittime.protocol.Athlete>, replace: Boolean = false): String {
-        if (list.isEmpty()) return "В списке никого нет"
-        placeOnActive(list, replaceOrder = replace)
-        saveRoster()
-        console.banner = "Старт-лист: ${roster.order.size}. Порядок записан, соревнование не начато."
-        publish()
-        return console.banner.orEmpty()
-    }
-
     fun deleteAthlete(bib: Int) {
         roster.remove(bib)
         saveRoster()
@@ -3194,7 +3123,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         interval: Int = 0,
         group: String? = null,
         dnfContinue: Boolean = false,
-        startList: List<Int> = emptyList(),
+        startList: List<Int>,
         format: String? = null,
     ) {
         if (console.role == PhoneRole.WATCH) {
@@ -3202,7 +3131,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return
         }
-        val queued = if (startList.isNotEmpty()) startList else if (roster.exclusiveOrder) roster.order else emptyList()
+        val queued = startList
         if (queued.isEmpty() || name.isBlank()) {
             console.banner = "Сначала составьте старт-лист"
             publish()
@@ -3222,45 +3151,43 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             dnfContinue = dnfContinue,
             format = format?.takeIf { it == "parallel" || it == "cross" },
         )
-        compName = console.competition?.name ?: compName
+        if (knockout) bracket = null
+        saveCompetition()
+        // Соревнование — отдельная «тренировка»: табло и «На трассе» начинаются заново.
+        beginTraining()
         roster.rememberOrder(queued, exclusive = true)
         saveRoster()
-        publish()
+        pickBib(queued.first())
     }
 
-    /** Очередь старта: идущее соревнование, иначе составленный старт-лист, иначе открытый список. */
-    fun draftStartBibs(): List<Int> {
-        console.competition?.startList?.takeIf { it.isNotEmpty() }?.let { return it }
-        if (roster.exclusiveOrder && roster.order.isNotEmpty()) return roster.order
-        return roster.activePeople().map { it.bib }
-    }
-
+    /** Старт-лист идущего соревнования: в первой попытке меняется порядок, дальше новые номера едут в её конце. */
     fun saveStartList(bibs: List<Int>) {
-        val meet = console.competition
-        if (meet != null) {
-            console.competition = meet.withStartList(bibs)
-            saveRace()
-            console.banner = "Старт-лист: ${bibs.size}."
-        } else {
-            roster.rememberOrder(bibs, exclusive = true)
-            saveRoster()
-            console.banner = "Старт-лист: ${bibs.size}. Порядок записан, соревнование не начато."
-        }
+        val meet = console.competition ?: return
+        console.competition = meet.withStartList(bibs)
+        saveCompetition()
+        roster.rememberOrder(bibs, exclusive = true)
+        saveRoster()
         publish()
     }
 
     fun nextAttempt() {
         val c = console.competition ?: return
-        if (c.run >= c.attempts) return
-        console.competition = c.copy(run = c.run + 1)
+        if (console.role == PhoneRole.WATCH || c.run >= c.attempts) return
+        val next = c.copy(run = c.run + 1)
+        console.competition = next
+        saveCompetition()
         publish()
+        CompetitionRules.order(next, console.results, next.run).firstOrNull()?.let(::pickBib)
     }
 
     fun endCompetition() {
         if (console.role == PhoneRole.WATCH) return
         console.competition = null
+        saveCompetition()
+        roster.rememberOrder(emptyList())
+        saveRoster()
         if (trainingOpen()) {
-            endTraining()
+            endTraining(summary = false)
         } else {
             val hadRiders = console.course.isNotEmpty()
             console.course.clear()
@@ -3269,18 +3196,33 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun showFederation() {
-        federation = FederationProtocol.text(
-            console.results, console.competition?.name ?: "СплитТайм SBL",
-            System.currentTimeMillis(), roster::athlete,
-        )
-        publish()
+    /** Соревнование и сетка переживают перезапуск приложения, как CompetitionStore и BracketStore. */
+    private fun saveCompetition() {
+        prefs.edit()
+            .putString("competition.state", console.competition?.let(gson::toJson))
+            .putString("bracket.state", bracket?.let(gson::toJson))
+            .apply()
     }
 
-    fun hideFederation() {
-        federation = null
-        publish()
+    private fun loadCompetition() {
+        console.competition = prefs.getString("competition.state", null)?.let { runCatching { gson.fromJson(it, Competition::class.java) }.getOrNull() }
+        bracket = prefs.getString("bracket.state", null)?.let { runCatching { gson.fromJson(it, Bracket::class.java) }.getOrNull() }
     }
+
+    /** Попытку, которой нет (луч не сработал), вписывают из протокола соревнования. */
+    fun addCompetitionResult(bib: Int, run: Int, text: String): Boolean {
+        val ok = console.addCompetitionResult(bib, run, text)
+        if (ok) {
+            saveRace()
+            publish()
+        }
+        return ok
+    }
+
+    fun setPref(key: String, value: String) = prefs.edit().putString(key, value).apply()
+
+    /** Сколько результатов у текущей (или последней) тренировки. */
+    fun trainingCount(): Int = trainingWindow(trainingStart(), endedAt()).size
 
     fun setVoice(on: Boolean) {
         voiceOn = on
@@ -3384,7 +3326,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun ribbonLines(): List<String> = ReceiptRibbon.lines(console.results) { roster.athlete(it) }
+    fun ribbonLines(ids: Set<Long>): List<String> = ReceiptRibbon.lines(console.results.filter { it.id in ids }) { roster.athlete(it) }
 
     fun ribbonTitle(): String = console.competition?.name ?: console.variant.title
 
@@ -3417,11 +3359,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun lanePlace(lane: Int): Pair<Int, Double>? = console.heat.place(lane)
 
-    fun putOnLanes(bibs: List<Int>) {
-        if (bibs.isEmpty()) return
-        val count = bibs.size.coerceIn(1, console.heat.maxLanes)
-        if (console.heat.laneCount < count) console.heat.laneCount = count
-        bibs.take(count).forEachIndexed { index, bib -> console.heat.setBib(bib, index + 1) }
+    /** Пара сетки на дорожки параллельного старта: номер дорожки → номер спортсмена. */
+    fun putOnLanes(lanes: Map<Int, Int>) {
+        if (console.heat.laneCount < 2) console.heat.laneCount = 2
+        lanes.forEach { (lane, bib) -> console.heat.setBib(bib, lane) }
         publish()
     }
 
@@ -3535,23 +3476,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun setCompName(name: String) {
-        compName = name
-    }
+    fun activeCompetition(): Competition? = console.competition
 
     fun competitionStandings(): List<ru.fotofinish.splittime.protocol.Standing> {
         val meet = console.competition ?: return emptyList()
         return CompetitionRules.standings(meet, console.results) { bib -> roster.athlete(bib)?.group }
-    }
-
-    private fun standingsText(): String {
-        val c = console.competition ?: return ""
-        return CompetitionRules.standings(c, console.results) { bib -> roster.athlete(bib)?.let { "${it.gender.mark}, ${it.birthYear}" } }
-            .joinToString("\n") { row ->
-                val place = row.place?.toString() ?: "—"
-                val total = row.total?.let { FisTime.format(it) } ?: ""
-                "$place  № ${Cmd.pad(row.bib, 3)}  $total"
-            }
     }
 
     private fun sessionJson(): String = SessionPage.json(
@@ -3749,38 +3678,33 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setBracketSize(size: Int) {
-        bracketSize = listOf(4, 8, 16, 32).firstOrNull { it == size } ?: 8
-        publish()
-    }
-
-    fun makeBracket(cross: Boolean, size: Int? = null) {
-        val order = console.results.filter { it.seconds != null && it.bib != null }
-            .groupBy { it.bib }
-            .entries
-            .sortedBy { it.value.minOf { row -> row.seconds ?: Double.MAX_VALUE } }
-            .mapNotNull { it.key }
-        val picked = size ?: bracketSize
-        bracketSize = listOf(32, 16, 8, 4).firstOrNull { it == picked } ?: listOf(32, 16, 8, 4).firstOrNull { it <= order.size.coerceAtLeast(4) } ?: 4
-        val seeds = if (order.isEmpty()) roster.activePeople().map { it.bib } else order
-        bracket = Bracket.make(if (cross) KnockoutFormat.SNOWBOARD_CROSS else KnockoutFormat.PARALLEL, seeds, bracketSize)
-        bracketText = bracketLines(bracket!!)
-        publish()
-    }
-
-    /** Итог заезда сетки: для параллели два времени (или dnf/dsq/dns), для кросса — место. */
-    fun saveHeat(id: String, fields: Map<Int, Pair<String, String>>) {
-        val grid = bracket ?: return
-        val outcome = HeatOutcome()
-        fields.forEach { (bib, pair) ->
-            outcome[bib] = if (grid.format == KnockoutFormat.PARALLEL) {
-                HeatEntry.fromText(pair.first, pair.second)
-            } else {
-                HeatEntry.fromPlace(pair.first)
-            }
+    /**
+     * Посев в сетку: итог идущего соревнования, иначе лучшее время на табло по виду последнего результата,
+     * а если результатов нет — список спортсменов по номерам.
+     */
+    fun qualification(): List<Int> {
+        console.competition?.let { meet ->
+            CompetitionRules.qualification(meet, console.results) { bib -> roster.athlete(bib)?.group }.takeIf { it.isNotEmpty() }?.let { return it }
         }
-        grid.outcomes[id] = outcome
-        bracketText = bracketLines(grid)
+        return CompetitionRules.seeds(boardItems()).ifEmpty { roster.activePeople().map { it.bib }.sorted() }
+    }
+
+    fun makeBracket(format: KnockoutFormat, size: Int) {
+        bracket = Bracket.make(format, qualification(), size)
+        saveCompetition()
+        publish()
+    }
+
+    fun clearBracket() {
+        bracket = null
+        saveCompetition()
+        publish()
+    }
+
+    fun saveHeat(id: String, outcome: HeatOutcome) {
+        val grid = bracket ?: return
+        bracket = grid.copy(outcomes = HashMap(grid.outcomes).apply { put(id, outcome) })
+        saveCompetition()
         publish()
     }
 
@@ -3826,13 +3750,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun endTraining() {
+    fun endTraining(summary: Boolean = true) {
         if (console.role == PhoneRole.WATCH) return
         val hadRiders = console.course.isNotEmpty()
         val start = trainingStart()
         val rows = trainingWindow(start, null)
         summaryIds = rows.map { it.id }.toSet()
-        val built = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
+        // После соревнования итог тренировки не показывается: у него свой протокол.
+        val built = if (!summary) null else ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
             items = rows,
             mode = console.variant.title,
             trainingStart = start,
@@ -3949,7 +3874,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun benchmarkLineFor(bib: Int): String = benchmarkOf(bib)
 
     fun markRerun(id: Long) {
-        if (console.markRerun(id)) publish()
+        if (console.markRerun(id)) {
+            saveRace()
+            publish()
+        }
     }
 
     private fun benchmarkChoices(): List<BenchmarkChoice> = choicesOf(armedBib())
@@ -3997,27 +3925,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val notes = if (last != null) RunComparison.notes(last, console.results, goal, bounds()) else emptyList()
         if (notes.isNotEmpty()) return notes.joinToString(" · ") { it.text }
         return goal?.let { "цель ${TimeFormat.format(it)}" }.orEmpty()
-    }
-
-    private fun openHeat(): HeatDraft? {
-        val grid = bracket ?: return null
-        val heat = grid.rounds().asSequence().flatMap { it.heats.asSequence() }
-            .firstOrNull { it.ranking == null && it.bibs.size >= 2 } ?: return null
-        return HeatDraft(heat.id, heat.title, heat.bibs, grid.format == KnockoutFormat.PARALLEL)
-    }
-
-    private fun bracketLines(grid: Bracket): String {
-        val rounds = grid.rounds().joinToString("\n") { round ->
-            round.title + ": " + round.heats.joinToString("; ") { heat ->
-                heat.bibs.joinToString("–") { "№ ${Cmd.pad(it, 3)}" }.ifEmpty { "нет пары" } +
-                    (heat.ranking?.let { " → " + it.joinToString("–") } ?: "")
-            }
-        }
-        val places = grid.standings().joinToString("\n") { row ->
-            val place = row.place?.toString() ?: "·"
-            "$place  № ${Cmd.pad(row.bib, 3)}  ${row.stage}"
-        }
-        return grid.statusText + "\n" + rounds + if (places.isBlank()) "" else "\n" + places
     }
 
     private fun exportDir() = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
@@ -4087,23 +3994,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportReports() {
-        val title = console.competition?.name ?: console.variant.title
-        val who = { bib: Int -> roster.athlete(bib) }
-        val text = FederationProtocol.text(console.results, title, System.currentTimeMillis(), who)
-        val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
-        File(dir, "Протокол_$stamp.txt").writeBytes(Windows1251.encode(text))
-        File(dir, "Тренировка_$stamp.xlsx").writeBytes(
-            TrainingWorkbook.xlsx(console.results, who, stamp, title),
-        )
-        val rows = ProtocolPdf.standings(console.results, { bib -> roster.athlete(bib)?.name.orEmpty() })
-        File(dir, "Протокол_$stamp.pdf").writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))
-        console.banner = "Файлы в ${dir.absolutePath}: протокол Windows-1251, xlsx и pdf"
-        publish()
-    }
-
-    /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл пишется на телефон, в сеть ничего не уходит. */
+    /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл уходит в системное «Поделиться». */
     fun exportShare(
         kind: String,
         grouping: String = "",
@@ -4147,15 +4038,23 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             "fis" -> File(dir, "FIS_$stamp.xml").also {
                 it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, at, bySum, event = title))
             }
+            "txt" -> File(dir, "Протокол_$stamp.txt").also { it.writeBytes(Windows1251.encode(FederationProtocol.text(source, title, at, who))) }
             else -> File(dir, "Протокол_$stamp.csv").also { it.writeText(protocolCsv(ids)) }
         }
-        console.banner = when (kind) {
-            "xlsx" -> "Excel (.xlsx) — статистика и графики: ${file.name}"
-            "pdf" -> "PDF — протокол с логотипом: ${file.name}"
-            "fis" -> "FIS XML — для программ соревнований: ${file.name}"
-            else -> "CSV — протокол (номера и попытки): ${file.name}"
+        shareFile(file)
+    }
+
+    /** ShareSheet: файл выбирают, куда отправить или сохранить. */
+    private fun shareFile(file: File) {
+        val app = getApplication<Application>()
+        val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "application/octet-stream"
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(file.name, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        publish()
+        app.startActivity(android.content.Intent.createChooser(send, file.name).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
 
     fun seenBib(lines: List<String>): Int? {

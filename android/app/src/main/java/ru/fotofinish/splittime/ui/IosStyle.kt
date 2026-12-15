@@ -189,23 +189,23 @@ fun BarCircleButton(symbol: String, onClick: () -> Unit, tint: Color = RaceColor
     }
 }
 
-/** Овальная кнопка шапки с подписью: «Закрыть», «Отмена»; `prominent` — оранжевая, как «Готово». */
+/** Овальная кнопка шапки с подписью: «Закрыть», «Отмена», «Готово». Заливки у неё нет, недоступная — серая. */
 @Composable
-fun BarCapsuleButton(label: String, onClick: () -> Unit, prominent: Boolean = false) {
+fun BarCapsuleButton(label: String, onClick: () -> Unit, tint: Color = RaceColors.accent, enabled: Boolean = true) {
     Box(
         Modifier
             .heightIn(min = 44.dp)
             .widthIn(min = 44.dp)
-            .background(if (prominent) RaceColors.accent else barButtonFill(), CircleShape)
-            .clickable(onClick = onClick)
+            .background(barButtonFill(), CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (prominent) Color.White else RaceColors.accent,
+            color = if (enabled) tint else RaceColors.text.copy(alpha = 0.3f),
             fontSize = 17.sp,
-            fontWeight = if (prominent) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }
@@ -268,7 +268,7 @@ fun IosBar(
     }
 }
 
-/** Кнопка закрытия по подписи, как на iPhone: «Готово» справа и оранжевая, «Назад» — круг «‹», остальное — овал слева. */
+/** Кнопка закрытия по подписи, как на iPhone: «Готово» справа, «Назад» — круг «‹», остальное — овал слева. */
 object BarDismiss {
     fun isConfirm(label: String) = label == "Готово" || label == "Сохранить" || label == "Добавить"
 }
@@ -276,7 +276,6 @@ object BarDismiss {
 @Composable
 fun DismissButton(label: String, onClick: () -> Unit) {
     when {
-        BarDismiss.isConfirm(label) -> BarCapsuleButton(label, onClick, prominent = true)
         label == "Назад" -> BarCircleButton("chevron.left", onClick)
         else -> BarCapsuleButton(label, onClick)
     }
