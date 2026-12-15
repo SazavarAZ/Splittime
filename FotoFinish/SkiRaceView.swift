@@ -160,6 +160,7 @@ struct SkiRaceView: View {
                         // Тренировка закончилась сама: 2 часа без заездов (09.12.2026).
                         if let auto = results.autoEndedAt, !results.isTrainingActive { autoEndedCard(auto) }
                         if ble.demoMode { DemoBanner() }
+                        BeamCheckCard()
                         startBanner
                         homeHint
                         if BackupReminder.due(saved: lastFullBackup, snooze: backupSnooze, hasResults: !results.items.isEmpty) {
@@ -237,7 +238,10 @@ struct SkiRaceView: View {
                 wizardOffered = true
                 showWizard = true
             }
-            .onChange(of: competitions.active != nil) { started in if started { showSetup = false } }
+            .onChange(of: competitions.active != nil) { started in
+                if started { showSetup = false }
+                else { session.releaseStartGate() }
+            }
             // Новое значение — из параметра: `variant` в этом замыкании ещё прежний, и режим откатывался.
             .onChange(of: variantRaw) { raw in session.variant = RaceVariant(rawValue: raw) ?? .ski }
             // Связь с датчиком вернулась — снять у него тех, кого сняли в приложении без связи, сразу, а не со следующим
@@ -475,6 +479,7 @@ struct SkiRaceView: View {
                                  : "Табло и номера стартующих начнутся заново, на датчик уйдёт сброс. Прошлые результаты останутся в «Статистике».")
                                 .font(.footnote).foregroundStyle(Theme.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            BeamCheckCard()
                             Button {
                                 // Отмеченные галочками — рабочий список этой тренировки.
                                 if !roster.temporary.athletes.isEmpty, roster.source != .temporary { roster.source = .temporary }
@@ -697,6 +702,7 @@ struct SkiRaceView: View {
     }
 
     private func startNewTraining(deletePrevious: Bool) {
+        BeamCheck.shared.close()
         // Зритель прошлые результаты не удаляет — даже если запрос остался с прежней роли.
         results.startNewTraining(deletePrevious: deletePrevious && role != .watch)
         session.clearCourse()
@@ -1003,6 +1009,24 @@ struct SkiRaceView: View {
                 if readinessBlocked { readinessBlockCard }
                 if pultBlocked { pultBlockCard }
 
+                if session.startGateOpen, competitions.active != nil, variant == .ski {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(StartGate.openText, systemImage: "lock.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.wait)
+                        Button {
+                            session.releaseStartGate()
+                            if !ble.pultHoldsSensor { ble.send(Cmd.sync) }
+                        } label: {
+                            Label("Старт готов", systemImage: "checkmark")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.best)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 BigButton(title: "СТАРТ  № \(String(format: "%03d", bib))",
                           subtitle: startSubtitle,
                           systemImage: "flag.checkered", color: Theme.accent, large: gloves) {
@@ -1332,6 +1356,7 @@ struct SkiRaceView: View {
             setup = ModeSetup.apply(variant, sensorTotal: sensorTotal, includePending: session.onCourse.isEmpty)
             ble.assumeSensorMode(want)
         }
+        BeamCheck.shared.close()
         athlete = number
         lastStartTap = Date()
         lastStartBib = number
@@ -1624,6 +1649,7 @@ struct SkiRaceView: View {
                     .disabled(ble.pultHoldsSensor)
                     .opacity(ble.pultHoldsSensor ? 0.45 : 1)
                     RoundAction(title: "Старт готов", code: "#T", systemImage: "checkmark", color: Theme.best) {
+                        session.releaseStartGate()
                         ble.send(Cmd.sync)
                     }
                     .disabled(ble.pultHoldsSensor)   // пульт ведёт старты — его взвод не сбиваем

@@ -147,12 +147,14 @@ final class RaceSession: ObservableObject {
     /// Есть взведённый, кто ещё не пересёк калитку (ему достанется строка старта).
     var hasWaitingStarter: Bool { onCourse.contains { $0.crossedAt == nil && $0.passedOver != true } }
 
-    func sensorStarted(at date: Date = Date()) {
+    /// true — взмах открыл номер (кто-то из взведённых ушёл). false — пересечение ничьё или взведённых нет.
+    @discardableResult
+    func sensorStarted(at date: Date = Date()) -> Bool {
         // Старт отменили, а калитка осталась взведённой (сброс оборвал бы едущих): пересечение — ничьё.
         if gateArmedForNobody {
             gateArmedForNobody = false
             strayStart = (date, Set(onCourse.filter { $0.crossedAt != nil }.map(\.bib)))
-            return
+            return false
         }
         // Обойдённый следующим «СТАРТ» уже не стартует — старт ему не отдаём (раньше доставался «соседу»).
         // Старт — последнего взведённого ДО момента пересечения (с запасом 1 с на часы датчика): строка старта,
@@ -161,9 +163,26 @@ final class RaceSession: ObservableObject {
         // Взведённых до пересечения нет (часы датчика сбились) — как раньше, последний взведённый.
         let waiting: (Starter) -> Bool = { $0.crossedAt == nil && $0.passedOver != true }
         guard let i = onCourse.lastIndex(where: { waiting($0) && $0.startedAt <= date.addingTimeInterval(1) })
-                ?? onCourse.lastIndex(where: waiting) else { return }
+                ?? onCourse.lastIndex(where: waiting) else { return false }
         markCrossed(i, at: date)
         lastStartAt = date
+        return true
+    }
+
+    /// Соревнование, лыжи: после принятого старта канал глухой. Следующий взмах номер не открывает,
+    /// пока стартер не нажмёт «Старт готов». В тренировке не взводится.
+    @Published private(set) var startGateOpen = false
+
+    func holdStartGate(competition: Bool, pultHolds: Bool) {
+        guard StartGate.shouldHold(competition: competition, ski: variant == .ski, pultHolds: pultHolds) else { return }
+        startGateOpen = true
+    }
+
+    /// «Старт готов» снова взводит канал.
+    func releaseStartGate() { startGateOpen = false }
+
+    func dropsGateWave(competition: Bool, pultHolds: Bool) -> Bool {
+        StartGate.dropsWave(open: startGateOpen, competition: competition, ski: variant == .ski, pultHolds: pultHolds)
     }
 
     /// Старт отменили за 5 секунд, но сброс датчику не ушёл (на трассе едут другие): калитка взведена ни для кого.
@@ -761,5 +780,6 @@ final class RaceSession: ObservableObject {
         recentlyRemoved.removeAll()
         strayStart = nil
         gateArmedForNobody = false
+        startGateOpen = false
     }
 }

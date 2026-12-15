@@ -283,6 +283,11 @@ enum PDFReport {
                 y += 14
                 draw("* — изменено судьёй вручную.", at: CGRect(x: margin, y: y, width: width, height: 14), size: 9, color: grey)
             }
+            for note in Array(Set(s.results.compactMap(\.heatNote))).sorted() {
+                y += 14
+                ensure(16)
+                draw(note, at: CGRect(x: margin, y: y, width: width, height: 14), size: 9, color: grey)
+            }
             // Время с поправкой хода часов расходится с экраном датчика (30,00 → 29,91) — пометить (аудит 08.12.2026).
             if ClockCorrection.isOn, s.results.contains(where: \.isSensorTime) {
                 y += 14

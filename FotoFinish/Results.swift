@@ -65,6 +65,8 @@ struct RaceResult: Identifiable, Codable, Equatable {
     /// открывает свою тренировку и не попадает в вопрос «начать с них новую тренировку?» (проверка 09.12.2026).
     /// Своя копия его не ставит.
     var imported: Bool? = nil
+    /// Параллель: оба времени заезда и разница, одна и та же строка у дорожек этого заезда.
+    var heatNote: String? = nil
 
     var isManual: Bool { manual == true }
 
@@ -267,6 +269,10 @@ struct TrainingBounds {
 
 final class ResultsStore: ObservableObject {
     @Published private(set) var items: [RaceResult] = [] { didSet { revision &+= 1 } }
+    /// Лента «Не в зачёт»: импульс не сел на номер. Не входит в места и табло.
+    @Published private(set) var uncounted: [UncountedFinish] = []
+    /// Момент предыдущего годного финиша этого канала — для блока 5 с. Между запусками не хранится.
+    private(set) var lastValidFinish: Date?
     /// Растёт при каждом изменении результатов — ключ кэша экранов («Протокол» считает части дня один раз).
     private(set) var revision = 0
 
@@ -545,6 +551,10 @@ final class ResultsStore: ObservableObject {
         }
         load()
         loadDeleted()
+        if let data = defaults.data(forKey: Self.uncountedKey),
+           let list = try? JSONDecoder().decode([UncountedFinish].self, from: data) {
+            uncounted = list
+        }
     }
 
     // MARK: Удалённые результаты
@@ -685,6 +695,7 @@ final class ResultsStore: ObservableObject {
         setVerified(nil)
         trainingStarts = []
         defaults.removeObject(forKey: Self.trainingStartsKey)
+        clearUncounted()
     }
 
     /// Закончить текущую тренировку. Её результаты остаются «последней тренировкой».
@@ -1326,18 +1337,122 @@ final class ResultsStore: ObservableObject {
         save()
     }
 
-    /// Поменять номера у двух результатов: спортсмены финишировали не в том порядке, в каком стартовали.
+    /// Поменять номера у двух результатов. Времена остаются на своих строках. Обе строки помечаются правкой.
     func swapAthletes(_ a: RaceResult.ID, _ b: RaceResult.ID) {
         guard let i = items.firstIndex(where: { $0.id == a }), let j = items.firstIndex(where: { $0.id == b }), i != j else { return }
-        let bibI = items[i].athlete, infoI = items[i].info
+        let left = items[i], right = items[j]
+        guard left.athlete != right.athlete else { return }
         func lbl(_ x: Int?) -> String { x.map { String(format: "№ %03d", $0) } ?? "без номера" }
-        logChange(i, "обмен номерами: \(lbl(bibI)) → \(lbl(items[j].athlete))")
-        logChange(j, "обмен номерами: \(lbl(items[j].athlete)) → \(lbl(bibI))")
-        items[i].athlete = items[j].athlete
-        items[i].info = items[j].athlete.flatMap { lookup?($0) } ?? items[j].info
-        items[j].athlete = bibI
-        items[j].info = bibI.flatMap { lookup?($0) } ?? infoI
+        func was(_ r: RaceResult) -> String {
+            [r.athlete.map { String(format: "№ %03d", $0) }, r.text].compactMap { $0 }.joined(separator: " · ")
+        }
+        logChange(i, "поменять с номером: \(lbl(left.athlete)) → \(lbl(right.athlete))")
+        logChange(j, "поменять с номером: \(lbl(right.athlete)) → \(lbl(left.athlete))")
+        if items[i].manualFrom == nil { items[i].manualFrom = was(left) }
+        if items[j].manualFrom == nil { items[j].manualFrom = was(right) }
+        items[i].manual = true
+        items[j].manual = true
+        items[i].bibCheck = nil
+        items[j].bibCheck = nil
+        items[i].athlete = right.athlete
+        items[i].info = right.athlete.flatMap { lookup?($0) } ?? right.info
+        items[j].athlete = left.athlete
+        items[j].info = left.athlete.flatMap { lookup?($0) } ?? left.info
         save()
+    }
+
+    /// «Поменять с номером …»: вторая строка — последний результат с этим номером. Времена не трогаем.
+    @discardableResult
+    func swap(_ id: RaceResult.ID, withBib bib: Int) -> Bool {
+        guard let mine = items.first(where: { $0.id == id }), mine.athlete != bib,
+              let other = items.first(where: { $0.id != id && $0.athlete == bib }) else { return false }
+        swapAthletes(id, other.id)
+        return true
+    }
+
+    private static let uncountedKey = "results.uncounted"
+
+    /// Годный финиш этого канала: от него считаются следующие 5 с.
+    func noteValidFinish(at date: Date) {
+        if let last = lastValidFinish, date < last { return }
+        lastValidFinish = date
+    }
+
+    /// У номера уже есть время этого старта — повтор не садится поверх первой записи.
+    func hasOfficialTime(_ bib: Int, since: Date) -> Bool {
+        items.contains { $0.athlete == bib && $0.rawSeconds != nil && $0.date >= since.addingTimeInterval(-1) }
+    }
+
+    /// Та же сотая уже в протоколе — пара пульта и датчика, не новый импульс.
+    func isSameFinish(line: String, at date: Date) -> Bool {
+        guard let secs = TimeParser.seconds(from: line) else { return false }
+        return items.contains { item in
+            guard abs(item.date.timeIntervalSince(date)) < 900, let s = item.rawSeconds else { return false }
+            return abs(s - secs) < 0.02
+        }
+    }
+
+    /// true — импульс ушёл в «Не в зачёт» и на номер не садится.
+    @discardableResult
+    func parkFinish(line: String, at date: Date, variant: RaceVariant, hasLane: Bool,
+                    athlete: Int?, startedAt: Date?) -> Bool {
+        let already = athlete.flatMap { bib in startedAt.map { hasOfficialTime(bib, since: $0) } } ?? false
+        let kind = UncountedBlock.decide(variant: variant, hasLane: hasLane, at: date, lastValid: lastValidFinish,
+                                         alreadyTimed: already, sameFinish: isSameFinish(line: line, at: date))
+        guard kind.parks else {
+            if UncountedBlock.usesBlock(variant) { noteValidFinish(at: date) }
+            return false
+        }
+        addUncounted(text: line, at: date, reason: kind.reason)
+        return true
+    }
+
+    func addUncounted(text: String, at date: Date, reason: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        // Живая строка и её копия из журнала моста — одна строка ленты (окно как у пары пульт/датчик).
+        if uncounted.contains(where: { $0.text == trimmed && abs($0.date.timeIntervalSince(date)) < 900 }) { return }
+        uncounted.insert(UncountedFinish(date: date, text: trimmed, reason: reason), at: 0)
+        if uncounted.count > 200 { uncounted.removeLast(uncounted.count - 200) }
+        saveUncounted()
+    }
+
+    /// Судья перенёс строку «Не в зачёт» на номер. Время заезда остаётся, строка помечается правкой.
+    @discardableResult
+    func assignUncounted(_ id: UUID, bib: Int, mode: String) -> RaceResult? {
+        guard (1...998).contains(bib), let i = uncounted.firstIndex(where: { $0.id == id }) else { return nil }
+        let row = uncounted.remove(at: i)
+        saveUncounted()
+        guard let saved = consider(row.text, athlete: bib, mode: mode, lastCommand: nil, now: row.date) else {
+            uncounted.insert(row, at: min(i, uncounted.count))
+            saveUncounted()
+            return nil
+        }
+        guard let idx = items.firstIndex(where: { $0.id == saved.id }) else { return saved }
+        if items[idx].manualFrom == nil { items[idx].manualFrom = "не в зачёт · " + row.clock }
+        items[idx].manual = true
+        logChange(idx, "не в зачёт → " + String(format: "№ %03d", bib))
+        save()
+        return items[idx]
+    }
+
+    func clearUncounted() {
+        uncounted = []
+        lastValidFinish = nil
+        defaults.removeObject(forKey: Self.uncountedKey)
+    }
+
+    private func saveUncounted() {
+        if let data = try? JSONEncoder().encode(uncounted) { defaults.set(data, forKey: Self.uncountedKey) }
+    }
+
+    func setHeatNotes(_ notes: [(id: UUID, note: String?)]) {
+        var changed = false
+        for pair in notes {
+            guard let i = items.firstIndex(where: { $0.id == pair.id }), items[i].heatNote != pair.note else { continue }
+            items[i].heatNote = pair.note
+            changed = true
+        }
+        if changed { save() }
     }
 
     func setAthlete(_ athlete: Int?, for id: RaceResult.ID) {
@@ -1706,6 +1821,7 @@ struct ResultsView: View {
         let items = results.items(for: mode)
         let stats = ResultStats(items)
         let ordered = order.apply(items)
+        let heatNotes = Array(Set(items.compactMap(\.heatNote))).sorted()
         List {
             Section {
                 Picker("Порядок", selection: $order) {
@@ -1743,7 +1859,7 @@ struct ResultsView: View {
                 if let first = swapFrom {
                     HStack {
                         Image(systemName: "arrow.left.arrow.right")
-                        Text("Обмен номерами: \(first.athleteLabel) — коснитесь второго результата")
+                        Text("Поменять с номером … — коснитесь второй строки. Времена останутся, номера поменяются, обе строки будут помечены.")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                         Button("Отмена") { swapFrom = nil }.buttonStyle(.borderless)
@@ -1793,8 +1909,8 @@ struct ResultsView: View {
                     }
                     .swipeActions(edge: .leading) {
                         if !watching {
-                            // Финишировали не в том порядке — поменять номера у двух результатов.
-                            Button { swapFrom = r } label: { Label("Обмен", systemImage: "arrow.left.arrow.right") }
+                            // Финишировали не в том порядке — поменять только номера, времена остаются.
+                            Button { swapFrom = r } label: { Label("Поменять с номером…", systemImage: "arrow.left.arrow.right") }
                                 .tint(.blue)
                             Button { editResult = r } label: { Label("Изменить", systemImage: "pencil") }
                                 .tint(.purple)
@@ -1812,6 +1928,24 @@ struct ResultsView: View {
                 Text("Протокол (\(items.count))")
             }
             .listRowBackground(Theme.card)
+            if !heatNotes.isEmpty {
+                Section {
+                    ForEach(heatNotes, id: \.self) { note in
+                        Text(note).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.text)
+                    }
+                } header: {
+                    Text("Заезды")
+                }
+                .listRowBackground(Theme.card)
+            }
+            if !results.uncounted.isEmpty {
+                Section {
+                    UncountedTape(mode: mode ?? RaceVariant.ski.title)
+                } header: {
+                    Text("Не в зачёт")
+                }
+                .listRowBackground(Theme.card)
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
@@ -1871,6 +2005,52 @@ struct ResultsView: View {
                                   title: r.athleteLabel + " · " + (r.seconds.map { TimeParser.format($0) } ?? r.text),
                                   total: r.rawSeconds)
             }
+        }
+    }
+}
+
+/// Лента «Не в зачёт» внизу протокола. «На номер…» переносит строку, время заезда остаётся.
+struct UncountedTape: View {
+    @EnvironmentObject var results: ResultsStore
+    @EnvironmentObject var session: RaceSession
+    var mode: String
+    @State private var assign: UncountedFinish?
+    @State private var bibText = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(results.uncounted) { row in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.clock)
+                            .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+                        Text(row.reason + (TimeParser.seconds(from: row.text).map { " · " + TimeParser.format($0) } ?? ""))
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                    }
+                    Spacer()
+                    if !SessionRole.isWatching {
+                        Button("На номер…") { assign = row; bibText = "" }
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+            }
+            Text("Импульс не сел на номер. «На номер…» переносит строку в протокол с пометкой правки.")
+                .font(.caption2).foregroundStyle(Theme.secondary)
+        }
+        .alert("На номер", isPresented: Binding(get: { assign != nil }, set: { if !$0 { assign = nil } })) {
+            TextField("Номер", text: $bibText).keyboardType(.numberPad)
+            Button("Перенести") {
+                if let row = assign, let n = Int(bibText) {
+                    if let saved = results.assignUncounted(row.id, bib: n, mode: mode),
+                       session.onCourse.contains(where: { $0.bib == n }) {
+                        session.finished(saved.athlete, at: saved.date)
+                    }
+                }
+                assign = nil
+            }
+            Button("Отмена", role: .cancel) { assign = nil }
+        } message: {
+            Text(assign.map { "Время суток \($0.clock) встанет на номер. Первая запись не затирается." } ?? "")
         }
     }
 }
