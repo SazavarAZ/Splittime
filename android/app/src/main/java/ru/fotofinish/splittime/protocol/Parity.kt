@@ -346,7 +346,7 @@ object CourseRuns {
 
     fun speedLine(seconds: Double?, meters: Double = METERS): String? {
         val speed = kmh(seconds, meters) ?: return null
-        return "%.2f км/ч".format(speed)
+        return "%.2f км/ч".format(java.util.Locale.ROOT, speed)
     }
 }
 

@@ -304,8 +304,8 @@ ${(1..charts).joinToString("") { n ->
                 "<c:cat><c:strRef><c:f>$sheet!${chart.categories}</c:f></c:strRef></c:cat>" +
                 "<c:val><c:numRef><c:f>$sheet!$values</c:f></c:numRef></c:val><c:smooth val=\"0\"/></c:ser>"
         }.joinToString("")
-        val limits = (chart.yMax?.let { "<c:max val=\"%.6f\"/>".format(it) } ?: "") +
-            (chart.yMin?.let { "<c:min val=\"%.6f\"/>".format(it) } ?: "")
+        val limits = (chart.yMax?.let { "<c:max val=\"%.6f\"/>".format(java.util.Locale.ROOT, it) } ?: "") +
+            (chart.yMin?.let { "<c:min val=\"%.6f\"/>".format(java.util.Locale.ROOT, it) } ?: "")
         return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${xml(chart.title)}</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:lineChart><c:grouping val="standard"/>$series<c:marker val="1"/><c:axId val="1001"/><c:axId val="1002"/></c:lineChart><c:valAx><c:scaling>$limits</c:scaling></c:valAx></c:plotArea></c:chart></c:chartSpace>"""
     }
@@ -358,7 +358,7 @@ object ProtocolPdf {
         var place = 1
         val timed = ranked.mapIndexed { index, person ->
             if (index > 0 && kotlin.math.abs(person.key!! - ranked[index - 1].key!!) > 0.0005) place = index + 1
-            val gap = if (leader == null || person.key!! - leader < 0.0005) "—" else "+${"%.2f".format(person.key - leader)}"
+            val gap = if (leader == null || person.key!! - leader < 0.0005) "—" else "+${"%.2f".format(java.util.Locale.ROOT, person.key - leader)}"
             val bibText = person.bib?.let { "%03d".format(it) } ?: "—"
             val who = person.bib?.let(name).orEmpty().ifBlank { if (person.bib == null) "без номера" else "" }
             Row(listOf(place.toString(), bibText, who, person.shown, gap), green = place == 1)

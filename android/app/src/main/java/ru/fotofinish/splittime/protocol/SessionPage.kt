@@ -18,7 +18,7 @@ object SessionPage {
         val rows = results.joinToString(",") { row ->
             val id = ResultIds.of(row)
             val athlete = row.bib?.toString() ?: "null"
-            val seconds = row.seconds?.let { "%.3f".format(it) }
+            val seconds = row.seconds?.let { "%.3f".format(java.util.Locale.ROOT, it) }
             """{"id":"$id","date":${row.at},"athlete":$athlete,"mode":${q(row.mode)},"text":${q(row.display)},"demo":${row.demo}}"""
                 .let { if (seconds != null) it else it }
         }

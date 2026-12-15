@@ -814,7 +814,7 @@ private fun TrainingScreen(
                                 )
                             }
                             if (place != null) {
-                                val gap = if (place.second > 0.0005) " · +${"%.2f".format(place.second)}" else ""
+                                val gap = if (place.second > 0.0005) " · +${"%.2f".format(java.util.Locale.ROOT, place.second)}" else ""
                                 Text(if (place.first == 1) "1-й" else "${place.first}-й$gap", color = RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }

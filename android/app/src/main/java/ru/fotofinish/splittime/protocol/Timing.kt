@@ -192,7 +192,7 @@ object FinishVideo {
         if (total == null || total <= 0.0) return clockTime(wall) to false
         if (wall >= finishAt) return TimeFormat.format(total) to true
         val elapsed = total + (wall - finishAt) / 1000.0
-        val clock = if (elapsed >= 60.0) TimeFormat.format(elapsed) else "%.2f".format(kotlin.math.max(0.0, elapsed))
+        val clock = if (elapsed >= 60.0) TimeFormat.format(elapsed) else "%.2f".format(java.util.Locale.ROOT, kotlin.math.max(0.0, elapsed))
         return clock to false
     }
 

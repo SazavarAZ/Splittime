@@ -180,7 +180,7 @@ object Readiness {
                 volts > SENSOR_LOW_VOLTS -> CheckState.WARN
                 else -> CheckState.BAD
             }
-            list += ReadinessCheck("sensor-bat", "Заряд датчика", "%.2f В".format(volts), state)
+            list += ReadinessCheck("sensor-bat", "Заряд датчика", "%.2f В".format(java.util.Locale.ROOT, volts), state)
         }
 
         val (radioDetail, radioState) = when (val radio = input.radio) {

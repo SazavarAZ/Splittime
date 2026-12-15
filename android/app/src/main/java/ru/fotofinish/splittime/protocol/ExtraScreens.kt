@@ -243,8 +243,8 @@ object WeatherNow {
     )
 
     fun url(latitude: Double, longitude: Double): String {
-        val lat = "%.4f".format(latitude)
-        val lon = "%.4f".format(longitude)
+        val lat = "%.4f".format(java.util.Locale.ROOT, latitude)
+        val lon = "%.4f".format(java.util.Locale.ROOT, longitude)
         return "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,cloud_cover," +
             "wind_speed_10m,wind_gusts_10m,wind_direction_10m,snowfall&wind_speed_unit=ms&timezone=auto"
@@ -305,9 +305,9 @@ object WeatherNow {
     fun weatherText(now: Now): String {
         val parts = ArrayList<String>()
         parts += describe(now.code)
-        if (now.snowfall >= 0.1) parts += "снег %.1f см/ч".format(now.snowfall)
-        parts += "ветер %.0f м/с %s".format(now.wind, compass(now.direction))
-        if (now.gust >= now.wind + 3) parts += "порывы %.0f м/с".format(now.gust)
+        if (now.snowfall >= 0.1) parts += "снег %.1f см/ч".format(java.util.Locale.ROOT, now.snowfall)
+        parts += "ветер %.0f м/с %s".format(java.util.Locale.ROOT, now.wind, compass(now.direction))
+        if (now.gust >= now.wind + 3) parts += "порывы %.0f м/с".format(java.util.Locale.ROOT, now.gust)
         parts += "влажность ${now.humidity}%"
         return parts.joinToString(", ")
     }

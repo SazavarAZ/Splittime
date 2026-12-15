@@ -33,7 +33,7 @@ object LivePage {
     /** 2680 ppm → «−0,27». Ноль — поправки нет. */
     fun correctionPercent(ppm: Double): String? {
         if (ppm == 0.0) return null
-        return "%+.2f".format(-ppm / 10_000.0).replace('.', ',').replace('-', '−')
+        return "%+.2f".format(java.util.Locale.ROOT, -ppm / 10_000.0).replace('.', ',').replace('-', '−')
     }
 
     fun snapshot(

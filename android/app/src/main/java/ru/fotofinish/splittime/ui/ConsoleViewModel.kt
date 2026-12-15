@@ -1695,7 +1695,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 append(cfg.roleTitle)
                 cfg.idText?.let { append(" · ").append(it) }
                 cfg.version?.let { append(" · v").append(it) }
-                cfg.battery?.let { append(" · ").append("%.2f В".format(it)) }
+                cfg.battery?.let { append(" · ").append("%.2f В".format(java.util.Locale.ROOT, it)) }
                 TimerModeTitle(cfg.mode)?.let { append(" · ").append(it) }
             }
         }
@@ -3809,7 +3809,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val tail = if (gap == null) "" else {
             val percent = gap.second
             val sign = if (percent > 0) "+" else ""
-            " · ${sign}${"%.1f".format(percent)}%"
+            " · ${sign}${"%.1f".format(java.util.Locale.ROOT, percent)}%"
         }
         val picked = if (benchmarks.ref(bib) == null) "приложение выберет" else "выбран"
         return "Ориентир ($picked): $who$tail"

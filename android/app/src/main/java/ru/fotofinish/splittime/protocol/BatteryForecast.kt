@@ -67,7 +67,7 @@ class BatteryForecast {
         val span = if (hours < 1) {
             "≈ ${max(1, (hours * 60).roundToInt())} мин"
         } else {
-            "≈ %.1f ч".format(hours).replace('.', ',')
+            "≈ %.1f ч".format(java.util.Locale.ROOT, hours).replace('.', ',')
         }
         return "хватит примерно до $until ($span)"
     }

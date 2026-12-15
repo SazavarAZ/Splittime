@@ -142,7 +142,7 @@ data class BridgeBattery(val millivolts: Int, val charging: Boolean) {
     val isLow: Boolean get() = !charging && percent < 15
 
     val text: String
-        get() = "%d%% · %.2f В".format(percent, millivolts / 1000.0) + if (charging) " · заряжается" else ""
+        get() = "%d%% · %.2f В".format(java.util.Locale.ROOT, percent, millivolts / 1000.0) + if (charging) " · заряжается" else ""
 }
 
 sealed class BridgeMessage {
