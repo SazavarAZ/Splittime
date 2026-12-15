@@ -169,8 +169,8 @@ fun IosSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier:
             Modifier
                 .offset(x = x)
                 .size(27.dp)
-                .shadow(2.dp, CircleShape)
-                .background(Color.White, CircleShape),
+                .then(if (enabled) Modifier.shadow(2.dp, CircleShape) else Modifier)
+                .background(if (enabled) Color.White else Color.White.copy(alpha = 0.55f), CircleShape),
         )
     }
 }
@@ -212,7 +212,7 @@ fun BarCapsuleButton(label: String, onClick: () -> Unit, tint: Color = RaceColor
 }
 
 @Composable
-private fun barButtonFill(): Color =
+internal fun barButtonFill(): Color =
     if (LocalElevated.current) RaceColors.text.copy(alpha = 0.10f) else RaceColors.cardHi
 
 /**

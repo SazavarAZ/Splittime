@@ -479,7 +479,7 @@ private fun OrderRows(ui: UiState, list: List<Int>, editing: Boolean, onChange: 
                             ) { SymbolMark("line.3.horizontal", RaceColors.secondary, 22.dp) }
                         }
                     } else {
-                        SwipeRow("Удалить", onSwipe = { onChange(list - bib) }, surface = groupedCard) { line(Modifier.fillMaxWidth()) }
+                        SwipeRow(listOf(deleteAction { onChange(list - bib) }), surface = groupedCard) { line(Modifier.fillMaxWidth()) }
                     }
                 }
             }

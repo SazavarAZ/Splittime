@@ -628,7 +628,7 @@ class GapCloseTest {
         val names = listOf(
             "linkTitle", "bridgeTitle", "sensorLine", "entry", "hostText", "password",
             "draftBib", "draftLast", "draftFirst", "draftYear", "draftGender", "trialText",
-            "competitionLine", "pultQueue", "goalLine", "benchmarkLine",
+            "competitionLine", "goalLine",
         )
         val state = UiState(
             linkTitle = screenText(null),
@@ -644,9 +644,7 @@ class GapCloseTest {
             draftGender = screenText(null),
             trialText = screenText(null),
             competitionLine = screenText(null),
-            pultQueue = screenText(null),
             goalLine = screenText(null),
-            benchmarkLine = screenText(null),
         )
         for (name in names) {
             val field = UiState::class.java.getDeclaredField(name)

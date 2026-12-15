@@ -268,6 +268,15 @@ object RunComparison {
         return out
     }
 
+    /** «цель 1:01.50 · лучшая в тренировке 1:00.98» под номером на экране гонки. */
+    fun goalLine(bib: Int, goal: Double?, all: List<ProtocolEntry>, mode: String, bounds: TrainingBounds, now: Long): String {
+        val best = all.filter { it.bib == bib && it.mode == mode && !it.demo && bounds.same(it.at, now) }.mapNotNull { it.seconds }.minOrNull()
+        return listOfNotNull(
+            goal?.let { "цель ${TimeFormat.format(it)}" },
+            best?.let { "лучшая в тренировке ${TimeFormat.format(it)}" },
+        ).joinToString(" · ").ifEmpty { "Поставить цель на заезд" }
+    }
+
     /** Лучшее время того же номера до этого заезда: тот же режим, то же соревнование, та же тренировка, тот же признак демо. */
     fun bestBefore(now: ProtocolEntry, all: List<ProtocolEntry>, bounds: TrainingBounds = TrainingBounds.none): Double? {
         val bib = now.bib ?: return null

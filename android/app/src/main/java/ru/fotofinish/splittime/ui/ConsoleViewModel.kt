@@ -64,6 +64,7 @@ import ru.fotofinish.splittime.protocol.GoalSave
 import ru.fotofinish.splittime.protocol.HeatOutcome
 import ru.fotofinish.splittime.protocol.JudgeConsole
 import ru.fotofinish.splittime.protocol.LivePage
+import ru.fotofinish.splittime.protocol.LiveSnap
 import ru.fotofinish.splittime.protocol.LinkStrip
 import ru.fotofinish.splittime.protocol.LineEnding
 import ru.fotofinish.splittime.protocol.LineSplitter
@@ -224,10 +225,7 @@ data class UiState(
     val operatorAsk: String? = null,
     val voiceOn: Boolean = false,
     val pultOnline: Boolean = false,
-    val pultQueue: String = "",
     val goalLine: String = "",
-    val benchmarkLine: String = "",
-    val benchmarkChoices: List<BenchmarkChoice> = emptyList(),
     val trainingOpen: Boolean = false,
     val bracket: Bracket? = null,
     val logoCustom: Boolean = false,
@@ -237,6 +235,7 @@ data class UiState(
     val shareUrl: String = "",
     val gloves: Boolean = false,
     val finishVideo: Boolean = true,
+    val pult: PultUi = PultUi(),
     val pultSeen: Boolean = false,
     val appearance: String = "dark",
     val volumeKeys: Boolean = false,
@@ -253,8 +252,6 @@ data class UiState(
     val intervalBeeps: Boolean = true,
     val liveBoard: Boolean = true,
     val laneIds: List<Int> = emptyList(),
-    val bibIntervals: List<String> = emptyList(),
-    val pultInterval: Int = 10,
     val clockPhase: String = "notSet",
     val clockBusy: Boolean = false,
     val journalPending: Int = 0,
@@ -265,8 +262,6 @@ data class UiState(
     val sensorSwitching: Boolean = false,
     val protocolSaveFailed: Boolean = false,
     val sensorIdMissing: Boolean = false,
-    val pultFirmware: String? = null,
-    val pultBattery: String? = null,
     val autoReconnect: Boolean = true,
     val trainingStarted: Long? = null,
     val competitionNext: Int? = null,
@@ -274,7 +269,6 @@ data class UiState(
     val undoUntil: Long = 0,
     val allOnFinish: Boolean = false,
     val lanOn: Boolean = true,
-    val localUrl: String = "",
     val autoEndedAt: Long = 0,
     val backupDue: Boolean = false,
     val laneTimes: List<String> = emptyList(),
@@ -299,9 +293,6 @@ data class UiState(
     val activeAthletes: List<Athlete> = emptyList(),
     val pageOpens: Int = 0,
     val coachCode: String = "",
-    val pultEvents: List<String> = emptyList(),
-    val pultResults: List<String> = emptyList(),
-    val pultOnCourse: String = "",
     val sensorMode: Int? = null,
     val sensorConfig: ru.fotofinish.splittime.protocol.SensorConfig? = null,
     val sensorAnswers: List<SensorAnswer> = emptyList(),
@@ -321,7 +312,55 @@ internal fun screenText(value: String?): String = value ?: ""
 /** Нерешённый заезд сетки, в который судья вписывает итог. */
 
 /** Строка выбора ориентира: 0 — «ровесник выберет приложение». */
-data class BenchmarkChoice(val bib: Int, val label: String)
+/** Экран «Выносной пульт». */
+data class PultUi(
+    val known: Boolean = false,
+    val online: Boolean = false,
+    val battery: String? = null,
+    val firmware: String? = null,
+    val waitingGate: Int? = null,
+    val queue: List<Pair<Int, Int>> = emptyList(),
+    val onCourse: List<Int> = emptyList(),
+    val events: List<String> = emptyList(),
+    val results: List<Pair<Int, String>> = emptyList(),
+    val interval: Int = 10,
+    val own: List<Pair<Int, Int>> = emptyList(),
+    /** Сколько номеров списка примет пульт: в конец очереди и вместо неё. */
+    val toAppend: Int = 0,
+    val toReplace: Int = 0,
+)
+
+/** Настройки списка результатов: на iPhone это `@AppStorage`, поэтому они переживают перезапуск. */
+class BoardSettings(private val prefs: android.content.SharedPreferences) {
+    private val orderState = androidx.compose.runtime.mutableStateOf(
+        if (prefs.getString("r.order", "") == "recent") ru.fotofinish.splittime.protocol.ResultsBoard.Order.NEWEST
+        else ru.fotofinish.splittime.protocol.ResultsBoard.Order.RANK,
+    )
+    private val metricState = androidx.compose.runtime.mutableStateOf(
+        if (prefs.getString("r.metric", "") == "speed") ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED
+        else ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME,
+    )
+    private val metersState = androidx.compose.runtime.mutableStateOf(prefs.getInt("r.distance", 30).coerceIn(5, 1000))
+
+    var order: ru.fotofinish.splittime.protocol.ResultsBoard.Order
+        get() = orderState.value
+        set(value) {
+            orderState.value = value
+            prefs.edit().putString("r.order", if (value == ru.fotofinish.splittime.protocol.ResultsBoard.Order.NEWEST) "recent" else "ranking").apply()
+        }
+    var metric: ru.fotofinish.splittime.protocol.BoardPool.Metric
+        get() = metricState.value
+        set(value) {
+            metricState.value = value
+            prefs.edit().putString("r.metric", if (value == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED) "speed" else "time").apply()
+        }
+    var meters: Int
+        get() = metersState.value
+        set(value) {
+            metersState.value = value.coerceIn(5, 1000)
+            prefs.edit().putInt("r.distance", metersState.value).apply()
+        }
+}
 
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     // Выше init: publish() читает список уже при создании модели.
@@ -330,6 +369,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var answerTo: Pair<String, Long>? = null
 
     private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
+    /** Порядок, показатель и дистанция общие для табло гонки и «Всего протокола». */
+    val board = BoardSettings(prefs)
     private val trainings = TrainingLog(
         read = { prefs.getString("training.past", null) },
         write = { value ->
@@ -443,6 +484,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var tones: ToneGenerator? = null
     private var spokenId = 0L
     private var tts: TextToSpeech? = null
+    /** Страница в облаке и пост в Telegram. */
+    val cloud: ru.fotofinish.splittime.link.CloudLive by lazy {
+        ru.fotofinish.splittime.link.CloudLive(
+            prefs, viewModelScope, ::liveJson,
+            canPublish = { !console.observer && console.role != PhoneRole.WATCH },
+            onChange = ::publish,
+        ) { telegram, why -> noteQuiet(if (telegram) CrashReports.Problem.LIVE_TELEGRAM else CrashReports.Problem.LIVE_YANDEX, why) }
+    }
+    private var diskUploading = false
     /** До init: publish() в конструкторе читает это поле. */
     private var bracket: Bracket? = null
 
@@ -450,6 +500,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         console.nameOf = { bib -> roster.athlete(bib)?.name?.takeIf { it.isNotBlank() } }
+        console.autoIncrement = prefs.getBoolean("r.autoIncrement", false)
+        console.onAutoBib = { entry = it.toString() }
         load()
         link.listener = { event ->
             viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
@@ -470,6 +522,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         publish()
         watchInterval()
+        cloud
     }
 
     fun connect() {
@@ -1116,6 +1169,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setAutoIncrement(on: Boolean) {
+        console.autoIncrement = on
+        prefs.edit().putBoolean("r.autoIncrement", on).apply()
+        publish()
+    }
+
+    fun autoIncrement(): Boolean = console.autoIncrement
+
     fun removeDemoResults() {
         console.removeDemo()
         publish()
@@ -1187,12 +1248,20 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setLanPage(on: Boolean) {
         prefs.edit().putBoolean("live.lan", on).apply()
+        lanError = if (!on) null else runCatching { editServer.start() }.exceptionOrNull()?.let { "Не удалось открыть страницу: порт 8080 занят другим приложением" }
         publish()
     }
 
+    private var lanError: String? = null
+    fun lanProblem(): String? = lanError
+
+    /** Адреса страницы в сетях этого телефона. */
+    fun lanPages(): List<Pair<String, String>> = EditServer.pages(accessKey)
+
+    fun liveSnap(): LiveSnap = LiveSnap.of(liveJson())
+
     fun enableCloudPublish() {
-        prefs.edit().putBoolean("cloud.on", true).apply()
-        if (cloudKeysReady()) publishCloud()
+        cloud.setYandex(true)
         publish()
     }
 
@@ -1912,8 +1981,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 "${console.heat.name(lane.id)} № ${Cmd.pad(lane.bib, 3)} · $mark"
             },
             laneIds = console.heat.lanes.map { it.id },
-            bibIntervals = console.pultIntervals.toSortedMap().map { (bib, seconds) -> "$bib:$seconds" },
-            pultInterval = console.pultDefaultInterval.coerceIn(1, 600),
             clockPhase = screenText(console.clockPhase),
             clockBusy = clockBusy,
             competitionLine = screenText(console.competition?.let { "${it.name} · попытка ${it.run} из ${it.attempts} · ${it.rankingTitle}" }),
@@ -1930,10 +1997,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             operatorAsk = console.operatorRequest,
             voiceOn = voiceOn,
             pultOnline = console.pult.online,
-            pultQueue = screenText(console.pult.queue.joinToString(", ") { "№ ${Cmd.pad(it.bib, 3)} +${it.seconds} с" }),
+            pult = pultUi(),
             goalLine = screenText(goalCaption()),
-            benchmarkLine = screenText(benchmarkCaption()),
-            benchmarkChoices = benchmarkChoices(),
             trainingOpen = trainingOpen(),
             bracket = bracket,
             logoCustom = logoFile().exists(),
@@ -1966,10 +2031,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             sensorSwitching = System.currentTimeMillis() < modeBusyUntil || console.commandsInFlight(System.currentTimeMillis()),
             protocolSaveFailed = protocolSaveFailed,
             sensorIdMissing = !console.sensorIdHidden && console.needsSensorRestore() && (transportReady() || console.demo),
-            pultFirmware = console.pult.firmware,
-            pultBattery = console.pult.millivolts?.let { mv ->
-                ru.fotofinish.splittime.protocol.BridgeBattery(mv, console.pult.charging).text
-            },
             autoReconnect = autoReconnect,
             trainingStarted = trainingStart(),
             competitionNext = console.competition?.let { race ->
@@ -1984,7 +2045,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             undoUntil = console.undoUntil(),
             allOnFinish = console.heat.allOnFinish,
             lanOn = prefs.getBoolean("live.lan", true),
-            localUrl = if (::accessKey.isInitialized && prefs.getBoolean("live.lan", true)) EditServer.shareUrl(accessKey).orEmpty() else "",
             autoEndedAt = if (trainingStart() == null || prefs.contains("training.end")) prefs.getLong("training.autoEnded", 0) else 0,
             backupDue = backupIsDue(),
             laneTimes = console.heat.lanes.map { it.text.orEmpty() },
@@ -2009,11 +2069,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             activeAthletes = roster.activePeople(),
             pageOpens = pageOpens,
             coachCode = screenText(coachShortCode()),
-            pultEvents = console.pult.events.toList(),
-            pultResults = console.pult.results.map { finish -> "${finish.bib}|${finish.result}" },
-            pultOnCourse = screenText(
-                if (console.pult.onCourse.isEmpty()) "" else console.pult.onCourse.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" },
-            ),
             sensorMode = console.sensorConfig?.mode,
             sensorConfig = console.sensorConfig,
             sensorAnswers = sensorAnswers,
@@ -3064,43 +3119,56 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         send(PultCommands.remove(bib))
     }
 
-    fun pultLoadList(replace: Boolean) {
-        if (!console.pult.online || console.observer) {
-            console.banner = "Список на пульт отправляет телефон оператора, когда пульт на связи"
-            publish()
-            return
-        }
-        if (replace && console.pult.waitingGate != null) {
-            console.banner = "Заменить очередь во время отсчёта пульт не даст"
-            publish()
-            return
-        }
-        val bibs = roster.queue().map { it.bib }
+    private fun pultList(replace: Boolean): List<Int> = PultCommands.startList(
+        roster.queue().map { it.bib }, replace,
+        if (replace) emptyList() else console.pult.queue.map { it.bib },
+        console.course.map { it.bib }.toSet() + console.pult.onCourse,
+    )
+
+    /** Стартовый список — в очередь пульта. Возвращает, сколько номеров отправлено. */
+    fun pultLoadList(replace: Boolean): Int {
+        if (!console.pult.online || console.observer || (replace && console.pult.waitingGate != null)) return 0
+        val count = pultList(replace).size
         val takes = pultVersionAtLeast(console.pult.firmware, 2, 2)
         val cmds = PultCommands.planStartList(
-            bibs, replace, console.pult.queue.map { it.bib },
+            roster.queue().map { it.bib }, replace, console.pult.queue.map { it.bib },
             console.course.map { it.bib }.toSet() + console.pult.onCourse.toSet(), takes,
         )
-        if (cmds.isEmpty()) {
-            console.banner = "В список пульта некого добавить"
-            publish()
-            return
-        }
+        if (cmds.isEmpty()) return 0
         if (replace) console.pult.queue.clear()
         sendSequence(cmds, if (takes) 400 else 500)
-        console.banner = "Пульт: стартовый список, команд ${cmds.size}"
         publish()
+        return count
     }
 
-    fun pultCorrect(was: Int, now: Int) {
-        if (!console.pult.online || console.observer || now <= 0) return
-        send(PultCommands.correctFinish(was, now))
-        val course = console.course.mapNotNull { starter ->
-            val at = starter.crossedAt ?: return@mapNotNull null
-            starter.bib to ((System.currentTimeMillis() - at) / 1000).toInt()
-        }
-        if (course.isNotEmpty()) send(PultCommands.courseCommand(course))
+    fun pultRefresh() {
+        if (transportReady() && !console.demo) sendSequence(PultCommands.refresh(), 600)
     }
+
+    /** «Датчик: калитка без фиксации»: #o3 и через 1,2 с — запрос параметров. */
+    fun pultGateSensor() {
+        send(Cmd.sensor(3))
+        viewModelScope.launch {
+            delay(1_200)
+            if (console.canSendToSensor()) send(Cmd.query)
+        }
+    }
+
+    private fun pultUi() = PultUi(
+        known = console.pult.known,
+        online = console.pult.online,
+        battery = console.pult.millivolts?.let { ru.fotofinish.splittime.protocol.BridgeBattery(it, console.pult.charging).text },
+        firmware = console.pult.firmware,
+        waitingGate = console.pult.waitingGate,
+        queue = console.pult.queue.map { it.bib to it.seconds },
+        onCourse = console.pult.onCourse.toList(),
+        events = console.pult.events.take(30),
+        results = console.pult.results.map { it.bib to it.result },
+        interval = console.pultDefaultInterval.coerceIn(1, 600),
+        own = console.pultIntervals.toSortedMap().map { (bib, seconds) -> bib to seconds },
+        toAppend = pultList(false).size,
+        toReplace = pultList(true).size,
+    )
 
     fun answerOperator(allow: Boolean) {
         send(if (allow) OperatorGate.allow() else OperatorGate.deny())
@@ -3344,10 +3412,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun setCloudMinute(on: Boolean) {
-        prefs.edit().putString("cloud.minute", if (on) "1" else "0").apply()
-    }
-
     fun setLaneBib(lane: Int, bib: Int) {
         val id = console.heat.setBib(bib, lane)
         if (id != null) {
@@ -3411,7 +3475,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun clipFor(row: ru.fotofinish.splittime.protocol.ProtocolEntry): ru.fotofinish.splittime.protocol.CourseRuns.Clip? =
         ru.fotofinish.splittime.protocol.CourseRuns.match(courseBook, row)
 
-    fun speedLine(seconds: Double?): String? = ru.fotofinish.splittime.protocol.CourseRuns.speedLine(seconds)
+    /** Ролик финиша этой записи, если он снят. */
+    fun finishVideoOf(row: ru.fotofinish.splittime.protocol.ProtocolEntry): String? =
+        ru.fotofinish.splittime.protocol.FinishClip.fileName(ru.fotofinish.splittime.protocol.ResultIds.of(row)).takeIf { courseVideoPath(it) != null }
+
+    fun speedLine(seconds: Double?): String? = ru.fotofinish.splittime.protocol.CourseRuns.speedLine(seconds, board.meters.toDouble())
 
     fun readSessionText(url: String, done: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -3518,7 +3586,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (newest.id <= spokenId || newest.demo) return
         spokenId = newest.id
-        publishCloud()
         if (finishSoundOn) beepFinish()
         if (finishVibrationOn) buzzFinish()
         if (!voiceOn) return
@@ -3547,84 +3614,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun publishCloud() {
-        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
-        val access = prefs.getString("cloud.key", "").orEmpty().trim()
-        val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
-        if (prefs.getBoolean("cloud.on", false) && bucket.isNotEmpty() && access.isNotEmpty() && secret.isNotEmpty()) {
-            val body = sessionJson().toByteArray(Charsets.UTF_8)
-            val folder = prefs.getString("cloud.folder", "live").orEmpty().ifBlank { "live" }
-            val signed = S3Signer.put(bucket, "$folder/session.json", body, access, secret, amzNow())
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val conn = URL(signed.url).openConnection() as HttpURLConnection
-                    conn.requestMethod = "PUT"
-                    conn.setRequestProperty("Content-Type", "application/json")
-                    conn.setRequestProperty("x-amz-acl", "public-read")
-                    conn.setRequestProperty("x-amz-content-sha256", signed.payloadHash)
-                    conn.setRequestProperty("x-amz-date", signed.amzDate)
-                    conn.setRequestProperty("Authorization", signed.authorization)
-                    conn.doOutput = true
-                    conn.outputStream.use { it.write(signed.body) }
-                    conn.responseCode
-                    conn.disconnect()
-                }
-            }
-        }
-        val token = prefs.getString("tg.token", "").orEmpty().trim()
-        val chat = prefs.getString("tg.chat", "").orEmpty().trim()
-        if (prefs.getBoolean("tg.on", false) && token.isNotEmpty() && chat.isNotEmpty()) {
-            val table = TelegramText.table(
-                listOf("№", "Результат"),
-                console.results.take(20).map { listOf(it.bib?.toString() ?: "", it.display) },
-            )
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val conn = URL("https://api.telegram.org/bot$token/sendMessage").openConnection() as HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.setRequestProperty("Content-Type", "application/json")
-                    conn.doOutput = true
-                    val payload = """{"chat_id":${TelegramText.esc(chat).let { if (it.toLongOrNull() != null) it else "\"$it\"" }},"text":${jsonString(table)}}"""
-                    conn.outputStream.use { it.write(payload.toByteArray()) }
-                    conn.responseCode
-                    conn.disconnect()
-                }
-            }
-        }
-    }
-
-    fun setCloud(on: Boolean, bucket: String, key: String, secret: String, folder: String = "") {
-        val editor = prefs.edit().putBoolean("cloud.on", on)
-        if (bucket.isNotBlank()) editor.putString("cloud.bucket", bucket.trim())
-        if (key.isNotBlank()) editor.putString("cloud.key", key.trim())
-        if (secret.isNotBlank()) editor.putString("cloud.secret", secret.trim())
-        if (folder.isNotBlank()) editor.putString("cloud.folder", folder.trim())
-        editor.apply()
-        val storedBucket = prefs.getString("cloud.bucket", "").orEmpty()
-        val storedKey = prefs.getString("cloud.key", "").orEmpty()
-        val storedSecret = prefs.getString("cloud.secret", "").orEmpty()
-        if (on) publishCloud()
-        console.banner = if (storedBucket.isBlank() || storedKey.isBlank() || storedSecret.isBlank()) {
-            "Яндекс Облако: нужны бакет и ключи. Без них ничего не отправляется."
-        } else "Снимок отправлен в бакет, если ключи верные"
-        publish()
-    }
-
-    fun setTelegram(on: Boolean, token: String, chat: String) {
-        val editor = prefs.edit().putBoolean("tg.on", on)
-        if (token.isNotBlank()) editor.putString("tg.token", token.trim())
-        if (chat.isNotBlank()) editor.putString("tg.chat", chat.trim())
-        editor.apply()
-        if (on) publishCloud()
-        publish()
-    }
-
     private fun amzNow(): String {
         val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(java.time.ZoneOffset.UTC)
         return fmt.format(java.time.Instant.now())
     }
-
-    private fun jsonString(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
 
     fun applyScoreboard() {
         val here = console.bridgeState.targetOrNull
@@ -3708,15 +3701,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun setBenchmark(bib: Int) = setBenchmarkFor(armedBib(), bib)
-
     fun setBenchmarkFor(athlete: Int, ref: Int) {
         if (athlete == 0) return
         benchmarks.set(athlete, ref.takeIf { it != 0 })
         publish()
     }
-
-    fun setGoal(text: String): String = setGoalFor(armedBib(), text)
 
     fun setGoalFor(bib: Int, text: String): String {
         val message = GoalSave.message(bib, text)
@@ -3855,23 +3844,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         competition = console.competition,
         bracket = bracket,
         bounds = bounds(),
+        boardItems = ru.fotofinish.splittime.protocol.BoardPool.of(
+            console.results, null, trainingStart(), endedAt(), bounds(), System.currentTimeMillis(),
+        ),
+        ppm = console.clockPpm,
     )
-
-    private fun dayBests(bib: Int): Map<String, Double> {
-        val out = HashMap<String, Double>()
-        console.results.forEach { row ->
-            if (row.bib != bib || row.demo || row.seconds == null) return@forEach
-            val key = bounds().seasonKey(row.at) + "|" + row.mode
-            out[key] = minOf(out[key] ?: Double.POSITIVE_INFINITY, row.seconds)
-        }
-        return out
-    }
-
-    fun choicesFor(bib: Int): List<BenchmarkChoice> = choicesOf(bib)
-
-    fun goalLineFor(bib: Int): String = goalOf(bib)
-
-    fun benchmarkLineFor(bib: Int): String = benchmarkOf(bib)
 
     fun markRerun(id: Long) {
         if (console.markRerun(id)) {
@@ -3880,51 +3857,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun benchmarkChoices(): List<BenchmarkChoice> = choicesOf(armedBib())
-
-    private fun choicesOf(bib: Int): List<BenchmarkChoice> {
-        if (bib == 0) return emptyList()
-        val me = roster.athlete(bib)?.birthYear ?: 0
-        val others = AthleteBenchmark.sortedOthers(me, roster.master.toList(), bib)
-        return listOf(BenchmarkChoice(0, "Ровесник (выберет приложение)")) + others.map { athlete ->
-            BenchmarkChoice(athlete.bib, "№ ${Cmd.pad(athlete.bib, 3)} ${athlete.name}")
-        }
-    }
-
-    private fun benchmarkCaption(): String = benchmarkOf(armedBib())
-
-    private fun benchmarkOf(bib: Int): String {
-        if (bib == 0) return ""
-        val mine = dayBests(bib)
-        val candidates = roster.master.map { athlete ->
-            AthleteBenchmark.Candidate(athlete.bib, athlete.birthYear.takeIf { it > 0 }, dayBests(athlete.bib).keys)
-        }
-        val ref = benchmarks.ref(bib) ?: AthleteBenchmark.peer(
-            bib,
-            roster.athlete(bib)?.birthYear?.takeIf { it > 0 },
-            candidates,
-            mine.keys,
-        )
-        val who = ref?.let { "№ ${Cmd.pad(it, 3)} ${roster.athlete(it)?.name.orEmpty()}".trim() } ?: "не выбран"
-        val gap = ref?.let { AthleteBenchmark.gaps(mine, dayBests(it)).lastOrNull() }
-        val tail = if (gap == null) "" else {
-            val percent = gap.second
-            val sign = if (percent > 0) "+" else ""
-            " · ${sign}${"%.1f".format(java.util.Locale.ROOT, percent)}%"
-        }
-        val picked = if (benchmarks.ref(bib) == null) "приложение выберет" else "выбран"
-        return "Ориентир ($picked): $who$tail"
-    }
-
     private fun goalCaption(): String = goalOf(armedBib())
 
+    /** Строка под номером: цель и лучшая попытка этой тренировки, как `goalLine` на iPhone. */
     private fun goalOf(bib: Int): String {
         if (bib == 0) return ""
-        val goal = goals.goal(bib, trainingStart(), trainingOpen())
-        val last = console.results.filter { it.bib == bib }.maxByOrNull { it.at }
-        val notes = if (last != null) RunComparison.notes(last, console.results, goal, bounds()) else emptyList()
-        if (notes.isNotEmpty()) return notes.joinToString(" · ") { it.text }
-        return goal?.let { "цель ${TimeFormat.format(it)}" }.orEmpty()
+        return RunComparison.goalLine(
+            bib, goals.goal(bib, trainingStart(), trainingOpen()),
+            console.results, console.variant.title, bounds(), System.currentTimeMillis(),
+        )
     }
 
     private fun exportDir() = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
@@ -4215,6 +4156,55 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (got.first is YandexDiskApi.Reply.Unauthorized) return YandexDiskApi.UNAUTHORIZED
         val url = YandexDiskApi.publicUrl(got.second)
         return if (url.isNullOrEmpty()) uploaded else ProtocolMenu.publishBody(url)
+    }
+
+    fun diskPublicUrl(): String = prefs.getString("yadisk.publicURL", "").orEmpty()
+    fun diskBusy(): Boolean = diskUploading
+    fun liveAutoPublish(): Boolean = prefs.getBoolean("live.autoPublish", false)
+    fun setLiveAutoPublish(on: Boolean) = prefs.edit().putBoolean("live.autoPublish", on).apply()
+
+    /** «Живые результаты.pdf» на Яндекс Диске. Ссылка на файл при обновлении остаётся прежней. */
+    fun publishLivePdf(done: (Boolean) -> Unit = {}) {
+        val token = prefs.getString(YandexDiskApi.TOKEN_KEY, null)?.trim().orEmpty()
+        if (token.isEmpty() || diskUploading) return done(false)
+        diskUploading = true
+        publish()
+        val snap = liveSnap()
+        val logo = logoBytes()
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { publishPdf(token, LivePdf.make(snap, logo)) }.getOrElse { null to "Не удалось опубликовать. Проверьте интернет." }
+            withContext(Dispatchers.Main) {
+                diskUploading = false
+                val (url, message) = result
+                if (url != null) prefs.edit().putString("yadisk.publicURL", url).apply()
+                if (message == YandexDiskApi.UNAUTHORIZED) prefs.edit().remove(YandexDiskApi.TOKEN_KEY).apply()
+                diskMessage = message
+                publish()
+                done(url != null)
+            }
+        }
+    }
+
+    private fun publishPdf(token: String, bytes: ByteArray): Pair<String?, String> {
+        val folder = "Живые результаты"
+        fun refused(reply: YandexDiskApi.Reply) = null to if (reply is YandexDiskApi.Reply.Unauthorized) YandexDiskApi.UNAUTHORIZED else diskFailure(reply)
+        val made = YandexDiskApi.folderPut(folder)
+        val hasFolder = diskExchange(made.method, made.url, token, null).first is YandexDiskApi.Reply.Ok
+        val path = YandexDiskApi.filePath(folder, "Живые результаты.pdf", hasFolder)
+        val ask = YandexDiskApi.uploadGet(path)
+        val upload = diskExchange(ask.method, ask.url, token, null)
+        if (upload.first !is YandexDiskApi.Reply.Ok) return refused(upload.first)
+        val href = YandexDiskApi.href(upload.second) ?: return refused(YandexDiskApi.Reply.Bad)
+        val sent = diskExchange("PUT", href, null, bytes)
+        if (sent.first !is YandexDiskApi.Reply.Ok) return refused(sent.first)
+        val open = YandexDiskApi.publishPut(path)
+        val opened = diskExchange(open.method, open.url, token, null)
+        if (opened.first !is YandexDiskApi.Reply.Ok) return refused(opened.first)
+        val look = YandexDiskApi.publicGet(path)
+        val got = diskExchange(look.method, look.url, token, null)
+        if (got.first !is YandexDiskApi.Reply.Ok) return refused(got.first)
+        val url = YandexDiskApi.publicUrl(got.second)?.takeIf { it.isNotEmpty() } ?: return refused(YandexDiskApi.Reply.Bad)
+        return url to "Ссылка на протокол: $url\nПри повторной публикации файл обновится, ссылка останется той же."
     }
 
     private fun diskFailure(reply: YandexDiskApi.Reply): String = when (reply) {

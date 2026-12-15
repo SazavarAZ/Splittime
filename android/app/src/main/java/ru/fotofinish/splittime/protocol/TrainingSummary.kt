@@ -63,12 +63,12 @@ object TrainingSummaryPage {
 
     /** Ссылка на выложенную страницу, как `CloudLive.publishArchive`: `<папка>/t/<день>/index.html`. */
     fun archiveUrl(bucket: String, folder: String, fileDay: String): String {
-        val root = folder.trim().ifBlank { "live" }
+        val root = LiveFolder.clean(folder)
         return "https://${S3Signer.HOST}/$bucket/$root/t/$fileDay/index.html"
     }
 
     fun archiveKey(folder: String, fileDay: String): String {
-        val root = folder.trim().ifBlank { "live" }
+        val root = LiveFolder.clean(folder)
         return "$root/t/$fileDay/index.html"
     }
 

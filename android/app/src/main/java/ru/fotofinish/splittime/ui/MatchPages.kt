@@ -110,55 +110,9 @@ fun WizardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, onTrial: (
     }
 }
 
-@Composable
-fun ResultsBoardPage(vm: ConsoleViewModel, onBack: () -> Unit) {
-    val items = vm.boardItems()
-    var order by remember { mutableStateOf(ResultsBoard.Order.RANK) }
-    var metric by remember { mutableStateOf(ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME) }
-    val rows = ResultsBoard.ordered(items, order)
-    InfoPage("Весь протокол", onBack, trailing = { BoardExportMenu(vm, items) }) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallAction("По порядку", if (order == ResultsBoard.Order.NEWEST) RaceColors.accent else RaceColors.cardHi) {
-                order = ResultsBoard.Order.NEWEST
-            }
-            SmallAction("Рейтинг", if (order == ResultsBoard.Order.RANK) RaceColors.accent else RaceColors.cardHi) {
-                order = ResultsBoard.Order.RANK
-            }
-            SmallAction("Время", if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME) RaceColors.accent else RaceColors.cardHi) {
-                metric = ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME
-            }
-            SmallAction("Скорость", if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED) RaceColors.accent else RaceColors.cardHi) {
-                metric = ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED
-            }
-        }
-        if (rows.isEmpty()) {
-            Text("Ждём первый финиш: лучший — зелёным, худший — красным, справа — отставание.", color = RaceColors.secondary)
-        }
-        val ranked = ResultsBoard.ordered(items, ResultsBoard.Order.RANK)
-        rows.forEachIndexed { index, row ->
-            val gap = ResultsBoard.gap(row, ranked)
-            val gapText = if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME) {
-                gap?.let { if (it > 0.0005) "  +${TimeFormat.format(it)}" else "" }.orEmpty()
-            } else ""
-            val shown = ru.fotofinish.splittime.protocol.BoardPool.shown(row, metric)
-            val unit = if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED && row.seconds != null) " км/ч" else ""
-            val color = when {
-                row.display == "DSQ" || row.display == "DNF" -> RaceColors.worst
-                index == 0 && order == ResultsBoard.Order.RANK && row.countsOnBoard() -> RaceColors.best
-                else -> RaceColors.text
-            }
-            Text(
-                "${index + 1}. ${row.bib?.let { "№${Cmd.pad(it, 3)}" } ?: "—"}  $shown$unit$gapText",
-                color = color,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
-    }
-}
-
 /** Выгрузка «Всего протокола»: файлы, протокол федерации и чековая лента — тот же список, что на iPhone. */
 @Composable
-private fun BoardExportMenu(vm: ConsoleViewModel, items: List<ProtocolEntry>) {
+internal fun BoardExportMenu(vm: ConsoleViewModel, items: List<ProtocolEntry>) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val ids = items.map { it.id }.toSet()
     var open by remember { mutableStateOf(false) }
@@ -172,7 +126,7 @@ private fun BoardExportMenu(vm: ConsoleViewModel, items: List<ProtocolEntry>) {
         }
     }
     Box {
-        BarCircleButton("square.and.arrow.up", { if (items.isNotEmpty()) open = true }, RaceColors.accent)
+        BarGroupIcon("square.and.arrow.up", items.isNotEmpty(), RaceColors.accent) { open = true }
         androidx.compose.material3.DropdownMenu(open, onDismissRequest = { open = false }, shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp), containerColor = RaceColors.cardHi) {
             actions.forEach { (label, symbol, action) ->
                 androidx.compose.material3.DropdownMenuItem(

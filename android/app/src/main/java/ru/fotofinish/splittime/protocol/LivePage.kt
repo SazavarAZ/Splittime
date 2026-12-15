@@ -15,10 +15,11 @@ object LivePage {
     const val WAIT = "#E0A800"
     const val STOP = "#D93636"
 
-    fun html(): String = TEMPLATE
-        .replace("__REFRESH_MS__", REFRESH_MS.toString())
-        .replace("__REFRESH_S__", (REFRESH_MS / 1000).toString())
-        .replace("__OFFLINE__", "нет связи с телефоном судьи…")
+    /** Страница на телефоне обновляется раз в 2 с, в облаке — раз в 5. */
+    fun html(refreshMs: Int = REFRESH_MS, offline: String = "нет связи с телефоном судьи…"): String = TEMPLATE
+        .replace("__REFRESH_MS__", refreshMs.toString())
+        .replace("__REFRESH_S__", (refreshMs / 1000).toString())
+        .replace("__OFFLINE__", offline)
         .replace("__OK__", OK)
         .replace("__WAIT__", WAIT)
         .replace("__STOP__", STOP)
@@ -46,10 +47,13 @@ object LivePage {
         competition: Competition? = null,
         bracket: Bracket? = null,
         bounds: TrainingBounds = TrainingBounds.none,
+        /** Результаты идущей тренировки: прошлые тренировки в таблицы не попадают. */
+        boardItems: List<ProtocolEntry> = items,
+        ppm: Double = 0.0,
     ): String {
-        val board = withoutDemoIfReal(items)
+        val board = withoutDemoIfReal(boardItems)
         val tables = ArrayList<String>()
-        if (bracket != null) tables += bracketTable(bracket, name)
+        if (bracket != null) tables += bracketTables(bracket, name)
         if (onCourse.isNotEmpty()) {
             val rows = onCourse.joinToString(",") { starter ->
                 val started = starter.crossedAt ?: starter.armedAt
@@ -62,7 +66,7 @@ object LivePage {
         val title: String
         val subtitle: String
         if (competition != null) {
-            val mine = board.filter { it.competitionId == competition.id }
+            val mine = items.filter { it.competitionId == competition.id }
             shown = mine
             CompetitionRules.waiting(competition, mine, onCourse.map { it.bib }).take(10).let { waiting ->
                 if (waiting.isNotEmpty()) {
@@ -72,14 +76,14 @@ object LivePage {
             }
             tables += protocolTable(competition, mine, name)
             title = competition.name
-            subtitle = "попытка ${competition.run} из ${competition.attempts} · ${notes(true)}"
+            subtitle = "попытка ${competition.run} из ${competition.attempts} · ${notes(true, ppm)}"
         } else {
             shown = board
             tables += trainingTables(board, name)
             title = if (bracket != null) "Сетка на вылет" else "Тренировка"
-            subtitle = "Результатов: ${board.size} · ${notes(false)}"
+            subtitle = "Результатов: ${board.size} · ${notes(false, ppm)}"
         }
-        val athletes = athletes(shown, board, onCourse, name, year, benchmarks, bounds)
+        val athletes = athletes(shown, items, onCourse, name, year, benchmarks, bounds)
         return """{"title":${q(title)},"subtitle":${q(subtitle)},"updated":${q(clock(now))},"tables":[${tables.joinToString(",")}],"athletes":[${athletes.joinToString(",")}]}"""
     }
 
@@ -99,7 +103,7 @@ object LivePage {
             tables += table("Лучшее время", listOf("Место", "№", "Спортсмен", "Время", "Отставание", "Попыток"), "")
         }
         val recent = items.sortedByDescending { it.at }.take(15).joinToString(",") { row ->
-            val result = row.seconds?.let { TimeFormat.format(it) } ?: row.display
+            val result = row.seconds?.let { TimeFormat.format(it) } ?: (row.display + row.dsqReason?.let { " · $it" }.orEmpty())
             "[${q(clock(row.at))},${q(pad(row.bib))},${q(row.bib?.let(name).orEmpty())},${q(result)}]"
         }
         tables += table("Последние результаты", listOf("Время", "№", "Спортсмен", "Результат"), recent)
@@ -142,11 +146,29 @@ object LivePage {
         return table(if (c.group.isNullOrEmpty()) "Протокол" else "Протокол · ${c.group}", columns, rows)
     }
 
-    private fun bracketTable(bracket: Bracket, name: (Int) -> String): String {
-        val rows = bracket.standings().filter { it.place != null }.joinToString(",") { row ->
-            "[${q(row.place.toString())},${q(pad(row.bib))},${q(name(row.bib))},${q(row.stage)}]"
+    /** Сетка на вылет: места, затем заезды по кругам — финалы первыми. */
+    private fun bracketTables(bracket: Bracket, name: (Int) -> String): List<String> {
+        val tables = ArrayList<String>()
+        val places = bracket.standings().filter { it.place != null }
+        if (places.isNotEmpty()) {
+            val rows = places.joinToString(",") { "[${q(it.place.toString())},${q(pad(it.bib))},${q(name(it.bib))},${q(it.stage)}]" }
+            tables += table("${bracket.format.title} · места", listOf("Место", "№", "Спортсмен", "Этап"), rows)
         }
-        return table("${bracket.format.title} · места", listOf("Место", "№", "Спортсмен", "Этап"), rows)
+        for (round in bracket.rounds().asReversed()) {
+            val rows = ArrayList<String>()
+            for (heat in round.heats) {
+                if (heat.bibs.isEmpty()) continue
+                val outcome = bracket.outcomes[heat.id] ?: HeatOutcome()
+                if (rows.isNotEmpty()) rows += """["","","",""]"""
+                for (bib in heat.bibs) {
+                    val at = heat.ranking?.indexOf(bib)?.takeIf { it >= 0 }
+                    val through = at != null && at < bracket.advance
+                    rows += "[${q(if (through) "✓" else "")},${q(pad(bib) + " " + name(bib))},${q(HeatText.result(outcome[bib], bracket.format))},${q(at?.let { (it + 1).toString() }.orEmpty())}]"
+                }
+            }
+            if (rows.isNotEmpty()) tables += table(round.title, listOf("Прошёл", "Спортсмен", "Результат", "Место"), rows.joinToString(","))
+        }
+        return tables
     }
 
     private fun athletes(
@@ -169,8 +191,9 @@ object LivePage {
                 .groupBy { it.bib!! }
                 .map { (bib, rows) -> bib to rows.minOf { it.seconds!! } }
                 .sortedBy { it.second }
-            people.forEachIndexed { index, (bib, _) ->
-                if (shownMode[bib] == mode && bib !in places) places[bib] = index + 1
+            people.forEach { (bib, best) ->
+                // Равное время — одно место на всех.
+                if (shownMode[bib] == mode && bib !in places) places[bib] = 1 + people.count { it.second + 0.0005 < best }
             }
         }
         val modes = current.map { it.mode }.toSet()
@@ -228,7 +251,7 @@ object LivePage {
     private fun table(title: String, columns: List<String>, rows: String) =
         """{"title":${q(title)},"columns":[${columns.joinToString(",") { q(it) }}],"rows":[${rows}]}"""
 
-    private fun q(text: String) = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    private fun q(text: String) = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "").replace("\t", " ") + "\""
     private fun json(text: String?) = if (text == null) "null" else q(text)
 
     private val TEMPLATE = """

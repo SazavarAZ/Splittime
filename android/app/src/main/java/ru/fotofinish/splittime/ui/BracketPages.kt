@@ -67,16 +67,6 @@ private fun jersey(bib: Int, heat: Bracket.Heat, grid: Bracket): Pair<String, Co
 private fun heatColor(bib: Int, heat: Bracket.Heat, grid: Bracket): Color =
     if (grid.format == KnockoutFormat.PARALLEL) if (heat.bibs.firstOrNull() == bib) red else blue else jersey(bib, heat, grid).second
 
-private fun resultText(entry: HeatEntry, format: KnockoutFormat): String {
-    if (format == KnockoutFormat.PARALLEL) {
-        return listOfNotNull(
-            entry.run1Status ?: entry.run1?.let(TimeFormat::format),
-            entry.run2Status ?: entry.run2?.let(TimeFormat::format),
-        ).joinToString(" / ")
-    }
-    return entry.status ?: entry.place?.let { "$it-е" }.orEmpty()
-}
-
 private fun canEnter(heat: Bracket.Heat) = heat.bibs.size >= 2 && Bracket.Slot.Pending !in heat.slots
 
 @Composable
@@ -266,7 +256,7 @@ private fun HeatRow(ui: UiState, grid: Bracket, heat: Bracket.Heat, onEdit: (Bra
                         Text("№ ${Cmd.pad(slot.bib, 3)}", color = RaceColors.text, fontSize = 17.sp, fontWeight = weight, style = tabular)
                         grid.seed(slot.bib)?.let { Text("($it)", color = RaceColors.secondary, fontSize = 11.sp) }
                         Text(nameOf(ui, slot.bib).orEmpty(), color = RaceColors.text, fontSize = 17.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text(resultText(outcome[slot.bib], grid.format), color = RaceColors.secondary, fontSize = 12.sp, style = tabular)
+                        Text(ru.fotofinish.splittime.protocol.HeatText.result(outcome[slot.bib], grid.format), color = RaceColors.secondary, fontSize = 12.sp, style = tabular)
                         if (place != null) Text("${place + 1}", color = if (through) RaceColors.best else RaceColors.secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Bracket.Slot.Bye -> Text(if (index == 0) "—" else "свободно", color = RaceColors.secondary, fontSize = 12.sp)

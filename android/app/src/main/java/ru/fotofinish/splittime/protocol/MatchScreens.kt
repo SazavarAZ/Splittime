@@ -59,7 +59,7 @@ object ResultsBoard {
     enum class Order { NEWEST, RANK }
 
     fun ordered(items: List<ProtocolEntry>, order: Order): List<ProtocolEntry> {
-        val rows = items.filter { it.bib != Cmd.TRIAL_BIB && !it.demo }
+        val rows = items.filter { it.bib != Cmd.TRIAL_BIB }
         return when (order) {
             Order.NEWEST -> rows.sortedByDescending { it.at }
             Order.RANK -> rows.filter { it.countsOnBoard() }.sortedBy { it.seconds } +
@@ -120,9 +120,9 @@ object BoardPool {
         return bounds.key(at)
     }
 
-    fun shown(row: ProtocolEntry, metric: Metric): String {
+    fun shown(row: ProtocolEntry, metric: Metric, meters: Double = CourseRuns.METERS): String {
         if (metric == Metric.TIME || row.seconds == null) return row.display
-        val speed = CourseRuns.kmh(row.seconds) ?: return row.display
+        val speed = CourseRuns.kmh(row.seconds, meters) ?: return row.display
         return "%.2f".format(java.util.Locale.US, speed)
     }
 }
@@ -141,8 +141,7 @@ object ParentsLink {
     fun url(bucket: String, folder: String): String? {
         val name = bucket.trim()
         if (name.isEmpty()) return null
-        val ok = folder.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
-        return "https://${S3Signer.HOST}/$name/${ok.ifBlank { "live" }}/index.html"
+        return "https://${S3Signer.HOST}/$name/${LiveFolder.clean(folder)}/index.html"
     }
 }
 

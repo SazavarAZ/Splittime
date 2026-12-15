@@ -165,6 +165,8 @@ class JudgeConsole(
     var lastIntervalStart: Long? = null
     /** Номер в блоке «СТАРТ». Пустая трасса (не лыжи и не параллель) отдаёт финиш ему. */
     var currentBib: Int = 1
+    var autoIncrement: Boolean = false
+    var onAutoBib: (Int) -> Unit = {}
     /** Поправка хода часов датчика, млн⁻¹. 0 — выключена. Как `ClockCorrection.ppm`. */
     var clockPpm: Double = 0.0
     /** Номер датчика до шорт-трека. «Включить лыжи» возвращает его командой `#i`. */
@@ -583,7 +585,7 @@ class JudgeConsole(
         val status = upper in setOf("DNF", "DNS", "DSQ")
         val seconds = if (status) null else TimeFormat.seconds(text) ?: return false
         val display = if (status) upper else TimeFormat.format(seconds!!)
-        val note = listOf(item.note, "изменено вручную").filter { it.isNotEmpty() }.distinct().joinToString("; ")
+        val note = ResultMarks.edited(item.note, item)
         val from = if (upper == "DSQ" && !item.display.equals("DSQ", ignoreCase = true)) item.display else item.dsqFrom
         replace(
             item.copy(
@@ -687,7 +689,10 @@ class JudgeConsole(
             is PultEvent.Course -> mergePultCourse(event.items)
             is PultEvent.Dnf -> acceptPultDnf(event.bib)
             is PultEvent.Finished -> {
-                if (!trial.coversPult(event.bib, event.result, clock())) acceptPultFinish(event.bib, event.result)
+                if (!trial.coversPult(event.bib, event.result, clock())) {
+                    acceptPultFinish(event.bib, event.result)
+                    return pultCorrection(event.bib, event.result)
+                }
             }
             is PultEvent.Command -> {
                 pultCommandText = event.text.trim()
@@ -702,6 +707,20 @@ class JudgeConsole(
             else -> Unit
         }
         return emptyList()
+    }
+
+    /**
+     * В протоколе у этого финиша другой номер, чем записал пульт: поправить экран пульта
+     * и заново передать ему, кто на трассе.
+     */
+    private fun pultCorrection(bib: Int, result: String): List<String> {
+        if (!pult.online || observer || variant == RaceVariant.SHORT_TRACK || variant == RaceVariant.PARALLEL) return emptyList()
+        val seconds = TimeFormat.seconds(result) ?: return emptyList()
+        val right = results.take(20).firstOrNull { it.seconds != null && abs(it.seconds - seconds) < 0.02 }?.bib ?: return emptyList()
+        if (right == bib || right <= 0) return emptyList()
+        val now = clock()
+        val riding = course.mapNotNull { starter -> starter.crossedAt?.let { starter.bib to ((now - it) / 1000).toInt() } }
+        return listOf(PultCommands.correctFinish(bib, right), PultCommands.courseCommand(riding))
     }
 
     private fun acceptPultStart(bib: Int, ageSeconds: Double?) {
@@ -1300,6 +1319,11 @@ class JudgeConsole(
             note = listOf(note, CHECK_MARK).filter { it.isNotEmpty() }.joinToString("; ")
         }
         addResult(at, bib, shown, display, line, manual = false, note = note, bridgeSeq = bridgeSeq, backup = backup, splits = takeSplits(seconds))
+        // «Увеличивать номер спортсмена после результата»: номер был не из стартового блока, а «текущий».
+        if (fromQueue == null && variant != RaceVariant.SKI && autoIncrement) {
+            currentBib = minOf(998, currentBib + 1)
+            onAutoBib(currentBib)
+        }
         if (fromQueue == null || bib == null) return emptyList()
         if (variant == RaceVariant.SHORT_TRACK) {
             lap(bib, at)

@@ -94,6 +94,26 @@ class EditServer(
     }
 
     companion object {
+        /** Адреса страницы для родителей: сеть Wi-Fi и точка доступа этого телефона. Мобильная сеть не подходит. */
+        fun pages(accessKey: String): List<Pair<String, String>> {
+            val out = ArrayList<Pair<String, String>>()
+            runCatching {
+                for (face in NetworkInterface.getNetworkInterfaces()) {
+                    val title = networkTitle(face.name) ?: continue
+                    for (addr in face.inetAddresses) {
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) out += title to "http://${addr.hostAddress}:8080/?k=$accessKey"
+                    }
+                }
+            }
+            return out
+        }
+
+        fun networkTitle(name: String): String? = when {
+            name == "wlan0" || name.startsWith("eth") -> "Wi-Fi"
+            name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") || name.startsWith("wlan") -> "Точка доступа"
+            else -> null
+        }
+
         /** Адрес в сети моста: сначала 192.168.4.*, иначе любой IPv4 не с петли. */
         fun shareUrl(accessKey: String): String? {
             val ips = ArrayList<String>()

@@ -145,7 +145,7 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
 }
 
 @Composable
-fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.ProtocolEntry> = ui.results.filter { it.bib != Cmd.TRIAL_BIB }, metric: ru.fotofinish.splittime.protocol.BoardPool.Metric = ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME, onClose: () -> Unit) {
+fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.ProtocolEntry> = ui.results.filter { it.bib != Cmd.TRIAL_BIB }, metric: ru.fotofinish.splittime.protocol.BoardPool.Metric = ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME, meters: Double = ru.fotofinish.splittime.protocol.CourseRuns.METERS, onClose: () -> Unit) {
     val heroRow = ru.fotofinish.splittime.protocol.BoardFace.latest(rows)
     val ranked = ru.fotofinish.splittime.protocol.BoardFace.list(rows)
     val heroPlace = heroRow?.let { ru.fotofinish.splittime.protocol.BoardFace.place(it, rows) }
@@ -171,7 +171,7 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
                     val bestTime = rows.filter { it.countsOnBoard() }.mapNotNull { it.seconds }.minOrNull()
                     val heroBest = heroRow.countsOnBoard() && heroRow.seconds != null && bestTime != null && heroRow.seconds - bestTime < 0.0005
                     DigitText(
-                        ru.fotofinish.splittime.protocol.BoardPool.shown(heroRow, metric) +
+                        ru.fotofinish.splittime.protocol.BoardPool.shown(heroRow, metric, meters) +
                             if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED && heroRow.seconds != null) " км/ч" else "",
                         heroSize.value.sp,
                         if (heroBest) RaceColors.best else Color.White,
@@ -220,9 +220,9 @@ fun ScoreboardPage(ui: UiState, rows: List<ru.fotofinish.splittime.protocol.Prot
                         Text("${index + 1}", color = Color.White.copy(alpha = 0.7f), modifier = Modifier.width(28.dp))
                         Text(who(row, "—"), color = Color.White, modifier = Modifier.weight(1f))
                         if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.TIME && gap != null) {
-                            Text(TimeFormat.formatGap(gap), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                            Text(TimeFormat.formatGap(gap), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
                         }
-                        DigitText(ru.fotofinish.splittime.protocol.BoardPool.shown(row, metric), 26.sp, tone)
+                        DigitText(ru.fotofinish.splittime.protocol.BoardPool.shown(row, metric, meters), 26.sp, tone)
                         if (metric == ru.fotofinish.splittime.protocol.BoardPool.Metric.SPEED && row.seconds != null) {
                             Text(" км/ч", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                         }
@@ -520,81 +520,18 @@ fun TwoCoursesPage(vm: ConsoleViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-fun PultIntervalBlock(ui: UiState, vm: ConsoleViewModel) {
-    var bib by remember { mutableStateOf("") }
-    var seconds by remember { mutableIntStateOf(15) }
-    Text("Свой интервал у номера", color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-    if (ui.bibIntervals.isEmpty()) {
-        Text("Все номера идут с общим интервалом.", color = RaceColors.secondary, fontSize = 13.sp)
-    }
-    ui.bibIntervals.forEach { line ->
-        val parts = line.split(":")
-        val number = parts.getOrNull(0)?.toIntOrNull() ?: return@forEach
-        val sec = parts.getOrNull(1)?.toIntOrNull() ?: return@forEach
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("№$number", color = RaceColors.text, modifier = Modifier.weight(1f))
-            Text("$sec с", color = RaceColors.secondary)
-            TextButton(onClick = { vm.pultClearBibInterval(number) }) { Text("Общий", color = RaceColors.wait) }
-        }
-    }
-    Field("Номер", bib, number = true) { bib = it.filter { ch -> ch.isDigit() }.take(3) }
-    Text("$seconds с", color = RaceColors.text)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallAction("−1 с", RaceColors.cardHi) { seconds = (seconds - 1).coerceIn(1, 600) }
-        SmallAction("+1 с", RaceColors.accent) { seconds = (seconds + 1).coerceIn(1, 600) }
-        SmallAction("Задать", RaceColors.accent) {
-            val number = bib.toIntOrNull() ?: return@SmallAction
-            vm.pultSetBibInterval(number, seconds)
-        }
-    }
-    Text(
-        "Необязательно. «Общий» возвращает номер к интервалу для всех.",
-        color = RaceColors.secondary,
-        fontSize = 12.sp,
-    )
-}
-
-@Composable
-fun DsqDialog(onCancel: () -> Unit, onConfirm: (String) -> Unit, headline: String = "") {
-    var reason by remember { mutableStateOf(DsqReason.presets.first()) }
-    var gate by remember { mutableIntStateOf(0) }
-    var custom by remember { mutableStateOf("") }
-    val ready = DsqReason.text(reason, gate, custom)
-    RaceSheet(onDismiss = onCancel, title = "Дисквалификация", dismissLabel = "Отмена") {
-        if (headline.isNotBlank()) Text(headline, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
-        DsqReason.presets.forEach { item ->
-            TextButton(onClick = { reason = item }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (item == reason) "● $item" else item, color = if (item == reason) RaceColors.accent else RaceColors.text)
-            }
-        }
-        if (reason.contains("ворот")) {
-            Text(if (gate == 0) "Номер ворот: не указан" else "Ворота № $gate", color = RaceColors.text)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallAction("−", RaceColors.cardHi) { gate = (gate - 1).coerceIn(0, 99) }
-                SmallAction("+", RaceColors.accent) { gate = (gate + 1).coerceIn(0, 99) }
-            }
-        }
-        if (reason == "Другое") Field("Причина", custom) { custom = it }
-        Text(ru.fotofinish.splittime.protocol.ScreenCopy.DSQ_FOOTER, color = RaceColors.secondary, fontSize = 12.sp)
-        TextButton(onClick = { ready?.let(onConfirm) }, enabled = ready != null, modifier = Modifier.fillMaxWidth()) {
-            Text("DSQ", color = if (ready == null) RaceColors.secondary else RaceColors.worst)
-        }
-    }
-}
-
-@Composable
-internal fun QrBlock(text: String) {
+internal fun QrBlock(text: String, size: androidx.compose.ui.unit.Dp = 184.dp) {
     val image = remember(text) { qrBitmap(text) }
     if (image != null) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Image(image, contentDescription = "QR", modifier = Modifier.size(200.dp).background(Color.White, RaceShape.control).padding(8.dp))
+            Image(image, contentDescription = "QR", modifier = Modifier.background(Color.White, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(8.dp).size(size))
         }
     }
 }
 
 private fun qrBitmap(text: String): androidx.compose.ui.graphics.ImageBitmap? {
     if (text.isBlank()) return null
-    val matrix = runCatching { QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 256, 256) }.getOrNull() ?: return null
+    val matrix = runCatching { QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 512, 512, mapOf(com.google.zxing.EncodeHintType.MARGIN to 1)) }.getOrNull() ?: return null
     val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
     for (y in 0 until matrix.height) {
         for (x in 0 until matrix.width) {

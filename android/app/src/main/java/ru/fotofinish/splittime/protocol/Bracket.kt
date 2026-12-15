@@ -339,3 +339,16 @@ data class Bracket(
         }
     }
 }
+
+/** Итог спортсмена в заезде: «31.20 / 30.98», «2-е», «DNF». */
+object HeatText {
+    fun result(entry: HeatEntry, format: KnockoutFormat): String {
+        if (format == KnockoutFormat.PARALLEL) {
+            return listOfNotNull(
+                entry.run1Status ?: entry.run1?.let(TimeFormat::format),
+                entry.run2Status ?: entry.run2?.let(TimeFormat::format),
+            ).joinToString(" / ")
+        }
+        return entry.status ?: entry.place?.let { "$it-е" }.orEmpty()
+    }
+}

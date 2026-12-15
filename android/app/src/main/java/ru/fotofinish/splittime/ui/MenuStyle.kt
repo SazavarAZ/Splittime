@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -332,63 +333,42 @@ fun SymbolMark(symbol: String, tint: Color = RaceColors.accent, box: androidx.co
     }
 }
 
+/** Кнопка действия по смахиванию: цветная капсула со значком и подпись под ней. */
+class SwipeAction(val label: String, val symbol: String, val color: Color, val ink: Color = Color.White, val onClick: () -> Unit)
+
+/** Удаление: на iPhone кнопка берёт цвет приложения. */
+fun deleteAction(onClick: () -> Unit) = SwipeAction("Удалить", "trash.fill", RaceColors.accent, onClick = onClick)
+
+private val swipeSlot = 62.dp
+
 /**
- * Смахивание влево открывает действия справа, вправо — слева.
+ * Смахивание влево открывает действия справа, вправо — слева, как `.swipeActions`.
  * Кнопки остаются, пока их не нажмут. Короткий жест возвращает строку.
  */
 @Composable
 fun SwipeRow(
-    label: String,
-    onSwipe: () -> Unit,
-    leading: String? = null,
-    onLeading: (() -> Unit)? = null,
-    second: String? = null,
-    onSecond: (() -> Unit)? = null,
-    tint: Color = RaceColors.worst,
+    trailing: List<SwipeAction> = emptyList(),
+    leading: List<SwipeAction> = emptyList(),
     surface: Color = RaceColors.card,
     content: @Composable () -> Unit,
 ) {
     var offset by remember { mutableFloatStateOf(0f) }
-    Box(Modifier.fillMaxWidth().clip(RaceShape.control)) {
-        // Кнопки рисуются только при сдвиге: иначе их цвет просвечивает по краю строки.
-        if (offset != 0f) Row(Modifier.matchParentSize()) {
-            if (leading != null && onLeading != null) {
-                Box(
-                    Modifier.width(120.dp).fillMaxHeight().background(RaceColors.accent).clickable {
-                        onLeading()
-                        offset = 0f
-                    },
-                    contentAlignment = Alignment.Center,
-                ) { Text(leading, color = Color.White, fontWeight = FontWeight.SemiBold) }
-            }
-            Spacer(Modifier.weight(1f))
-            if (second != null && onSecond != null) {
-                Box(
-                    Modifier.width(88.dp).fillMaxHeight().background(RaceColors.wait).clickable {
-                        onSecond()
-                        offset = 0f
-                    },
-                    contentAlignment = Alignment.Center,
-                ) { Text(second, color = Color.Black, fontWeight = FontWeight.SemiBold) }
-            }
-            Box(
-                Modifier.width(100.dp).fillMaxHeight().background(tint).clickable {
-                    onSwipe()
-                    offset = 0f
-                },
-                contentAlignment = Alignment.Center,
-            ) { Text(label, color = Color.White, fontWeight = FontWeight.SemiBold) }
+    Box(Modifier.fillMaxWidth()) {
+        if (offset > 0f) {
+            SwipeButtons(leading, Modifier.matchParentSize(), Arrangement.Start) { offset = 0f }
+        } else if (offset < 0f) {
+            SwipeButtons(trailing, Modifier.matchParentSize(), Arrangement.End) { offset = 0f }
         }
         Box(
-            Modifier.fillMaxWidth().offset { IntOffset(offset.toInt(), 0) }.background(surface).pointerInput(onSwipe, onLeading, onSecond) {
+            Modifier.fillMaxWidth().offset { IntOffset(offset.toInt(), 0) }.background(surface).pointerInput(trailing.size, leading.size) {
                 // Строка останавливается ровно на ширине кнопок.
-                val right = (if (second != null) 188.dp else 100.dp).toPx()
-                val left = if (leading != null) 120.dp.toPx() else 0f
+                val right = (swipeSlot * trailing.size + 10.dp).toPx().takeIf { trailing.isNotEmpty() } ?: 0f
+                val left = (swipeSlot * leading.size + 10.dp).toPx().takeIf { leading.isNotEmpty() } ?: 0f
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { _, dx -> offset = (offset + dx).coerceIn(-right, left) },
                     onDragEnd = {
                         offset = when {
-                            offset < -right / 2 -> -right
+                            right > 0f && offset < -right / 2 -> -right
                             left > 0f && offset > left / 2 -> left
                             else -> 0f
                         }
@@ -397,5 +377,32 @@ fun SwipeRow(
                 )
             },
         ) { content() }
+    }
+}
+
+@Composable
+private fun SwipeButtons(actions: List<SwipeAction>, modifier: Modifier, side: Arrangement.Horizontal, close: () -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+        // В низкой строке подписи не помещаются: остаётся значок, как на iPhone.
+        val tall = maxHeight >= 76.dp
+        val height = if (tall) 46.dp else (maxHeight - 8.dp).coerceIn(28.dp, 46.dp)
+        Row(Modifier.fillMaxSize(), horizontalArrangement = side, verticalAlignment = Alignment.CenterVertically) {
+            actions.forEach { action ->
+                Column(
+                    Modifier.width(swipeSlot).clickable {
+                        action.onClick()
+                        close()
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        Modifier.width(54.dp).height(height).clip(androidx.compose.foundation.shape.CircleShape).background(action.color),
+                        contentAlignment = Alignment.Center,
+                    ) { SymbolMark(action.symbol, action.ink, 20.dp) }
+                    if (tall) Text(action.label, color = RaceColors.secondary, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+            }
+        }
     }
 }

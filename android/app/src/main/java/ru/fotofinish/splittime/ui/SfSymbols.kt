@@ -189,6 +189,7 @@ object SfSymbols {
         "plus.circle" to "add_circle",
         "plus.circle.fill" to "add_circle",
         "trash" to "delete",
+        "trash.fill" to "delete",
         "delete.left" to "backspace",
         "square.and.arrow.up" to "ios_share",
         "square.and.arrow.up.on.square" to "ios_share",

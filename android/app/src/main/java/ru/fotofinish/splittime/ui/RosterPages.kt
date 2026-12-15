@@ -344,7 +344,7 @@ private fun LabeledRow(title: String, value: String, color: Color, onClick: (() 
 
 /** Окно «Цель и ориентир». Ориентир сохраняется сразу, цель — по «Сохранить». */
 @Composable
-private fun GoalSheet(ui: UiState, vm: ConsoleViewModel, athlete: Athlete, onClose: () -> Unit) {
+internal fun GoalSheet(ui: UiState, vm: ConsoleViewModel, athlete: Athlete, onClose: () -> Unit) {
     val saved = remember { vm.goalSeconds(athlete.bib)?.let { TimeFormat.format(it) }.orEmpty() }
     var text by remember { mutableStateOf(saved) }
     var ref by remember { mutableIntStateOf(vm.benchmarkRefs()[athlete.bib] ?: 0) }
@@ -490,7 +490,7 @@ internal fun TodayRosterPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Un
                 val on = athlete.bib in ui.todayBibs
                 row(34.dp) {
                     androidx.compose.runtime.key(athlete.bib) {
-                        SwipeRow("Карточка", onSwipe = { ask = EditAsk(athlete, athlete.bib) }, tint = Color(0xFF0091FF), surface = groupedCard) {
+                        SwipeRow(listOf(SwipeAction("Карточка", "pencil", Color(0xFF0091FF)) { ask = EditAsk(athlete, athlete.bib) }), surface = groupedCard) {
                             Row(Modifier.fillMaxWidth().clickable { vm.setToday(athlete.bib, !on) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.width(34.dp)) {
                                     SymbolMark(if (on) "checkmark.circle.fill" else "circle", if (on) RaceColors.best else RaceColors.secondary, 22.dp)
@@ -518,7 +518,7 @@ internal fun AthleteLine(athlete: Athlete, details: String = athlete.details) {
 }
 
 @Composable
-private fun LinkText(text: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
+internal fun LinkText(text: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
     Text(text, color = color, fontSize = 17.sp, modifier = Modifier.alpha(if (enabled) 1f else 0.4f).clickable(enabled = enabled, onClick = onClick).padding(vertical = 4.dp))
 }
 
@@ -564,7 +564,7 @@ internal fun RosterSection(ui: UiState, vm: ConsoleViewModel, onOpen: (String) -
             lists.all.forEach { list ->
                 row(34.dp) {
                     androidx.compose.runtime.key(list.id) {
-                        SwipeRow("Удалить", onSwipe = { vm.removeSavedList(list.id) }, surface = groupedCard) {
+                        SwipeRow(listOf(deleteAction { vm.removeSavedList(list.id) }), surface = groupedCard) {
                             Row(Modifier.fillMaxWidth().clickable { onOpen(RosterRoute.SAVED + list.id) }.formRow(), verticalAlignment = Alignment.CenterVertically) {
                                 val used = list.id == lists.selected
                                 FormIcon(if (used) "checkmark.circle.fill" else "list.bullet", if (used) RaceColors.best else RaceColors.accent)
@@ -680,7 +680,7 @@ internal fun RosterEditPage(ui: UiState, vm: ConsoleViewModel, route: String, on
                 people.forEach { athlete ->
                     row {
                         androidx.compose.runtime.key(athlete.bib) {
-                            SwipeRow("Удалить", onSwipe = { if (id == null) vm.deleteAthlete(athlete.bib) else vm.deleteSavedAthlete(id, athlete.bib) }, surface = groupedCard) {
+                            SwipeRow(listOf(deleteAction { if (id == null) vm.deleteAthlete(athlete.bib) else vm.deleteSavedAthlete(id, athlete.bib) }), surface = groupedCard) {
                                 Box(Modifier.fillMaxWidth().clickable { ask = EditAsk(athlete, athlete.bib) }.padding(vertical = 10.dp)) { AthleteLine(athlete) }
                             }
                         }
