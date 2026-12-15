@@ -415,8 +415,9 @@ struct FotoFinishApp: App {
                     // Датчик был взведён на номер убранного «Не стартовал»: пересечение ничьё, у датчика его снимем.
                     dropSensorGhosts()
                 } else if session.variant == .turn, let number {
-                    // Последовательный старт: на трассе несколько человек, номер — из строки датчика.
-                    session.started(number, at: crossed, crossed: true)
+                    // Последовательный старт: номер уже в очереди. Живая строка только отмечает пересечение
+                    // на его месте. `started` ставил бы его в конец и писал в блок «номер + 1».
+                    session.liveTurnStart(number, at: crossed)
                 } else if !session.hasWaitingStarter, !session.gateArmedForNobody, let number, number != TrialRun.bib,
                           ble.pult.waitingGate == number || ble.pult.queue.contains(where: { $0.bib == number }) {
                     // Старты ведёт пульт, а его «S» нет: пульт был без радио и строку не получил (мост её выбросил) или
@@ -655,7 +656,7 @@ struct FotoFinishApp: App {
 
         // Выносной пульт: его старты и сходы — в общий список «На трассе» и протокол,
         // чтобы результат с финиша получил правильный номер.
-        manager.onPultEvent = { [weak manager, weak store, weak race] event in
+        manager.onPultEvent = { [weak manager, weak store, weak race, weak lanes] event in
             guard let results = store, let session = race else { return }
             // События пульта (старты, финиши, сходы) мост шлёт всем телефонам; обрабатывает их только
             // ведущий. Наблюдатель иначе завёл бы свою «На трассе» и вторую запись финиша.
@@ -721,6 +722,12 @@ struct FotoFinishApp: App {
                     if let athlete {
                         if session.variant == .shortTrack { session.lapFinished(athlete, at: saved.date) }
                         else { session.finished(athlete, at: saved.date); dropSensorGhosts() }
+                    }
+                    // Параллельный старт: пульт раньше строки датчика. Дорожку заполняем сейчас — строка
+                    // с тем же временем потом отбрасывается `consider` и на дорожку уже не сядет.
+                    if session.variant == .parallel, let b = saved.athlete, let lane = lanes?.waitingLane(bib: b) {
+                        lanes?.record(saved, lane: lane)
+                        results.setLane(lane, name: lanes?.name(lane), for: saved.id)
                     }
                     liveFinish(saved)
                 } else if session.variant != .shortTrack,   // круг уже отмечен по строке датчика
