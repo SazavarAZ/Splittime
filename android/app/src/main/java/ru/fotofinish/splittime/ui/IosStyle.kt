@@ -81,7 +81,12 @@ val LocalElevated = staticCompositionLocalOf { false }
 
 /** Цвет карточки списка с учётом листа. */
 val groupedCard: Color
-    @Composable get() = if (LocalElevated.current) RaceColors.cardHi else RaceColors.card
+    @Composable get() = if (LocalElevated.current && isDark) RaceColors.cardHi else RaceColors.card
+
+private val isDark: Boolean get() = RaceColors.background.luminance() < 0.5f
+
+/** Фон листа: в тёмной теме «приподнятый», в светлых — обычный фон, карточки на нём белые (в «Снеге» серые). */
+val sheetGround: Color get() = if (isDark) RaceColors.card else RaceColors.background
 
 /** Тема всего приложения: шрифт Inter, оранжевый акцент у стандартных деталей (как `.tint(Theme.accent)` на iPhone). */
 @Composable
@@ -149,7 +154,7 @@ fun SymbolGlyph(name: String, tint: Color, box: Dp, filled: Boolean = false) {
 @Composable
 fun IosSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val dark = RaceColors.background.luminance() < 0.5f
-    val off = if (dark) Color(0x39, 0x39, 0x3D) else Color(0xE9, 0xE9, 0xEA)
+    val off = if (dark) Color(0x39, 0x39, 0x3D) else Color(0xC9, 0xC9, 0xCE)
     val track by animateColorAsState(if (checked) RaceColors.accent else off, label = "track")
     val x by animateDpAsState(if (checked) 22.dp else 2.dp, label = "thumb")
     Box(

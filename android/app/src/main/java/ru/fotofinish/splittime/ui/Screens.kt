@@ -719,7 +719,7 @@ private fun TrainingScreen(
         ui.editRight?.let { EditRight(it) }
         if (ui.role != PhoneRole.START || ui.variant == RaceVariant.PARALLEL) {
             val pool = finishPool(ui)
-            LastResult(pool.maxByOrNull { it.at }, pool.maxByOrNull { it.at }?.let { row -> ui.athletes.firstOrNull { it.bib == row.bib }?.name }, pool) {
+            LastResult(pool.maxByOrNull { it.at }, pool.maxByOrNull { it.at }?.let { row -> ui.athletes.firstOrNull { it.bib == row.bib }?.name }, pool, vm.lastLine) {
                 trainStack = trainStack + "board"
             }
         }
@@ -729,18 +729,13 @@ private fun TrainingScreen(
         if (ui.trialText.isNotEmpty() || ui.trialCanCancel || ui.trialRunningAt != null) {
             TrialStep(ui, vm, showArm = true)
         }
-        if (ui.variant == RaceVariant.PARALLEL) {
-            if (ui.role != PhoneRole.WATCH) ModeSetupCard(ui, vm)
+        // У параллельного старта свой экран: номера стоят на дорожках. «Я смотрю» — в любом режиме только трасса и табло.
+        val lanesScreen = ui.variant == RaceVariant.PARALLEL && ui.role != PhoneRole.WATCH
+        if (lanesScreen) {
+            ModeSetupCard(ui, vm)
             LanesCard(ui, vm)
             BracketCard(ui, vm)
-            if (ui.role != PhoneRole.WATCH) ModeControls(ui, vm)
-        }
-        if (ui.role == PhoneRole.WATCH) {
-            Text(
-                "Только просмотр: дать старт, закончить тренировку или изменить записи с этого телефона нельзя. Чтобы сделать это, смените роль ниже.",
-                color = RaceColors.secondary,
-                fontSize = 14.sp,
-            )
+            ModeControls(ui, vm)
         }
         if (ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL) {
             Column(
@@ -895,7 +890,7 @@ private fun TrainingScreen(
                 }
             }
             }
-        } else if (ui.role == PhoneRole.FINISH && ui.course.isEmpty()) {
+        } else if (ui.role == PhoneRole.FINISH && !lanesScreen && ui.course.isEmpty()) {
             Text(
                 "На трассе никого. Когда дадут старт, здесь появится спортсмен и кнопка «ФИНИШ» на случай, если луч не сработает.",
                 color = RaceColors.secondary,
@@ -910,31 +905,45 @@ private fun TrainingScreen(
                 modifier = Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp),
             )
         }
-        if (ui.course.isNotEmpty()) CourseCard(ui, now, vm)
+        if (ui.course.isNotEmpty() && !lanesScreen) CourseCard(ui, now, vm)
+        if (ui.role == PhoneRole.WATCH) {
+            Row(
+                Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.chip).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SymbolMark("eye", RaceColors.secondary, 18.dp)
+                Text(
+                    "Только просмотр: дать старт, закончить тренировку или изменить записи с этого телефона нельзя. Чтобы сделать это, смените роль ниже.",
+                    color = RaceColors.secondary,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+        }
         if (ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL) {
             val pool = finishPool(ui)
-            LastResult(pool.maxByOrNull { it.at }, pool.maxByOrNull { it.at }?.let { row -> ui.athletes.firstOrNull { it.bib == row.bib }?.name }, pool) {
+            LastResult(pool.maxByOrNull { it.at }, pool.maxByOrNull { it.at }?.let { row -> ui.athletes.firstOrNull { it.bib == row.bib }?.name }, pool, vm.lastLine) {
                 trainStack = trainStack + "board"
             }
         }
         if (ui.role == PhoneRole.START && ui.queue.isNotEmpty() && ui.competitionLine.isEmpty()) {
             QueueRow(ui, vm)
         }
-        if (ui.gloves && ui.role == PhoneRole.START) {
-            SmallAction(
-                if (gloveMore) "Скрыть" else "Ещё: список, закончить, табло",
-                RaceColors.cardHi,
-                Modifier.fillMaxWidth(),
-            ) { gloveMore = !gloveMore }
-            if (gloveMore) {
-                SmallAction("Выключить «В перчатках»", RaceColors.wait, Modifier.fillMaxWidth()) { vm.setGloves(false) }
-            }
+        // «В перчатках» у старта на экране только номер, СТАРТ, «На трассе» и последнее время; остальное — под «Ещё».
+        val judgeFocus = ui.gloves && ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL
+        val modeCard: @Composable () -> Unit = {
+            if (ui.role == PhoneRole.START && ui.variant !in setOf(RaceVariant.SKI, RaceVariant.TURN, RaceVariant.PARALLEL)) ModeSetupCard(ui, vm)
         }
-        if (ui.role != PhoneRole.WATCH && (!ui.gloves || gloveMore)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (judgeFocus) {
+            GloveButton(if (gloveMore) "Скрыть" else "Ещё: список, закончить, табло", if (gloveMore) "chevron.up" else "chevron.down", RaceColors.secondary, 64) { gloveMore = !gloveMore }
+        }
+        if (ui.role != PhoneRole.WATCH && (!judgeFocus || gloveMore)) {
+            Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(
                     Modifier
                         .weight(1f)
+                        .fillMaxHeight()
                         .heightIn(min = 52.dp)
                         .clip(RaceShape.chip)
                         .background(RaceColors.card)
@@ -954,16 +963,23 @@ private fun TrainingScreen(
                 }
             }
         }
-        if (ui.role == PhoneRole.START && (!ui.gloves || gloveMore) && ui.variant !in setOf(RaceVariant.SKI, RaceVariant.TURN, RaceVariant.PARALLEL)) {
-            ModeSetupCard(ui, vm)
-        }
-        if (ui.role == PhoneRole.FINISH && ui.finishVideo && (!ui.gloves || gloveMore)) {
-            FinishCameraCard(ui)
-        }
-        if (true) {
+        if (judgeFocus && gloveMore) {
+            modeCard()
+            RolePicker(ui, vm)
+            GloveButton("Выключить «В перчатках»", "hand.raised.slash", RaceColors.accent, 56) { vm.setGloves(false); gloveMore = false }
+        } else if (!ui.gloves) modeCard()
+        if (ui.role == PhoneRole.FINISH && ui.finishVideo) FinishCameraCard(ui)
+        if (!judgeFocus || gloveMore) {
             val pool = vm.boardItems()
             val stats = BoardStats(pool)
-            val board = ResultsBoard.ordered(pool, vm.board.order).take(if (ui.role == PhoneRole.START) 5 else 12)
+            val board = ResultsBoard.ordered(pool, vm.board.order).take(
+                when {
+                    ui.role != PhoneRole.START -> 12
+                    ui.gloves -> 3
+                    ui.variant == RaceVariant.PARALLEL -> 8
+                    else -> 5
+                },
+            )
             if (confirmBoardDelete) {
                 val dropped = pool.size
                 RaceAlert(
@@ -1025,7 +1041,7 @@ private fun TrainingScreen(
             }
             }
         }
-        RolePicker(ui, vm)
+        if (!ui.gloves || ui.role != PhoneRole.START) RolePicker(ui, vm)
         if (!ui.gloves && ui.role != PhoneRole.WATCH && ui.variant != RaceVariant.PARALLEL) {
             val locked = ui.serviceLocked && ui.pultLine != null
             Column(
@@ -1087,6 +1103,16 @@ private fun TrainingScreen(
         if (ui.competitionLine.isNotEmpty()) CompetitionCard(ui, vm)
         Spacer(Modifier.height(12.dp))
     }
+}
+
+/** Крупная кнопка экрана «В перчатках». */
+@Composable
+private fun GloveButton(title: String, symbol: String, ink: Color, height: Int, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().heightIn(min = height.dp).clip(RoundedCornerShape(16.dp)).background(RaceColors.card).clickable(onClick = onClick).padding(horizontal = 14.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
+) {
+    SymbolMark(symbol, ink, 20.dp)
+    Text(title, color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
@@ -1779,16 +1805,7 @@ private fun MoreTabScreen(
         page == "parents" -> FormPage(onHubDone != null) { ParentsPage(ui, vm) { goBack() } }
         page == "video" -> FormPage(onHubDone != null) { CourseVideosPage(ui, vm) { goBack() } }
         page == "coaches" -> FormPage(onHubDone != null) { CoachPage(ui, vm) { goBack() } }
-        else -> {
-            Column(Modifier.fillMaxSize()) {
-                val title = when (page) {
-                    "data-logo" -> "Логотип команды"
-                    else -> ""
-                }
-                InlineBar(title, onBack = { goBack() })
-                Box(Modifier.weight(1f)) { SettingsScreen(ui, vm, page, ::push) }
-            }
-        }
+        else -> Unit
     }
 }
 
@@ -1828,7 +1845,7 @@ internal fun FormPage(inSheet: Boolean, content: @Composable () -> Unit) {
         return
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalElevated provides true) {
-        Box(Modifier.fillMaxSize().background(RaceColors.card, RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))) { content() }
+        Box(Modifier.fillMaxSize().background(sheetGround, RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))) { content() }
     }
 }
 
@@ -1946,32 +1963,6 @@ private fun sameLocalDay(a: Long, b: Long): Boolean {
 private fun dayStamp(ms: Long): String {
     val fmt = java.text.SimpleDateFormat("d MMMM, EEEE", java.util.Locale("ru", "RU"))
     return fmt.format(java.util.Date(ms))
-}
-
-@Composable
-private fun SettingsScreen(ui: UiState, vm: ConsoleViewModel, topic: String, onNavigate: (String) -> Unit = {}) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Spacer(Modifier.height(8.dp))
-        if (topic == "data-logo") Section("Логотип команды") {
-            val preview = remember(ui.logoStamp, ui.logoCustom) { vm.logoPreview() }
-            if (preview != null) {
-                Image(
-                    preview.asImageBitmap(),
-                    contentDescription = "Логотип команды",
-                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(Color.White),
-                    contentScale = ContentScale.Fit,
-                )
-            }
-            Text(if (ui.logoCustom) "Логотип: свой" else "Логотип: встроенный", color = RaceColors.text)
-            Text("В PDF-протоколах и на странице итога тренировки. Длинная сторона своего файла — не больше 600 точек.", color = RaceColors.secondary, fontSize = 12.sp)
-            val pickLogo = androidx.activity.compose.rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.GetContent(),
-            ) { uri -> if (uri != null) vm.setLogo(uri) }
-            SmallAction("Выбрать логотип из фото…", RaceColors.accent) { pickLogo.launch("image/*") }
-            if (ui.logoCustom) SmallAction("Вернуть встроенный логотип", RaceColors.worst) { vm.resetLogo() }
-            if (ui.logoFailed) Text("Не удалось прочитать картинку — выберите другую.", color = RaceColors.wait, fontSize = 13.sp)
-        }
-    }
 }
 
 @Composable
@@ -2652,7 +2643,7 @@ private fun CourseCard(ui: UiState, now: Long, vm: ConsoleViewModel) {
 }
 
 @Composable
-private fun LastResult(row: ProtocolEntry?, name: String? = null, pool: List<ProtocolEntry> = listOfNotNull(row), onBoard: () -> Unit = {}) {
+private fun LastResult(row: ProtocolEntry?, name: String? = null, pool: List<ProtocolEntry> = listOfNotNull(row), line: String = "", onBoard: () -> Unit = {}) {
     val counted = pool.mapNotNull { it.seconds }
     val best = counted.minOrNull()
     val worst = counted.maxOrNull()
@@ -2701,6 +2692,9 @@ private fun LastResult(row: ProtocolEntry?, name: String? = null, pool: List<Pro
             }
         }
         if (row != null && row.note.isNotEmpty()) Text(row.note, color = if (row.note.contains("Проверить")) RaceColors.wait else RaceColors.secondary, fontSize = 12.sp)
+        if (line.isNotEmpty() && line != row?.display) {
+            Text("Датчик: $line", color = RaceColors.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -3151,10 +3145,10 @@ private fun TrainingHome(
         Row(
             Modifier.fillMaxWidth().heightIn(min = 44.dp).background(RaceColors.card, RaceShape.card).clickable(onClick = onParents).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
-            SymbolMark("qrcode", box = 22.dp)
-            Text("QR-код для родителей", color = RaceColors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            SymbolMark("qrcode", box = 20.dp)
+            Text("QR-код для родителей", color = RaceColors.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(12.dp))
     }

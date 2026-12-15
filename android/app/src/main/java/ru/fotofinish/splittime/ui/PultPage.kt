@@ -40,18 +40,18 @@ import ru.fotofinish.splittime.protocol.ScreenCopy
 
 /** Кнопка `.bordered`: оранжевая подпись на полупрозрачной оранжевой капсуле. */
 @Composable
-internal fun BorderedButton(title: String, modifier: Modifier = Modifier, symbol: String? = null, enabled: Boolean = true, size: Int = 17, onClick: () -> Unit) {
+internal fun BorderedButton(title: String, modifier: Modifier = Modifier, symbol: String? = null, enabled: Boolean = true, size: Int = 17, tight: Boolean = false, onClick: () -> Unit) {
     Row(
         modifier
             .alpha(if (enabled) 1f else 0.4f)
             .clip(CircleShape)
             .background(RaceColors.accent.copy(alpha = 0.25f))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = if (tight) 9.dp else 12.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (symbol != null) SymbolMark(symbol, RaceColors.accent, 20.dp)
+        if (symbol != null) SymbolMark(symbol, RaceColors.accent, if (tight) 16.dp else 20.dp)
         Text(title, color = RaceColors.accent, fontSize = size.sp, maxLines = 1, softWrap = false)
     }
 }

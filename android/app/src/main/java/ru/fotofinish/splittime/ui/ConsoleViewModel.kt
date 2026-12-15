@@ -417,6 +417,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** День, на котором открыть «Протокол»: туда сохранили чужую сессию. */
     var statsDay by mutableStateOf<Long?>(null)
+
+    /** Последняя строка датчика — под последним результатом, «Датчик: …». */
+    var lastLine by mutableStateOf("")
+        private set
     private lateinit var accessKey: String
     private lateinit var editorKey: String
     private val editServer = EditServer { raw -> onEditRequest(raw) }
@@ -1706,6 +1710,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             val reply = SensorReply.parse(line)
             if (reply is SensorReply.Radio) radioSamples += reply.rssi
         }
+        if (!burst && !line.startsWith("@")) lastLine = line.trim()
         if (!burst) noteAnswer(line)
         val follow = console.ingest(line, burst)
         if (!console.pultOwnsStarts()) pultOverride = false
@@ -1881,6 +1886,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun demoAnswer(line: String) {
+        lastLine = line
         noteAnswer(line)
         console.ingest(line)
     }
@@ -2468,6 +2474,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setRole(role: PhoneRole) {
         console.role = role
+        if (role != PhoneRole.FINISH) ru.fotofinish.splittime.link.FinishRecorder.stop()
         if (role == PhoneRole.START) runCatching { editServer.start() }
         if (role == PhoneRole.FINISH) maybeAskHello()
         savePrefs()

@@ -146,11 +146,12 @@ internal class FormRows {
     fun button(title: String, symbol: String? = null, enabled: Boolean = true, color: Color? = null, busy: Boolean = false, onClick: () -> Unit) = row(if (symbol != null) 34.dp else 0.dp) {
         val tint = color ?: RaceColors.accent
         Row(
-            Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.4f).clickable(enabled = enabled, onClick = onClick).formRow(),
+            Modifier.fillMaxWidth().alpha(if (enabled || symbol != null) 1f else 0.4f).clickable(enabled = enabled, onClick = onClick).formRow(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Недоступная строка со значком на iPhone остаётся яркой, но текст — обычного цвета.
             if (symbol != null) FormIcon(symbol, tint)
-            Text(title, color = tint, fontSize = 17.sp, modifier = Modifier.weight(1f))
+            Text(title, color = if (enabled || symbol == null) tint else RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
             if (busy) Spinner()
         }
     }

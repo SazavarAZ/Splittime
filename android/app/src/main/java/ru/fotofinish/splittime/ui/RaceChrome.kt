@@ -109,7 +109,7 @@ fun RaceSheet(
                 .fillMaxHeight()
                 .statusBarsPadding()
                 .padding(top = 10.dp)
-                .background(RaceColors.card, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
+                .background(sheetGround, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
                 .padding(top = 6.dp),
         ) {
             // Шапка листа как на iPhone: «Закрыть»/«Отмена» слева на подложке, «Готово» справа оранжевым.

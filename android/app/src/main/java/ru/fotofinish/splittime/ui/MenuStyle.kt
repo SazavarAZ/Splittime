@@ -58,7 +58,8 @@ fun GuidesMark(onClick: () -> Unit) {
             Modifier.size(26.dp).background(RaceColors.accent, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text("?", color = Color.Black, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            // На iPhone «?» — прорезь в кружке: сквозь неё видна подложка кнопки.
+            Text("?", color = if (RaceColors.text == Color.White) Color.Black else RaceColors.cardHi, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

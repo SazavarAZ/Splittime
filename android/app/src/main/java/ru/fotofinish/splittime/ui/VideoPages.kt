@@ -534,9 +534,9 @@ internal fun CourseCompare(ui: UiState, vm: ConsoleViewModel, a: CourseClip, b: 
             val low = minOf(zeroA, zeroB + shift)
             PlaybackControls(listOf(ma, mb), rate, { rate = it }, ea, low..maxOf(zeroA + a.duration, zeroB + b.duration + shift, low + 0.1), ::sync)
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProminentButton("Совместить здесь", symbol = "link", size = 15) { shift = ea - eb; free = false }
-            BorderedButton("По старту", symbol = "flag", size = 15) { shift = 0.0; free = false; sync(ea) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ProminentButton("Совместить здесь", symbol = "link", size = 13, height = 34, tight = true) { shift = ea - eb; free = false }
+            BorderedButton("По старту", symbol = "flag", size = 13, tight = true) { shift = 0.0; free = false; sync(ea) }
             Spacer(Modifier.weight(1f))
             PlayerButton("Отдельно", on = free) { free = !free }
         }

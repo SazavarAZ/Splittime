@@ -62,11 +62,11 @@ internal fun RaceCard(spacing: Int = 12, content: @Composable ColumnScope.() -> 
 
 /** `.borderedProminent`: сплошная оранжевая капсула. */
 @Composable
-internal fun ProminentButton(title: String, modifier: Modifier = Modifier, symbol: String? = null, enabled: Boolean = true, size: Int = 17, height: Int = 50, onClick: () -> Unit) {
+internal fun ProminentButton(title: String, modifier: Modifier = Modifier, symbol: String? = null, enabled: Boolean = true, size: Int = 17, height: Int = 50, tight: Boolean = false, onClick: () -> Unit) {
     Row(
         modifier.alpha(if (enabled) 1f else 0.4f).clip(CircleShape).background(RaceColors.accent).clickable(enabled = enabled, onClick = onClick)
-            .heightIn(min = height.dp).padding(horizontal = 14.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            .heightIn(min = height.dp).padding(horizontal = if (tight) 9.dp else 14.dp, vertical = if (tight) 0.dp else 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (symbol != null) SymbolMark(symbol, Color.White, (size + 3).dp)
