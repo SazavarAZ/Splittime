@@ -244,7 +244,9 @@ private fun MenuPicker(title: String, options: List<String>, selected: Int, modi
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().clickable { open = true }.then(modifier), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = RaceColors.text, fontSize = 17.sp)
+            // Длинная подпись сама переносится, чтобы значению хватило места.
+            val long = title.length > 14
+            Text(title, color = RaceColors.text, fontSize = 17.sp, modifier = if (long) Modifier.weight(1f) else Modifier)
             Text(
                 options.getOrNull(selected) ?: "—",
                 color = RaceColors.secondary,
@@ -877,13 +879,12 @@ private fun ServiceTopic(ui: UiState, vm: ConsoleViewModel) {
         footerColor = if (ui.onStartSensor) null else RaceColors.wait,
     ) {
         row {
-            Text(
+            Box(Modifier.formRow(), contentAlignment = Alignment.CenterStart) { Text(
                 SimpleDateFormat("d MMMM yyyy 'г.', HH:mm:ss", Locale("ru")).format(Date(now)),
                 color = RaceColors.text,
                 fontSize = 17.sp,
                 style = TextStyle(fontFeatureSettings = RaceType.TABULAR),
-                modifier = Modifier.formRow(),
-            )
+            ) }
         }
         button("Установить дату и время телефона", "clock.arrow.circlepath", enabled = ui.canSend && ui.onStartSensor && !ui.clockBusy) { vm.sendClock() }
         answers(ui, 2) { clockCommand(it) }

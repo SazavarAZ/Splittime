@@ -311,6 +311,10 @@ data class HeatDraft(val id: String, val title: String, val bibs: List<Int>, val
 data class BenchmarkChoice(val bib: Int, val label: String)
 
 class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
+    // Выше init: publish() читает список уже при создании модели.
+    private var sensorAnswers: List<SensorAnswer> = emptyList()
+    private var answerTo: Pair<String, Long>? = null
+
     private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
     private val trainings = TrainingLog(
         read = { prefs.getString("training.past", null) },
@@ -1528,9 +1532,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
         saveRace()
     }
-
-    private var sensorAnswers: List<SensorAnswer> = emptyList()
-    private var answerTo: Pair<String, Long>? = null
 
     /** Ответ на команду за последние 8 с — для списка «Ответы датчика» в настройках. */
     private fun noteAnswer(line: String) {
