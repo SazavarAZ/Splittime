@@ -141,46 +141,12 @@ object AthleteCompare {
     }
 }
 
-/** Две трассы: оба списка, без демо, новые сверху, не больше 60. */
+/** Две трассы: финиши обеих, без демо, новые сверху, не больше 60. */
 object TwoCoursesMerge {
-    data class Line(val course: Int, val bib: Int?, val text: String, val at: Long, val demo: Boolean)
+    data class Line(val course: Int, val result: ProtocolEntry)
 
-    fun rows(first: List<Line>, second: List<Line>, limit: Int = 60): List<Line> {
-        val a = first.map { it.copy(course = 1) }
-        val b = second.map { it.copy(course = 2) }
-        return (a + b).filter { !it.demo }.sortedByDescending { it.at }.take(limit)
-    }
-
-    private data class File(
-        val results: List<Row>? = null,
-    )
-
-    private data class Row(
-        val athlete: Int? = null,
-        val text: String? = null,
-        val demo: Boolean = false,
-        val date: Long = 0,
-    )
-
-    data class Side(val course: Int, val title: String, val coach: String, val onCourse: Int, val rows: List<Line>)
-
-    data class View(val sides: List<Side>, val rows: List<Line>)
-
-    fun side(json: String, course: Int): Side {
-        val root = runCatching { com.google.gson.JsonParser.parseString(json).asJsonObject }.getOrNull()
-            ?: return Side(course, "", "", 0, emptyList())
-        val title = root.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-        val coach = root.get("coach")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-        val riding = root.getAsJsonArray("onCourse")?.size() ?: 0
-        return Side(course, title, coach, riding, fromSession(json, course))
-    }
-
-    fun fromSession(json: String, course: Int): List<Line> {
-        val file = runCatching { Gson().fromJson(json, File::class.java) }.getOrNull() ?: return emptyList()
-        return file.results.orEmpty().map { row ->
-            Line(course, row.athlete, row.text.orEmpty(), row.date, row.demo)
-        }
-    }
+    fun rows(first: List<ProtocolEntry>, second: List<ProtocolEntry>, limit: Int = 60): List<Line> =
+        (first.map { Line(1, it) } + second.map { Line(2, it) }).filter { !it.result.demo }.sortedByDescending { it.result.at }.take(limit)
 }
 
 /** Код тренера → адреса сессии, как `CoachSessionCode.urls`. Сеть здесь не открывается. */
@@ -209,23 +175,24 @@ object SessionCodes {
             val after = addr.drop(ip.length).dropWhile { it == ':' }
             val digits = after.takeWhile { it.isDigit() }
             val port = digits.ifEmpty { "8080" }
-            val key = words.getOrNull(1)
+            val key = Regex("k=([A-Za-z0-9]+)").find(addr)?.groupValues?.get(1) ?: words.getOrNull(1)
             val base = "http://$ip:$port/session.json"
             return listOf(if (key.isNullOrBlank()) base else "$base?k=$key")
         }
         val parts = s.split("/")
         if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-            return listOf("https://storage.yandexcloud.net/${parts[0]}/coach/${parts[1]}.json")
+            return listOf(cloudUrl(parts[0], parts[1]))
         }
         return emptyList()
     }
 
-    fun coachLink(pageUrl: String): String {
-        val url = pageUrl.trim()
-        if (url.isEmpty()) return ""
-        val encoded = URLEncoder.encode(url, "UTF-8")
-        return "fotofinish://coach?c=$encoded"
+    /** Ссылка для QR: сначала адреса рядом, потом облако. */
+    fun link(local: List<String>, cloud: String?): String {
+        val items = local.map { "l" to it } + listOfNotNull(cloud?.let { "c" to it })
+        return "fotofinish://coach?" + items.joinToString("&") { (name, url) -> name + "=" + URLEncoder.encode(url, "UTF-8") }
     }
+
+    fun cloudUrl(bucket: String, token: String) = "https://storage.yandexcloud.net/$bucket/coach/$token.json"
 }
 
 /** Погода Open-Meteo. Разбор локальный; запрос делает только кнопка на экране условий. */

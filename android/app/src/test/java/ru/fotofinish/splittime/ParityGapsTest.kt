@@ -13,7 +13,6 @@ import ru.fotofinish.splittime.protocol.ModeChoice
 import ru.fotofinish.splittime.protocol.ParallelHeat
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.PultRefusal
-import ru.fotofinish.splittime.protocol.SessionGlance
 import ru.fotofinish.splittime.protocol.ShownProtocol
 import ru.fotofinish.splittime.protocol.TodayCaption
 import ru.fotofinish.splittime.protocol.TodayRoster
@@ -111,19 +110,12 @@ class ParityGapsTest {
     }
 
     @Test
-    fun courseRunsLockAndSpeedAndMatch() {
-        assertNull(CourseRuns.lock("a.mp4", "a.mp4"))
-        assertEquals("a.mp4" to "b.mp4", CourseRuns.lock("a.mp4", "b.mp4"))
+    fun courseSpeed() {
         val speed = CourseRuns.kmh(30.0)
         assertEquals(3.6, speed ?: 0.0, 0.001)
         val line = CourseRuns.speedLine(30.0).orEmpty()
         assertTrue(line.contains("км/ч"))
         assertTrue(line.startsWith("3"))
-        val clip = CourseRuns.Clip("run.mp4", 7, 1_000, 31_000)
-        val hit = row(1, 31_000, 7, 30.0, "Слалом")
-        val miss = row(2, 31_000, 8, 30.0, "Слалом")
-        assertEquals("run.mp4", CourseRuns.match(listOf(clip), hit)?.file)
-        assertNull(CourseRuns.match(listOf(clip), miss))
     }
 
     @Test
@@ -149,15 +141,6 @@ class ParityGapsTest {
         assertEquals(0.0, first?.second ?: 1.0, 0.001)
         assertEquals(2, second?.first)
         assertEquals(1.5, second?.second ?: 0.0, 0.001)
-    }
-
-    @Test
-    fun sessionGlanceReadsTheBridgePage() {
-        val json = """{"title":"Вечер","onCourse":[{"bib":7}],"results":[{"athlete":7,"text":"31.25"}]}"""
-        val text = SessionGlance.lines(json)
-        assertTrue(text.contains("Вечер"))
-        assertTrue(text.contains("007"))
-        assertTrue(text.contains("31.25"))
     }
 
     private fun row(id: Long, at: Long, bib: Int, seconds: Double, mode: String) = ProtocolEntry(

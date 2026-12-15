@@ -8,6 +8,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
@@ -93,7 +96,8 @@ import ru.fotofinish.splittime.protocol.SensorAddresses
 import ru.fotofinish.splittime.protocol.SensorReply
 import ru.fotofinish.splittime.protocol.SensorSettings
 import ru.fotofinish.splittime.protocol.SensorSwapJob
-import ru.fotofinish.splittime.protocol.SessionPage
+import ru.fotofinish.splittime.protocol.SharedConditions
+import ru.fotofinish.splittime.protocol.SharedSession
 import ru.fotofinish.splittime.protocol.Starter
 import ru.fotofinish.splittime.protocol.StartBib
 import ru.fotofinish.splittime.protocol.StartOutcome
@@ -408,6 +412,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val rosterFile = File(app.filesDir, "roster.json")
     val roster = TodayRoster()
     private val editors = EditorAccess()
+    /** «Делиться этой сессией»: включает тренер или мост, когда объявляет этот телефон ведущим. */
+    var coachSharing by mutableStateOf(prefs.getBoolean("coach.share", false))
+        private set
+    /** День, на котором открыть «Протокол»: туда сохранили чужую сессию. */
+    var statsDay by mutableStateOf<Long?>(null)
     private lateinit var accessKey: String
     private lateinit var editorKey: String
     private val editServer = EditServer { raw -> onEditRequest(raw) }
@@ -490,7 +499,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             prefs, viewModelScope, ::liveJson,
             canPublish = { !console.observer && console.role != PhoneRole.WATCH },
             onChange = ::publish,
-        ) { telegram, why -> noteQuiet(if (telegram) CrashReports.Problem.LIVE_TELEGRAM else CrashReports.Problem.LIVE_YANDEX, why) }
+            session = { if (coachSharing) coachToken() to sharedSession() else null },
+            onTrouble = { telegram, why -> noteQuiet(if (telegram) CrashReports.Problem.LIVE_TELEGRAM else CrashReports.Problem.LIVE_YANDEX, why) },
+        )
     }
     private var diskUploading = false
     /** До init: publish() в конструкторе читает это поле. */
@@ -500,6 +511,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         console.nameOf = { bib -> roster.athlete(bib)?.name?.takeIf { it.isNotBlank() } }
+        console.onAnnounce = { shareSession(true) }
         console.autoIncrement = prefs.getBoolean("r.autoIncrement", false)
         console.onAutoBib = { entry = it.toString() }
         load()
@@ -953,6 +965,36 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (step.send) applyMode()
+    }
+
+    /** Датчик в выбранном режиме: по его ответу, а если не отвечал — по последней отправке. */
+    fun sensorInMode(): Boolean = (console.sensorConfig?.mode ?: console.lastAppliedMode) == console.variant.timerMode
+
+    fun restoringSensor(): Pair<Int, Int>? = if (console.needsSensorRestore()) console.restoreSensorId() else null
+
+    fun laneHeat(): ru.fotofinish.splittime.protocol.ParallelHeat = console.heat
+
+    fun setLaneStyle(color: Boolean) {
+        console.heat.style = if (color) ru.fotofinish.splittime.protocol.ParallelHeat.Style.COLOR else ru.fotofinish.splittime.protocol.ParallelHeat.Style.NUMBER
+        publish()
+        saveRace()
+    }
+
+    fun setLaneColor(lane: Int, color: Int) {
+        console.heat.setColor(color, lane)
+        publish()
+        saveRace()
+    }
+
+    fun demoRunning(): Int = demoRuns.size
+
+    /** Демо: финиш первого на трассе сейчас, не дожидаясь его времени. */
+    fun demoFinishNext() {
+        val run = demoRuns.removeFirstOrNull() ?: return
+        run.job.cancel()
+        console.ingest(TimeFormat.demoFin((System.currentTimeMillis() - run.startedAt) / 1000.0))
+        publish()
+        saveRace()
     }
 
     fun modePreview(variant: RaceVariant): String = console.modeCommands(variant).joinToString("  ")
@@ -1467,6 +1509,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setFinishVideo(on: Boolean) {
         finishVideoOn = on
+        if (!on) ru.fotofinish.splittime.link.FinishRecorder.stop()
         prefs.edit().putBoolean("finishVideo", on).apply()
         publish()
     }
@@ -2179,6 +2222,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun load() {
         console.variant = RaceVariant.fromStored(prefs.getString("variant", null))
+        prefs.getString("par.state", null)?.let { raw ->
+            runCatching { gson.fromJson(raw, ru.fotofinish.splittime.protocol.ParallelHeat.Saved::class.java) }.getOrNull()?.let(console.heat::restore)
+        }
         console.password = BridgePassword.load(prefs.getString("password", null))
         passwordDraft = console.password
         console.rejectedPassword = prefs.getString("rejected", null)
@@ -2318,6 +2364,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun saveRace() {
+        prefs.edit().putString("par.state", gson.toJson(console.heat.saved())).apply()
         protocolSaveFailed = runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }.isFailure
         if (!protocolSaveFailed) keepDayCopy()
     }
@@ -2622,23 +2669,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun benchmarkRefs(): Map<Int, Int> = benchmarks.all()
 
-    /** Правка чужой сессии уходит на стартовый телефон по сети моста. */
-    fun sendWatchedEdit(sessionUrl: String, edit: FinishEdit, done: (String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val reply = deliver(edit.copy(by = editorName(), editor = editorKey), sessionUrl)
-            val line = when (reply) {
-                "ok" -> ""
-                "wait" -> "Правка не принята: на стартовом телефоне ещё не нажали «Разрешить». После разрешения повторите правку."
-                "denied" -> "Правка не принята: стартовый телефон не разрешил правки с этого телефона."
-                else -> if (sessionUrl.trim().startsWith("http://")) {
-                    "Правка не дошла до стартового телефона — повторите"
-                } else {
-                    "Правки уходят только по сети моста, рядом со стартом"
-                }
-            }
-            withContext(Dispatchers.Main) { done(line) }
-        }
-    }
+    /** Правка чужой сессии уходит на стартовый телефон по сети моста: ok, wait, denied или fail. */
+    suspend fun sendWatchedEdit(sessionUrl: String, edit: FinishEdit): String =
+        deliver(edit.copy(by = editorName(), editor = editorKey), sessionUrl)
 
     fun useRosterToday() {
         roster.useToday()
@@ -2805,9 +2838,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun deliver(edit: FinishEdit, session: String): String {
-        val url = LiveEdit.editUrl(session) ?: return "fail"
-        return runCatching {
+    private suspend fun deliver(edit: FinishEdit, session: String): String = withContext(Dispatchers.IO) {
+        val url = LiveEdit.editUrl(session) ?: return@withContext "fail"
+        runCatching {
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 4_000
@@ -2868,7 +2901,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return reply
     }
 
-    private fun editorName(): String {
+    fun editorName(): String {
         val place = when (console.role) {
             PhoneRole.START -> "Старт"
             PhoneRole.FINISH -> "Финиш"
@@ -3013,38 +3046,33 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean(FirstRun.PREF, true).apply()
     }
 
-    fun courseVideos(): List<String> {
-        val dir = File(getApplication<Application>().filesDir, "FinishVideos")
-        return dir.listFiles()
-            ?.filter { it.isFile && it.extension.equals("mp4", true) && !it.name.startsWith("seg-") }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { it.name }
-            ?: emptyList()
-    }
-
     fun courseCode(which: Int): String =
         prefs.getString(if (which == 1) "coach.two.first" else "coach.two.second", "").orEmpty()
+
+    fun coachRecent(): String = prefs.getString("coach.recent", "").orEmpty()
+
+    fun saveCoachRecent(code: String) {
+        prefs.edit().putString("coach.recent", code.trim()).apply()
+    }
 
     fun saveCourseCode(which: Int, value: String) {
         prefs.edit().putString(if (which == 1) "coach.two.first" else "coach.two.second", value).apply()
     }
 
-    /** Кнопка «Смотреть обе трассы». Тесты и сборка APK этот запрос не вызывают. */
-    fun loadTwoCourses(first: String, second: String, done: (TwoCoursesMerge.View) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val left = SessionCodes.urls(first).firstOrNull()?.let { readSession(it) }.orEmpty()
-            val right = SessionCodes.urls(second).firstOrNull()?.let { readSession(it) }.orEmpty()
-            val sides = listOf(TwoCoursesMerge.side(left, 1), TwoCoursesMerge.side(right, 2))
-            val view = TwoCoursesMerge.View(
-                sides,
-                TwoCoursesMerge.rows(sides[0].rows, sides[1].rows),
-            )
-            withContext(Dispatchers.Main) { done(view) }
-        }
-    }
-
     private fun readSession(url: String): String =
-        runCatching { java.net.URL(url).openStream().bufferedReader().use { it.readText() } }.getOrDefault("")
+        runCatching {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            val limit = if (url.startsWith("http://")) 3_000 else 8_000
+            conn.connectTimeout = limit
+            conn.readTimeout = limit
+            conn.useCaches = false
+            conn.inputStream.bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+
+    /** Один опрос чужой сессии по адресам: ближние первыми. Адрес и ответ; null — никто не ответил. */
+    suspend fun pollSession(urls: List<String>): Pair<String, SharedSession?>? = withContext(Dispatchers.IO) {
+        urls.firstNotNullOfOrNull { url -> readSession(url).takeIf { it.isNotBlank() }?.let { url to SharedSession.decode(it) } }
+    }
 
     /** Кнопка погоды. Тесты и сборка APK Open-Meteo не вызывают. */
     fun fetchWeather(done: (WeatherNow.Now?, String?) -> Unit) {
@@ -3094,15 +3122,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (name.contains('/') || name.contains('\\') || !name.endsWith(".mp4", true)) return null
         val file = File(File(getApplication<Application>().filesDir, "FinishVideos"), name)
         return file.takeIf { it.isFile }?.absolutePath
-    }
-
-    /** Живая сессия другого тренера. Вызывается только с открытого экрана, не при сборке. */
-    fun fetchCoachSession(input: String, done: (String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val url = SessionCodes.urls(input).firstOrNull()
-            val body = if (url == null) "" else readSession(url)
-            withContext(Dispatchers.Main) { done(body) }
-        }
     }
 
     fun pultClearEvents() {
@@ -3439,41 +3458,41 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun goalSeconds(bib: Int): Double? = goals.goal(bib, trainingStart(), trainingOpen())
 
-    private val courseBook = ArrayList<ru.fotofinish.splittime.protocol.CourseRuns.Clip>()
-    private var lockedRuns: Pair<String, String>? = null
+    /** Ролики трассы: файлы и список в CourseVideos, как на iPhone. */
+    var courseClips by mutableStateOf(loadCourseClips())
+        private set
 
-    fun courseClips(): List<ru.fotofinish.splittime.protocol.CourseRuns.Clip> = courseBook.toList()
+    fun courseDirectory(): File = File(getApplication<Application>().filesDir, "CourseVideos").apply { mkdirs() }
 
-    fun saveRun(file: String, bib: Int?, start: Long, end: Long) {
-        courseBook.removeAll { it.file == file }
-        courseBook.add(0, ru.fotofinish.splittime.protocol.CourseRuns.Clip(file, bib, start, end))
-        publish()
+    fun courseFile(clip: ru.fotofinish.splittime.protocol.CourseClip): File = File(courseDirectory(), clip.file)
+
+    private fun loadCourseClips(): List<ru.fotofinish.splittime.protocol.CourseClip> {
+        val list = File(courseDirectory(), "clips.json").takeIf { it.isFile }?.readText() ?: return emptyList()
+        return ru.fotofinish.splittime.protocol.CourseClip.decode(list).filter { courseFile(it).isFile }
     }
 
-    fun deleteRun(file: String) {
-        courseBook.removeAll { it.file == file }
-        publish()
+    private fun keepCourseClips(list: List<ru.fotofinish.splittime.protocol.CourseClip>) {
+        courseClips = list
+        val temp = File(courseDirectory(), "clips.tmp")
+        temp.writeText(ru.fotofinish.splittime.protocol.CourseClip.encode(list))
+        temp.renameTo(File(courseDirectory(), "clips.json"))
     }
 
-    fun setRunBib(file: String, bib: Int?) {
-        val index = courseBook.indexOfFirst { it.file == file }
-        if (index < 0) return
-        val clean = bib?.takeIf { it in 1..999 }
-        courseBook[index] = courseBook[index].copy(bib = clean)
-        publish()
+    fun addCourseClip(clip: ru.fotofinish.splittime.protocol.CourseClip) = keepCourseClips(listOf(clip) + courseClips)
+
+    fun deleteCourseClip(file: String) {
+        courseClips.firstOrNull { it.file == file }?.let { courseFile(it).delete() }
+        keepCourseClips(courseClips.filter { it.file != file })
     }
 
-    fun lockRuns(first: String, second: String): Boolean {
-        val pair = ru.fotofinish.splittime.protocol.CourseRuns.lock(first, second) ?: return false
-        lockedRuns = pair
-        publish()
-        return true
-    }
+    fun setCourseClipBib(file: String, bib: Int?) =
+        keepCourseClips(courseClips.map { if (it.file == file) it.copy(bib = bib?.takeIf { n -> n in 1..999 }) else it })
 
-    fun lockedRunNames(): Pair<String, String>? = lockedRuns
+    /** Ролик трассы этого результата. */
+    fun clipFor(row: ProtocolEntry): ru.fotofinish.splittime.protocol.CourseClip? =
+        ru.fotofinish.splittime.protocol.CourseClipMatch.clips(row, courseClips, console.results).firstOrNull()
 
-    fun clipFor(row: ru.fotofinish.splittime.protocol.ProtocolEntry): ru.fotofinish.splittime.protocol.CourseRuns.Clip? =
-        ru.fotofinish.splittime.protocol.CourseRuns.match(courseBook, row)
+    fun trainingBounds(): TrainingBounds = bounds()
 
     /** Ролик финиша этой записи, если он снят. */
     fun finishVideoOf(row: ru.fotofinish.splittime.protocol.ProtocolEntry): String? =
@@ -3481,43 +3500,16 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun speedLine(seconds: Double?): String? = ru.fotofinish.splittime.protocol.CourseRuns.speedLine(seconds, board.meters.toDouble())
 
-    fun readSessionText(url: String, done: (String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val text = readSession(url)
-            withContext(Dispatchers.Main) { done(text) }
-        }
-    }
-
-    /** Сессия другого телефона: fotofinish://coach, ссылка или уже готовый session.json. */
-    fun watchSession(input: String, done: (String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val url = coachSessionUrl(input)
-            val body = if (url == null) "" else readSession(url)
-            val text = when {
-                url == null -> "Жду ведущий телефон…"
-                body.isBlank() -> "Сессия ещё не открылась"
-                else -> ru.fotofinish.splittime.protocol.SessionGlance.lines(body)
-            }
-            withContext(Dispatchers.Main) { done(text) }
-        }
-    }
-
-    private fun coachSessionUrl(input: String): String? {
-        val raw = SessionCodes.urls(input).firstOrNull() ?: return null
-        if (raw.startsWith("http://") || raw.startsWith("https://")) {
-            return SessionCodes.urls(raw).firstOrNull() ?: raw
-        }
-        return raw
-    }
-
     fun setLaneCount(count: Int) {
         console.heat.laneCount = count
         publish()
+        saveRace()
     }
 
     fun setAllOnFinish(on: Boolean) {
         console.heat.allOnFinish = on
         publish()
+        saveRace()
     }
 
     fun clearHeatTimes() {
@@ -3532,6 +3524,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun nextHeat() {
         console.heat.nextHeat()
         publish()
+        saveRace()
     }
 
     /** Параллельный старт на iPhone — только «#T», без номера. Новый заезд, затем взвод. */
@@ -3551,21 +3544,101 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return CompetitionRules.standings(meet, console.results) { bib -> roster.athlete(bib)?.group }
     }
 
-    private fun sessionJson(): String = SessionPage.json(
-        title = console.competition?.name ?: "Тренировка",
-        coach = editorName(),
-        updated = System.currentTimeMillis(),
-        results = console.results,
-        course = ru.fotofinish.splittime.protocol.SharedCourse.snapshot(
-            console.variant,
-            console.course,
-            console.heat.lanes,
-            console.lastIntervalStart ?: console.heat.heatStartedAt ?: System.currentTimeMillis(),
-        ),
-        competition = console.competition?.name,
-        roster = roster.master,
-        today = roster.today.map { it.bib },
+    private fun sessionJson(): String = if (coachSharing) sharedSession().json() else "{}"
+
+    private fun sharedSession(): SharedSession {
+        val meet = console.competition?.takeIf { !it.ended }
+        val items = if (meet != null) console.results.filter { it.competitionId == meet.id } else boardItems()
+        val from = items.minOfOrNull { it.at }
+        val to = items.maxOfOrNull { it.at }
+        // Дата и условия — той тренировки, чьи результаты отдаются.
+        val day = to ?: trainingStart() ?: System.currentTimeMillis()
+        val conditions = conditionsFor(conditionKey(true, null, null)).takeIf { list -> list.any { it.isNotBlank() } }
+            ?: (conditions() + conditionsNote())
+        val people = roster.master + roster.today.filter { one -> roster.master.none { it.bib == one.bib } }
+        // Конец идущей — последний результат, а не «сейчас»: иначе сессия уходила бы в облако без изменений.
+        val spans = trainings.past().filter { it.start != trainingStart() } +
+            listOfNotNull(trainingStart()?.let { start -> ru.fotofinish.splittime.protocol.TrainingBounds.Span(start, endedAt() ?: maxOf(to ?: start, start)) })
+        return SharedSession(
+            title = "Тренировка " + java.text.SimpleDateFormat("d MMMM", java.util.Locale("ru", "RU")).format(java.util.Date(day)),
+            coach = pref("coach.name"),
+            updated = System.currentTimeMillis(),
+            results = items,
+            onCourse = ru.fotofinish.splittime.protocol.SharedCourse.snapshot(
+                console.variant,
+                console.course,
+                console.heat.lanes,
+                console.lastIntervalStart ?: console.heat.heatStartedAt ?: trainingStart() ?: 0L,
+            ),
+            conditions = conditions.let { SharedConditions(it.getOrElse(0) { "" }, it.getOrElse(1) { "" }, it.getOrElse(2) { "" }, it.getOrElse(3) { "" }, it.getOrElse(4) { "" }) },
+            competition = meet?.name,
+            roster = people,
+            today = roster.today.map { it.bib },
+            trainings = if (from == null || to == null) emptyList() else spans.filter { it.start <= to && from <= it.end },
+        )
+    }
+
+    fun shareSession(on: Boolean) {
+        coachSharing = on
+        prefs.edit().putBoolean("coach.share", on).apply()
+        if (on) {
+            coachToken()
+            cloud.resetSession()
+            runCatching { editServer.start() }
+        }
+        publish()
+    }
+
+    private fun coachToken(): String = prefs.getString("coach.token", null)?.takeIf { it.isNotBlank() } ?: newCoachToken()
+
+    /** Новый код: прежние ссылки новых результатов не показывают. */
+    fun newCoachToken(): String {
+        val token = EditorAccess.makeAccess()
+        prefs.edit().putString("coach.token", token).apply()
+        cloud.resetSession()
+        publish()
+        return token
+    }
+
+    fun coachUrls(): List<Pair<String, String>> = lanPages().map { (title, url) -> title to url.replace("/?k=", "/session.json?k=") }
+
+    fun coachLink(): String = SessionCodes.link(
+        coachUrls().map { it.second },
+        if (cloudKeysReady()) SessionCodes.cloudUrl(prefs.getString("cloud.bucket", "").orEmpty().trim(), coachToken()) else null,
     )
+
+    fun editorNames(): List<String> = editors.allowed.values.toList()
+
+    fun revokeEditors() {
+        editors.revokeAll()
+        savePrefs()
+        publish()
+    }
+
+    /** Своя тренировка, внутри которой лежат эти моменты. */
+    fun ownTraining(times: List<Long>): ru.fotofinish.splittime.protocol.TrainingBounds.Span? {
+        val own = trainings.past() + listOfNotNull(
+            trainingStart()?.let { ru.fotofinish.splittime.protocol.TrainingBounds.Span(it, endedAt() ?: System.currentTimeMillis()) },
+        )
+        return own.sortedByDescending { it.start }.firstOrNull { span -> times.any { it in span.start..span.end } }
+    }
+
+    /** «Сохранить эти результаты к себе»: только новые строки и границы тренировок. Возвращает, сколько добавлено. */
+    fun importSession(session: SharedSession): Int {
+        val (merged, added) = ru.fotofinish.splittime.protocol.DataBackup.merge(console.results, session.results)
+        if (added > 0) console.importRace(console.exportRace().copy(results = merged))
+        trainings.merge(session.spansForImport(), trainingStart(), endedAt())
+        saveRace()
+        publish()
+        return added
+    }
+
+    /** Ролик этого финиша, снятый здесь: свой результат с тем же временем. */
+    fun ownClip(row: ProtocolEntry): String? {
+        val seconds = row.seconds ?: return null
+        return console.results.filter { mine -> mine.seconds != null && kotlin.math.abs(mine.seconds - seconds) < 0.005 && kotlin.math.abs(mine.at - row.at) < 120_000 }
+            .firstNotNullOfOrNull { courseVideoPath(ru.fotofinish.splittime.protocol.FinishClip.fileName(ru.fotofinish.splittime.protocol.ResultIds.of(it))) }
+    }
 
     private fun phoneBattery(): Pair<Int, Boolean>? {
         val app = getApplication<Application>()
@@ -3586,6 +3659,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (newest.id <= spokenId || newest.demo) return
         spokenId = newest.id
+        // Телефон на финише с видео: ролик вокруг этого финиша — к результату.
+        ru.fotofinish.splittime.link.FinishRecorder.captureFinish(
+            getApplication(), newest.at, newest.seconds, ru.fotofinish.splittime.protocol.FinishClip.fileName(ru.fotofinish.splittime.protocol.ResultIds.of(newest)),
+        ) { publish() }
         if (finishSoundOn) beepFinish()
         if (finishVibrationOn) buzzFinish()
         if (!voiceOn) return
@@ -3881,12 +3958,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (!cloudKeysReady()) return ""
         val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
         if (bucket.isEmpty()) return ""
-        var token = prefs.getString("coach.token", null)
-        if (token.isNullOrBlank()) {
-            token = java.util.UUID.randomUUID().toString().replace("-", "").take(6)
-            prefs.edit().putString("coach.token", token).apply()
-        }
-        return "$bucket/$token"
+        return "$bucket/${coachToken()}"
     }
 
     private fun parentsPageUrl(): String {

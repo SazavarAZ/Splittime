@@ -14,24 +14,7 @@ object SessionPage {
         competition: String?,
         roster: List<Athlete>,
         today: List<Int>,
-    ): String {
-        val rows = results.joinToString(",") { row ->
-            val id = ResultIds.of(row)
-            val athlete = row.bib?.toString() ?: "null"
-            val seconds = row.seconds?.let { "%.3f".format(java.util.Locale.ROOT, it) }
-            """{"id":"$id","date":${row.at},"athlete":$athlete,"mode":${q(row.mode)},"text":${q(row.display)},"demo":${row.demo}}"""
-                .let { if (seconds != null) it else it }
-        }
-        val riding = course.joinToString(",") { s ->
-            val crossed = s.crossedAt?.toString() ?: "null"
-            """{"bib":${s.bib},"startedAt":${s.armedAt},"crossedAt":$crossed}"""
-        }
-        val people = roster.joinToString(",") { a ->
-            """{"bib":${a.bib},"lastName":${q(a.lastName)},"firstName":${q(a.firstName)},"birthYear":${a.birthYear},"gender":${q(a.gender.mark)}}"""
-        }
-        val comp = competition?.let { q(it) } ?: "null"
-        return """{"version":1,"title":${q(title)},"coach":${q(coach)},"updated":$updated,"results":[$rows],"onCourse":[$riding],"conditions":{"track":"","weather":"","temperature":"","wax":"","note":""},"competition":$comp,"roster":[$people],"today":[${today.joinToString(",")}]}"""
-    }
+    ): String = SharedSession(title, coach, updated, results, course, competition = competition, roster = roster, today = today).json()
 
     fun html(title: String, results: List<ProtocolEntry>, course: List<Starter>): String {
         val rows = results.joinToString("") { row ->
@@ -44,7 +27,6 @@ object SessionPage {
 <table><tr><th>Номер</th><th>Результат</th><th></th></tr>$rows</table></body></html>"""
     }
 
-    private fun q(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
     private fun esc(text: String): String = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
 

@@ -315,29 +315,9 @@ object ModeChoice {
     fun lockMs(commands: Int): Long = 3_000L + 400L * maxOf(0, commands - 1) + 500L
 }
 
-/** Ролик трассы: снять заезд, зафиксировать пару, открыть со строки протокола и показать скорость. */
+/** Средняя скорость на дистанции. */
 object CourseRuns {
     const val METERS = 30.0
-    private const val SLACK_MS = 15_000L
-
-    data class Clip(val file: String, val bib: Int?, val start: Long, val end: Long)
-
-    fun overlaps(clip: Clip, row: ProtocolEntry): Boolean {
-        val bib = row.bib
-        if (clip.bib != null && bib != null && clip.bib != bib) return false
-        val finish = row.at
-        val began = row.seconds?.let { finish - (it * 1000.0).toLong() } ?: finish
-        val left = maxOf(clip.start - SLACK_MS, began)
-        val right = minOf(clip.end + SLACK_MS, finish)
-        return right > left
-    }
-
-    fun match(clips: List<Clip>, row: ProtocolEntry): Clip? =
-        clips.filter { overlaps(it, row) }.maxByOrNull { it.end - it.start }
-
-    fun lock(first: String, second: String): Pair<String, String>? =
-        if (first.isBlank() || second.isBlank() || first == second) null else first to second
-
     fun kmh(seconds: Double?, meters: Double = METERS): Double? {
         if (seconds == null || seconds <= 0.0 || !seconds.isFinite() || meters <= 0.0) return null
         val speed = meters / seconds * 3.6
@@ -347,43 +327,6 @@ object CourseRuns {
     fun speedLine(seconds: Double?, meters: Double = METERS): String? {
         val speed = kmh(seconds, meters) ?: return null
         return "%.2f км/ч".format(java.util.Locale.ROOT, speed)
-    }
-}
-
-/** Короткий текст сессии с другого телефона: кто на трассе и последние финиши. */
-object SessionGlance {
-    data class Card(val title: String, val course: List<Int>, val results: List<Pair<Int?, String>>)
-
-    fun card(json: String): Card? {
-        val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return null
-        val title = root.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty().ifBlank { "Тренировка" }
-        val course = root.getAsJsonArray("onCourse")?.mapNotNull { item ->
-            runCatching { item.asJsonObject.get("bib")?.asInt }.getOrNull()
-        }.orEmpty()
-        val results = root.getAsJsonArray("results")?.mapNotNull { item ->
-            val row = item.asJsonObject
-            val bib = row.get("athlete")?.takeIf { !it.isJsonNull }?.asInt
-            val text = row.get("text")?.asString.orEmpty()
-            if (text.isBlank() && bib == null) null else bib to text
-        }.orEmpty()
-        return Card(title, course, results)
-    }
-
-    fun lines(json: String): String {
-        val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
-            ?: return "Сессия ещё не открылась"
-        val title = root.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty().ifBlank { "Тренировка" }
-        val course = root.getAsJsonArray("onCourse")?.mapNotNull { item ->
-            item.asJsonObject.get("bib")?.asInt
-        }.orEmpty()
-        val results = root.getAsJsonArray("results")?.map { it.asJsonObject }.orEmpty()
-        val riding = if (course.isEmpty()) "На трассе никого" else "На трассе: " + course.joinToString(", ") { "№ ${Cmd.pad(it, 3)}" }
-        val finishes = results.take(12).joinToString("\n") { row ->
-            val bib = row.get("athlete")?.takeIf { !it.isJsonNull }?.asInt
-            val text = row.get("text")?.asString.orEmpty()
-            "${bib?.let { "№ ${Cmd.pad(it, 3)}" } ?: "—"}  $text"
-        }
-        return listOf(title, riding, finishes).filter { it.isNotBlank() }.joinToString("\n")
     }
 }
 

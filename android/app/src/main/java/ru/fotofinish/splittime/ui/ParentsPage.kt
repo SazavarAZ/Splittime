@@ -40,16 +40,16 @@ import ru.fotofinish.splittime.link.CloudLive
 import ru.fotofinish.splittime.protocol.LiveFolder
 import ru.fotofinish.splittime.protocol.LiveTable
 
-private fun copyText(context: Context, text: String) {
+internal fun copyText(context: Context, text: String) {
     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Ссылка", text))
 }
 
-private fun sendLink(context: Context, url: String) {
+internal fun sendLink(context: Context, url: String, title: String = "Отправить ссылку") {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, url)
     }
-    context.startActivity(Intent.createChooser(send, "Отправить ссылку"))
+    context.startActivity(Intent.createChooser(send, title))
 }
 
 @Composable
@@ -59,7 +59,7 @@ private fun Url(text: String, size: TextUnit, align: TextAlign? = null) {
     }
 }
 
-private fun FormRows.qr(url: String, size: Dp) = row { Box(Modifier.padding(vertical = 14.dp)) { QrBlock(url, size) } }
+internal fun FormRows.qr(url: String, size: Dp) = row { Box(Modifier.padding(vertical = 14.dp)) { QrBlock(url, size) } }
 
 private fun FormRows.status(text: String, ok: Boolean) =
     note(text, if (ok) RaceColors.best else RaceColors.worst, if (ok) "checkmark.circle.fill" else "exclamationmark.triangle.fill")
@@ -73,7 +73,7 @@ private fun FormRows.guardedToggle(title: String, on: Boolean, enabled: Boolean,
 }
 
 /** DisclosureGroup: «›» поворачивается вниз, строки раскрываются под ней. */
-private fun FormRows.disclosure(title: String, open: Boolean, onToggle: () -> Unit) = row {
+internal fun FormRows.disclosure(title: String, open: Boolean, onToggle: () -> Unit) = row {
     Row(Modifier.fillMaxWidth().clickable(onClick = onToggle).formRow(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
         Box(Modifier.rotate(if (open) 90f else 0f)) { SymbolMark("chevron.right", RaceColors.text, 15.dp) }

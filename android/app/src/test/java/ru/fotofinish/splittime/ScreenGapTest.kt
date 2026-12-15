@@ -267,17 +267,6 @@ class ScreenGapTest {
         )
     }
 
-    @Test
-    fun coachSessionIsALiveFinish() {
-        val json = """{"title":"Утро","coach":"Анна","competition":null,"onCourse":[{"bib":4,"startedAt":10,"crossedAt":null}],"results":[{"id":"abc","date":20,"athlete":4,"mode":"Гигант","text":"31.25","demo":false},{"id":"def","date":30,"athlete":5,"mode":"Гигант","text":"30.00","demo":false}]}"""
-        val session = ru.fotofinish.splittime.protocol.CoachLive.parse(json)!!
-        assertEquals("Утро", session.title)
-        assertEquals(4, session.course.single().bib)
-        assertEquals(listOf(5, 4), session.results.map { it.bib })
-        assertEquals(1, ru.fotofinish.splittime.protocol.CoachLive.place(session.results.first { it.bib == 5 }, session.results))
-        assertEquals(2, ru.fotofinish.splittime.protocol.CoachLive.place(session.results.first { it.bib == 4 }, session.results))
-    }
-
     private fun row(id: Long, at: Long, bib: Int, seconds: Double, mode: String) = ProtocolEntry(
         id = id,
         at = at,

@@ -17,6 +17,7 @@ import ru.fotofinish.splittime.protocol.LivePage
 import ru.fotofinish.splittime.protocol.LiveSnap
 import ru.fotofinish.splittime.protocol.ParentsLink
 import ru.fotofinish.splittime.protocol.S3Signer
+import ru.fotofinish.splittime.protocol.SharedSession
 import ru.fotofinish.splittime.protocol.TelegramReply
 import ru.fotofinish.splittime.protocol.TelegramText
 import java.io.IOException
@@ -44,6 +45,8 @@ class CloudLive(
     private val onChange: () -> Unit = {},
     /** Работало и перестало, причём не из-за пропавшего интернета: telegram и причина. */
     private val onTrouble: (Boolean, String) -> Unit = { _, _ -> },
+    /** Общая сессия тренеров: код и данные; null — ею не делятся. */
+    private val session: () -> Pair<String, SharedSession>? = { null },
 ) {
     data class View(
         val yandexOn: Boolean,
@@ -87,6 +90,7 @@ class CloudLive(
             while (isActive) {
                 delay(3_000)
                 tick()
+                tickSession()
             }
         }
     }
@@ -160,6 +164,28 @@ class CloudLive(
         } finally {
             busy = false
         }
+    }
+
+    /** Состояние сессии в облаке: ушла ли и что написать. */
+    var sessionStatus by mutableStateOf<Pair<Boolean, String>?>(null)
+        private set
+    private var lastSession: String? = null
+
+    fun resetSession() {
+        lastSession = null
+        sessionStatus = null
+    }
+
+    private suspend fun tickSession() {
+        if (!view.ready || System.currentTimeMillis() < holdUntil || !canPublish()) return
+        val (token, data) = session() ?: return
+        val content = token + data.content()
+        if (content == lastSession) return
+        val result = withContext(Dispatchers.IO) {
+            runCatching { put("coach/$token.json", data.json(), "application/json; charset=utf-8") }
+        }
+        if (result.isSuccess) lastSession = content
+        sessionStatus = result.isSuccess to (result.exceptionOrNull()?.let(::describe) ?: "В облаке, обновлено ${clock()}")
     }
 
     private fun allowed(): Boolean {

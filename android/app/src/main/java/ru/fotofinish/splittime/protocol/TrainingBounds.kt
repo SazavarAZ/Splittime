@@ -161,6 +161,22 @@ class TrainingLog(
         write(TrainingBounds.encode(kept))
     }
 
+    /** Тренировки из чужой сессии: добавить те, что не пересекают свои; ту же — продлить. */
+    fun merge(other: List<TrainingBounds.Span>, currentStart: Long?, currentEnd: Long?) {
+        val list = past().toMutableList()
+        val current = currentStart?.let { TrainingBounds.Span(it, currentEnd ?: Long.MAX_VALUE) }
+        fun overlaps(t: TrainingBounds.Span, skip: Int = -1) =
+            (list.filterIndexed { i, _ -> i != skip } + listOfNotNull(current)).any { it.end > it.start && it.start < t.end && t.start < it.end }
+        other.sortedBy { it.start }.filter { it.end >= it.start && it.start != currentStart }.forEach { t ->
+            val same = list.indexOfFirst { it.start == t.start }
+            if (same >= 0) {
+                if (t.end > list[same].end && !overlaps(t, same)) list[same] = t
+            } else if (!overlaps(t)) list += t
+        }
+        list.sortBy { it.start }
+        write(TrainingBounds.encode(list.takeLast(1000)))
+    }
+
     /** Убрать записанную тренировку с этим началом: она снова идёт. */
     fun drop(start: Long) {
         val left = past().filter { it.start != start }

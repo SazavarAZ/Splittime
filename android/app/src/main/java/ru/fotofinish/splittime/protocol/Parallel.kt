@@ -18,6 +18,10 @@ class ParallelHeat {
     )
 
     var style = Style.NUMBER
+        set(value) {
+            field = value
+            if (laneCount > maxLanes) laneCount = maxLanes else resize()
+        }
     var allOnFinish = false
     var heat = 1
         private set
@@ -50,6 +54,30 @@ class ParallelHeat {
         return if (lane in 1..4) lane - 1 else null
     }
 
+    /** Цвет дорожки вручную. Занятый другой дорожкой — цвета меняются местами. */
+    fun setColor(index: Int, lane: Int) {
+        val row = lanes.firstOrNull { it.id == lane } ?: return
+        if (index !in 0..3) return
+        val old = colorIndex(lane)
+        lanes.firstOrNull { it.id != lane && colorIndex(it.id) == index }?.colorIndex = old
+        row.colorIndex = index
+    }
+
+    /** Что переживает перезапуск: дорожки, номера, результаты и номер заезда. */
+    data class Saved(val color: Boolean, val allOnFinish: Boolean, val heat: Int, val lanes: List<Lane>)
+
+    fun saved() = Saved(style == Style.COLOR, allOnFinish, heat, lanes.map { it.copy() })
+
+    fun restore(data: Saved) {
+        if (data.lanes.isEmpty()) return
+        style = if (data.color) Style.COLOR else Style.NUMBER
+        allOnFinish = data.allOnFinish
+        heat = data.heat.coerceAtLeast(1)
+        lanes.clear()
+        lanes += data.lanes
+        laneCount = data.lanes.size
+    }
+
     fun setBib(bib: Int, lane: Int): Long? {
         val row = lanes.firstOrNull { it.id == lane } ?: return null
         row.bib = bib.coerceIn(0, 999)
@@ -68,7 +96,7 @@ class ParallelHeat {
         return start < began - HEAT_SLACK_MS
     }
 
-    fun nextHeat() {
+    fun nextHeat(now: Long = System.currentTimeMillis()) {
         previous = ArrayList(lanes.map { it.copy() })
         val step = lanes.size
         lanes.forEach { lane ->
@@ -78,9 +106,11 @@ class ParallelHeat {
             lane.text = null
         }
         heat += 1
+        // Граница заезда: финиш, стартовавший раньше, остаётся прошлому.
+        heatStartedAt = now
     }
 
-    fun newHeat() {
+    fun newHeat(now: Long = System.currentTimeMillis()) {
         if (lanes.none { it.resultId != null }) return
         previous = ArrayList(lanes.map { it.copy() })
         lanes.forEach {
@@ -89,6 +119,7 @@ class ParallelHeat {
             it.text = null
         }
         heat += 1
+        heatStartedAt = now
     }
 
     fun laneFor(line: String): Int? {

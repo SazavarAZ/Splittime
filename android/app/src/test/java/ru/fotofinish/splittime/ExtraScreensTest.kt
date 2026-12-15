@@ -79,14 +79,13 @@ class ExtraScreensTest {
 
     @Test
     fun twoCoursesDropDemoAndKeepTheNewerSixty() {
-        val first = (1..40).map { TwoCoursesMerge.Line(9, it, "$it", it.toLong(), it == 3) }
-        val second = listOf(TwoCoursesMerge.Line(9, 7, "7", 100, false))
-        val rows = TwoCoursesMerge.rows(first, second)
+        fun row(bib: Int, at: Long, demo: Boolean = false) =
+            ru.fotofinish.splittime.protocol.ProtocolEntry(at, at, bib, 40.0, "40.00", "", false, "", "Слалом", null, demo)
+        val rows = TwoCoursesMerge.rows((1..70).map { row(it, it.toLong(), it == 3) }, listOf(row(7, 100)))
         assertEquals(2, rows.first().course)
-        assertEquals(7, rows.first().bib)
-        assertTrue(rows.none { it.demo })
-        assertTrue(rows.all { it.course == 1 || it.course == 2 })
-        assertTrue(rows.size <= 60)
+        assertEquals(7, rows.first().result.bib)
+        assertTrue(rows.none { it.result.demo })
+        assertEquals(60, rows.size)
     }
 
     @Test
@@ -99,8 +98,6 @@ class ExtraScreensTest {
             listOf("http://192.168.4.2:8080/session.json?k=abcd"),
             SessionCodes.urls("192.168.4.2 abcd"),
         )
-        assertTrue(SessionCodes.coachLink("https://example/page").startsWith("fotofinish://coach?c="))
-        assertEquals("", SessionCodes.coachLink("  "))
     }
 
     @Test

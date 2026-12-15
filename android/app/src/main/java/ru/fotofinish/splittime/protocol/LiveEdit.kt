@@ -37,6 +37,14 @@ class EditorAccess(allowed: Map<String, String> = emptyMap()) {
         return Decision.WAIT
     }
 
+    /** Снять и разрешения, и отказы: телефоны спросят заново. */
+    fun revokeAll() {
+        allowed.clear()
+        deniedUntil.clear()
+        pendingKey = null
+        pendingName = null
+    }
+
     fun answer(allow: Boolean, now: Long) {
         val key = pendingKey ?: return
         val name = pendingName ?: "Телефон"
@@ -170,25 +178,18 @@ object LiveEdit {
         return request.substring(mark + 4)
     }
 
-    fun decode(json: String): FinishEdit? {
-        val text = json.trim()
-        if (!text.startsWith("{")) return null
-        fun field(name: String): String? {
-            val raw = Regex(""""$name"\s*:\s*("(?:\\.|[^"])*"|-?\d+|null)""").find(text)?.groupValues?.get(1) ?: return null
-            if (raw == "null") return null
-            if (raw.startsWith("\"")) return raw.substring(1, raw.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
-            return raw
-        }
-        val action = field("action") ?: return null
-        return FinishEdit(
-            action = action,
+    fun decode(json: String): FinishEdit? = runCatching {
+        val root = com.google.gson.JsonParser.parseString(json.trim()).asJsonObject
+        fun field(name: String) = root.get(name)?.takeIf { it.isJsonPrimitive }?.asString
+        FinishEdit(
+            action = field("action") ?: return null,
             id = field("id"),
             bib = field("bib")?.toIntOrNull(),
             by = field("by").orEmpty(),
             reason = field("reason"),
             editor = field("editor"),
         )
-    }
+    }.getOrNull()
 
     fun http(code: Int, body: String, type: String = "text/plain; charset=utf-8"): String {
         val status = when (code) {

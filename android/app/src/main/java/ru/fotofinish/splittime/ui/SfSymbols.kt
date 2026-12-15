@@ -124,6 +124,8 @@ object SfSymbols {
         "arrow.down.doc" to "download",
         "chevron.left.forwardslash.chevron.right" to "code",
         "icloud.and.arrow.up" to "cloud_upload",
+        "icloud" to "cloud",
+        "record.circle.fill" to "radio_button_checked",
         "checkmark.icloud" to "cloud_done",
         "link" to "link",
         "link.circle.fill" to "link",

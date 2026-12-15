@@ -159,7 +159,8 @@ fun ResultsBoardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
     var swapFrom by remember { mutableStateOf<ProtocolEntry?>(null) }
     var dsq by remember { mutableStateOf<ProtocolEntry?>(null) }
     var edit by remember { mutableStateOf<ProtocolEntry?>(null) }
-    var clip by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var course by remember { mutableStateOf<ru.fotofinish.splittime.protocol.CourseClip?>(null) }
+    var finish by remember { mutableStateOf<ProtocolEntry?>(null) }
     var showBoard by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var auto by remember { mutableStateOf(vm.autoIncrement()) }
@@ -170,12 +171,10 @@ fun ResultsBoardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) { ScoreboardPage(ui, items, board.metric, board.meters.toDouble()) { showBoard = false } }
     }
-    clip?.let { (name, title) ->
-        FormSheet(title, onCancel = { clip = null }) {
-            Box(Modifier.padding(horizontal = 16.dp)) {
-                val path = vm.courseVideoPath(name)
-                if (path == null) Text("Файл ролика не найден.", color = RaceColors.secondary, fontSize = 15.sp) else Column { ClipPlayer(path) }
-            }
+    course?.let { CourseClipPlayer(ui, vm, it) { course = null } }
+    finish?.let { row ->
+        vm.finishVideoOf(row)?.let(vm::courseVideoPath)?.let { path ->
+            FinishVideoPlayer(path, "${whoOf(ui, row)} · ${row.seconds?.let(TimeFormat::format) ?: row.display}", row.seconds) { finish = null }
         }
     }
     dsq?.let { row -> DsqSheet(ui, row, onCancel = { dsq = null }) { reason -> vm.setDsq(row.id, true, reason); dsq = null } }
@@ -282,8 +281,8 @@ fun ResultsBoardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
                             ResultRow(ui, row, at + 1, stats, board)
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text(ResultMarks.caption(row, clock.format(Date(row.at))), color = RaceColors.secondary, fontSize = 11.sp, lineHeight = 14.sp, modifier = Modifier.weight(1f))
-                                vm.clipFor(row)?.let { found -> ClipLink("Трасса", "film") { clip = found.file to whoOf(ui, row) } }
-                                vm.finishVideoOf(row)?.let { name -> ClipLink("Видео финиша", "video.fill") { clip = name to "${whoOf(ui, row)} · ${row.seconds?.let(TimeFormat::format) ?: row.display}" } }
+                                vm.clipFor(row)?.let { found -> ClipLink("Трасса", "film") { course = found } }
+                                if (vm.finishVideoOf(row) != null) ClipLink("Видео финиша", "video.fill") { finish = row }
                             }
                         }
                     }

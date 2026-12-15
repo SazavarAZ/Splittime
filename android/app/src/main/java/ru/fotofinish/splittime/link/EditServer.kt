@@ -67,33 +67,32 @@ class EditServer(
     private fun readRequest(sock: Socket): String {
         val input = sock.getInputStream()
         val buf = ByteArray(4096)
-        val out = StringBuilder()
-        while (out.length < 64 * 1024) {
+        // Длину тела сервер знает в байтах, а в кириллице на букву их два: считаем байты, не буквы.
+        val out = java.io.ByteArrayOutputStream()
+        while (out.size() < 64 * 1024) {
             val n = try {
                 input.read(buf)
             } catch (_: SocketTimeoutException) {
                 break
             }
             if (n < 0) break
-            out.append(String(buf, 0, n, Charsets.UTF_8))
-            if (complete(out.toString())) break
+            out.write(buf, 0, n)
+            if (complete(out.toByteArray())) break
         }
-        return out.toString()
-    }
-
-    private fun complete(text: String): Boolean {
-        val mark = text.indexOf("\r\n\r\n")
-        if (mark < 0) return false
-        val head = text.substring(0, mark)
-        val length = head.lineSequence()
-            .firstOrNull { it.lowercase().startsWith("content-length:") }
-            ?.substringAfter(':')
-            ?.trim()
-            ?.toIntOrNull() ?: 0
-        return text.length - (mark + 4) >= length.coerceAtLeast(0)
+        return out.toString("UTF-8")
     }
 
     companion object {
+        internal fun complete(data: ByteArray): Boolean {
+            val text = String(data, Charsets.ISO_8859_1)
+            val mark = text.indexOf("\r\n\r\n")
+            if (mark < 0) return false
+            val length = text.substring(0, mark).lineSequence()
+                .firstOrNull { it.lowercase().startsWith("content-length:") }
+                ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+            return data.size - (mark + 4) >= length.coerceAtLeast(0)
+        }
+
         /** Адреса страницы для родителей: сеть Wi-Fi и точка доступа этого телефона. Мобильная сеть не подходит. */
         fun pages(accessKey: String): List<Pair<String, String>> {
             val out = ArrayList<Pair<String, String>>()

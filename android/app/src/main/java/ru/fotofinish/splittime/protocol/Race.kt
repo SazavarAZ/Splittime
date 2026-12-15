@@ -153,6 +153,8 @@ class JudgeConsole(
     var sharedSession: String? = null
     /** Адрес своей тренировки. Когда мост называет этот телефон оператором, его надо отдать командой @share. */
     var announceShare: String? = null
+    /** Адрес ушёл мосту: сессию надо отдавать. */
+    var onAnnounce: () -> Unit = {}
     var remoteCommands: List<String> = emptyList()
     /** Один «Стартовать всё равно» поверх пульта: номер и #T уходят, сброс — нет. */
     var acceptPultStart: Boolean = false
@@ -194,7 +196,8 @@ class JudgeConsole(
     private var nextId = 1L
     private var lastStartTap = 0L
     private var startSendingUntil = 0L
-    private var lastAppliedMode: Int? = null
+    var lastAppliedMode: Int? = null
+        private set
     private var lastSensorCommand: String? = null
     private var lastSensorCommandAt = 0L
     var pultCommandText: String? = null
@@ -925,7 +928,10 @@ class JudgeConsole(
                         if (role == PhoneRole.WATCH) role = PhoneRole.START
                         addLog("мост: этот телефон — оператор")
                         val url = announceShare
-                        if (!url.isNullOrBlank()) return listOf("@share $url")
+                        if (!url.isNullOrBlank()) {
+                            onAnnounce()
+                            return listOf("@share $url")
+                        }
                     }
                     words.firstOrNull() == "share" -> {
                         val url = words.getOrNull(1) ?: "-"
@@ -1705,7 +1711,8 @@ class JudgeConsole(
     private fun findResult(id: String?): ProtocolEntry? {
         if (id.isNullOrBlank()) return null
         id.toLongOrNull()?.let { number -> results.firstOrNull { it.id == number } }?.let { return it }
-        return results.firstOrNull { ResultIds.of(it) == id }
+        // iPhone присылает UUID заглавными буквами.
+        return results.firstOrNull { ResultIds.of(it).equals(id, ignoreCase = true) }
     }
 
     private fun replace(entry: ProtocolEntry) {
