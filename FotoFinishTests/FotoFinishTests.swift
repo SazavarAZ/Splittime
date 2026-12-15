@@ -5540,27 +5540,40 @@ final class RaceJudgementTests: XCTestCase {
     func testDeafGateOnlyInSkiCompetition() {
         let s = session()
         s.variant = .ski
-        s.holdStartGate(competition: false, pultHolds: false)
-        XCTAssertFalse(s.startGateOpen)
-        s.holdStartGate(competition: true, pultHolds: true)
+        s.holdStartGate(competition: false)
         XCTAssertFalse(s.startGateOpen)
         s.variant = .parallel
-        s.holdStartGate(competition: true, pultHolds: false)
+        s.holdStartGate(competition: true)
         XCTAssertFalse(s.startGateOpen)
         s.variant = .ski
-        s.holdStartGate(competition: true, pultHolds: false)
+        // Пульт подключён — калитка всё равно глухая, пока он не подтвердит старт.
+        s.holdStartGate(competition: true)
         XCTAssertTrue(s.startGateOpen)
-        XCTAssertTrue(s.dropsGateWave(competition: true, pultHolds: false))
-        XCTAssertFalse(s.dropsGateWave(competition: false, pultHolds: false))
-        XCTAssertFalse(s.dropsGateWave(competition: true, pultHolds: true))
+        XCTAssertTrue(s.dropsGateWave(competition: true))
+        XCTAssertFalse(s.dropsGateWave(competition: false))
+        s.notePultStartReady(competition: false)
+        XCTAssertFalse(s.pultStartConfirmed)
+        s.notePultStartReady(competition: true)
+        XCTAssertTrue(s.pultStartConfirmed)
+        XCTAssertFalse(s.dropsGateWave(competition: true))
+        s.takePultConfirmedWave()
+        XCTAssertTrue(s.dropsGateWave(competition: true))
         s.variant = .timeTrial
-        XCTAssertFalse(s.dropsGateWave(competition: true, pultHolds: false))
+        XCTAssertFalse(s.dropsGateWave(competition: true))
         s.variant = .ski
         s.releaseStartGate()
-        XCTAssertFalse(s.dropsGateWave(competition: true, pultHolds: false))
-        s.holdStartGate(competition: true, pultHolds: false)
+        XCTAssertFalse(s.startGateOpen)
+        XCTAssertFalse(s.pultStartConfirmed)
+        XCTAssertFalse(s.dropsGateWave(competition: true))
+        s.holdStartGate(competition: true)
+        s.notePultStartReady(competition: true)
         s.clearCourse()
         XCTAssertFalse(s.startGateOpen)
+        XCTAssertFalse(s.pultStartConfirmed)
+        XCTAssertTrue(StartGate.isPultReady("#T"))
+        XCTAssertTrue(StartGate.isPultReady("  #T  "))
+        XCTAssertFalse(StartGate.isPultReady("#t12.30.00"))
+        XCTAssertFalse(StartGate.isPultReady("#n013"))
     }
 
     func testSensorStartedReportsWhetherANumberOpened() {

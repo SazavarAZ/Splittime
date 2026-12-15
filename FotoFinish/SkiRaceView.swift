@@ -1011,19 +1011,21 @@ struct SkiRaceView: View {
 
                 if session.startGateOpen, competitions.active != nil, variant == .ski {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label(StartGate.openText, systemImage: "lock.fill")
+                        Label(ble.pult.online ? StartGate.pultText : StartGate.openText, systemImage: "lock.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.wait)
-                        Button {
-                            session.releaseStartGate()
-                            if !ble.pultHoldsSensor { ble.send(Cmd.sync) }
-                        } label: {
-                            Label("Старт готов", systemImage: "checkmark")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 48)
+                        if !ble.pult.online {
+                            Button {
+                                session.releaseStartGate()
+                                ble.send(Cmd.sync)
+                            } label: {
+                                Label("Старт готов", systemImage: "checkmark")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.best)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Theme.best)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

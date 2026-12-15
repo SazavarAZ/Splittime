@@ -4,19 +4,27 @@ import SwiftUI
 
 // MARK: - Глухая калитка
 
-/// Соревнование, лыжи: после принятого старта канал глухой, пока стартер не нажмёт «Старт готов».
+/// Соревнование, лыжи: после принятого старта канал глухой.
+/// Без пульта его открывает «Старт готов» на телефоне. Пульт на связи — его подтверждение
+/// («Старт готов» #T или сигнал «СТАРТ»), и тогда старт принимает кнопка пульта.
 /// В тренировке флаг не ставится — следующий взмах по-прежнему открывает номер.
 enum StartGate {
     static let openText = "Калитка открыта, следующий старт не примется"
+    static let pultText = "Калитка открыта. Следующий старт — кнопкой пульта, после его подтверждения"
 
-    /// true — этот взмах номер не открывает.
-    static func dropsWave(open: Bool, competition: Bool, ski: Bool, pultHolds: Bool) -> Bool {
-        open && competition && ski && !pultHolds
+    /// true — этот взмах номер не открывает. Подтверждение пульта пропускает одну волну.
+    static func dropsWave(open: Bool, competition: Bool, ski: Bool, pultConfirmed: Bool) -> Bool {
+        open && competition && ski && !pultConfirmed
     }
 
-    /// Принятый старт взводит глухую калитку только в соревновании на лыжах, когда стартом управляет телефон.
-    static func shouldHold(competition: Bool, ski: Bool, pultHolds: Bool) -> Bool {
-        competition && ski && !pultHolds
+    /// Принятый старт взводит глухую калитку только в соревновании на лыжах. Пульт её не отменяет.
+    static func shouldHold(competition: Bool, ski: Bool) -> Bool {
+        competition && ski
+    }
+
+    /// Команда пульта датчику — его «Старт готов». «#t12.30.00» — установка времени, не подтверждение.
+    static func isPultReady(_ command: String) -> Bool {
+        command.trimmingCharacters(in: .whitespaces) == Cmd.sync
     }
 }
 

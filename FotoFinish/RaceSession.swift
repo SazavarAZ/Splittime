@@ -170,19 +170,35 @@ final class RaceSession: ObservableObject {
     }
 
     /// Соревнование, лыжи: после принятого старта канал глухой. Следующий взмах номер не открывает,
-    /// пока стартер не нажмёт «Старт готов». В тренировке не взводится.
+    /// пока стартер не нажмёт «Старт готов» или пульт не подтвердит старт своей кнопкой. В тренировке не взводится.
     @Published private(set) var startGateOpen = false
+    /// Пульт прислал «Старт готов» или сигнал «СТАРТ»: следующая волна — старт с его кнопки.
+    @Published private(set) var pultStartConfirmed = false
 
-    func holdStartGate(competition: Bool, pultHolds: Bool) {
-        guard StartGate.shouldHold(competition: competition, ski: variant == .ski, pultHolds: pultHolds) else { return }
+    func holdStartGate(competition: Bool) {
+        guard StartGate.shouldHold(competition: competition, ski: variant == .ski) else { return }
         startGateOpen = true
+        pultStartConfirmed = false
     }
 
-    /// «Старт готов» снова взводит канал.
-    func releaseStartGate() { startGateOpen = false }
+    /// Подтверждение пульта в соревновании на лыжах, пока калитка глухая. В тренировке флаг не ставится.
+    func notePultStartReady(competition: Bool) {
+        guard startGateOpen, StartGate.shouldHold(competition: competition, ski: variant == .ski) else { return }
+        pultStartConfirmed = true
+    }
 
-    func dropsGateWave(competition: Bool, pultHolds: Bool) -> Bool {
-        StartGate.dropsWave(open: startGateOpen, competition: competition, ski: variant == .ski, pultHolds: pultHolds)
+    /// Волна, которую пустило подтверждение пульта, подтверждение расходует.
+    func takePultConfirmedWave() { pultStartConfirmed = false }
+
+    /// «Старт готов» на телефоне снова взводит канал.
+    func releaseStartGate() {
+        startGateOpen = false
+        pultStartConfirmed = false
+    }
+
+    func dropsGateWave(competition: Bool) -> Bool {
+        StartGate.dropsWave(open: startGateOpen, competition: competition, ski: variant == .ski,
+                            pultConfirmed: pultStartConfirmed)
     }
 
     /// Старт отменили за 5 секунд, но сброс датчику не ушёл (на трассе едут другие): калитка взведена ни для кого.
@@ -781,5 +797,6 @@ final class RaceSession: ObservableObject {
         strayStart = nil
         gateArmedForNobody = false
         startGateOpen = false
+        pultStartConfirmed = false
     }
 }

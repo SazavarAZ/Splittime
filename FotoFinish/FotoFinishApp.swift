@@ -412,10 +412,11 @@ struct FotoFinishApp: App {
             if case .start(let number) = reply {
                 // Уже пришла уведомлением журнала моста (живая строка задержалась) — второй раз не учитываем.
                 guard session.takeStartLine(line) else { return }
-                // Соревнование, лыжи: после принятого старта канал глухой, пока не «Старт готов».
-                if session.dropsGateWave(competition: CompetitionStore.shared.active != nil, pultHolds: ble.pultHoldsSensor) {
+                // Соревнование, лыжи: после принятого старта канал глухой. Пульт подтвердил — эта волна его старт.
+                if session.dropsGateWave(competition: CompetitionStore.shared.active != nil) {
                     return
                 }
+                session.takePultConfirmedWave()
                 if session.variant != .turn || session.onCourse.isEmpty { pendingSplits = [:] }
                 // Момент старта — по часам датчика из строки «Start n: гг/мм/дд чч-мм-сс», если строка дошла
                 // с задержкой (повторы в эфире, переподключение). Часы телефона — только когда строка дошла.
@@ -440,7 +441,7 @@ struct FotoFinishApp: App {
                     // Раньше старт пропадал, и финиш этого спортсмена доставался другому (сквозной стенд 08.12.2026).
                     session.lateSensorStart(number: number, at: crossed, journalBib: number)
                 } else if session.sensorStarted(at: crossed) {
-                    session.holdStartGate(competition: CompetitionStore.shared.active != nil, pultHolds: ble.pultHoldsSensor)
+                    session.holdStartGate(competition: CompetitionStore.shared.active != nil)
                 }
                 return
             }
@@ -697,8 +698,12 @@ struct FotoFinishApp: App {
                 // Старт старше 3 ч (так долго на трассе не держим — см. загрузку трассы) не заводим: раньше старт
                 // старше часа становился «сейчас», и финиш искал его не там (находка 10.12.2026).
                 if let age, age > RaceSession.courseMaxAge { return }
+                let competition = CompetitionStore.shared.active != nil
+                // Глухая калитка: старт с кнопки пульта принимаем только после его подтверждения.
+                if session.dropsGateWave(competition: competition) { return }
+                session.takePultConfirmedWave()
                 session.started(bib, at: Date().addingTimeInterval(-(age ?? 0)), crossed: true)
-                session.holdStartGate(competition: CompetitionStore.shared.active != nil, pultHolds: manager?.pultHoldsSensor ?? false)
+                session.holdStartGate(competition: competition)
             case .dnf(let bib):
                 guard session.onCourse.contains(where: { $0.bib == bib }) else { return }
                 // Пульт 2.3 шлёт «#u» за сошедшего не первым, когда тот станет первым у датчика; 2.2 — сразу.
@@ -776,6 +781,14 @@ struct FotoFinishApp: App {
                    let right = results.items.prefix(20).first(where: { !$0.isFromBridgeLog && abs(($0.seconds ?? -1) - s) < 0.02 })?.athlete,
                    right != bib {
                     ble.pultCorrectFinish(was: bib, now: right)
+                }
+            case .countdownDone:
+                // Сигнал «СТАРТ» на пульте: следующая волна — старт с его кнопки.
+                session.notePultStartReady(competition: CompetitionStore.shared.active != nil)
+            case .command(let cmd):
+                // «Старт готов» пульта (#T), в том числе перед отсчётом. Установка времени (#t…) — не оно.
+                if StartGate.isPultReady(cmd) {
+                    session.notePultStartReady(competition: CompetitionStore.shared.active != nil)
                 }
             default:
                 break
