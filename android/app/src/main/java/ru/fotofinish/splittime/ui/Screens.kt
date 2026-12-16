@@ -427,67 +427,10 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
     remoteWatch?.let { link -> SessionSheet(ui, vm, remember(link) { SessionCodes.urls(link).ifEmpty { listOf(link) } }, remoteFinish) { remoteWatch = null } }
     remoteBoard?.let { link -> RemoteBoardPage(ui, vm, remember(link) { listOf(link) }) { remoteBoard = null } }
     if (ui.summary != null) {
-        val summary = ui.summary
-        val context = androidx.compose.ui.platform.LocalContext.current
-        var grouping by remember { mutableStateOf("По группам") }
-        RaceSheet(onDismiss = vm::dismissSummary, title = "Итог тренировки") {
-            val best = summary.rows.firstOrNull { it.best != null }
-            if (best != null) {
-                Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp)) {
-                    Text("Лучшее время", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    DigitText(ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(best.best!!), 48.sp, RaceColors.best)
-                    Text(best.label, color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                }
-            }
-            Column(Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                summary.rows.forEachIndexed { index, row ->
-                    val time = row.best?.let { ru.fotofinish.splittime.protocol.TrainingSummaryPage.ruSeconds(it) } ?: "—"
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 9.dp)) {
-                        Text("${index + 1}", color = RaceColors.secondary, fontFamily = FontFamily.Monospace, fontSize = 15.sp, modifier = Modifier.width(24.dp))
-                        Text(row.label, color = RaceColors.text, modifier = Modifier.weight(1f))
-                        DigitText(time, 17.sp, RaceColors.text)
-                    }
-                    Text(row.progressText, color = when {
-                        row.progressText.contains("быстр") || row.progressText.trimStart().startsWith("-") || row.progressText.trimStart().startsWith("−") -> RaceColors.best
-                        row.progressText.contains("медлен") || row.progressText.trimStart().startsWith("+") -> RaceColors.worst
-                        else -> RaceColors.secondary
-                    }, fontSize = 12.sp)
-                    if (index < summary.rows.lastIndex) GroupDivider()
-                }
-            }
-            SmallAction("Отправить родителям", RaceColors.accent, Modifier.fillMaxWidth()) {
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(android.content.Intent.EXTRA_TEXT, summary.shareText)
-                }
-                context.startActivity(android.content.Intent.createChooser(send, "Отправить родителям"))
-            }
-            ParentsQrBody(ui, vm, onSetup = {})
-            Text("Группировка PDF", color = RaceColors.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Segmented(listOf("По группам", "По возрасту", "По номерам", "По попыткам"), grouping) { grouping = it }
-            if (summary.filePath.isNotEmpty()) {
-                Text(summary.filePath, color = RaceColors.secondary, fontSize = 11.sp)
-            }
-            SmallAction("Ссылка", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-                val link = summary.shareText.lineSequence().lastOrNull { it.startsWith("http") }.orEmpty()
-                    .ifBlank { ui.shareUrl }
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(android.content.Intent.EXTRA_TEXT, link.ifBlank { "Ссылка появится после публикации страницы" })
-                }
-                context.startActivity(android.content.Intent.createChooser(send, "Ссылка на результаты"))
-            }
-            SmallAction("PDF · $grouping", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-                vm.exportShare("pdf", grouping, vm.summaryResultIds())
-            }
-            SmallAction("CSV", RaceColors.cardHi, Modifier.fillMaxWidth()) {
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(android.content.Intent.EXTRA_TEXT, vm.protocolCsv(vm.summaryResultIds()))
-                }
-                context.startActivity(android.content.Intent.createChooser(send, "CSV"))
-            }
-            SmallAction("Готово", RaceColors.card, Modifier.fillMaxWidth(), onClick = vm::dismissSummary)
+        SummarySheet(ui, vm, ui.summary) {
+            vm.dismissSummary()
+            hubStart = listOf("hub", "parents")
+            hubOpen = true
         }
     }
 }

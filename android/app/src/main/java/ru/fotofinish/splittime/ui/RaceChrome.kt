@@ -88,6 +88,7 @@ fun RaceSheet(
     title: String,
     dismissLabel: String = "Закрыть",
     @Suppress("UNUSED_PARAMETER") expanded: Boolean = false,
+    ground: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Листы на iPhone открываются на всю высоту (detent .large), половинных почти нет.
@@ -109,7 +110,7 @@ fun RaceSheet(
                 .fillMaxHeight()
                 .statusBarsPadding()
                 .padding(top = 10.dp)
-                .background(sheetGround, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
+                .background(ground ?: sheetGround, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
                 .padding(top = 6.dp),
         ) {
             // Шапка листа как на iPhone: «Закрыть»/«Отмена» слева на подложке, «Готово» справа оранжевым.

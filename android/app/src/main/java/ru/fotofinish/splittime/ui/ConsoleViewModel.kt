@@ -236,6 +236,12 @@ data class UiState(
     val logoFailed: Boolean = false,
     val logoStamp: Int = 0,
     val summary: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null,
+    /** Ссылка на выложенную страницу итога: появляется только после удачной публикации. */
+    val summaryLink: String = "",
+    val summaryError: String = "",
+    val summaryPublishing: Boolean = false,
+    /** false — наблюдатель и «Я смотрю»: страницу выкладывает ведущий телефон. */
+    val summaryPublishes: Boolean = true,
     val shareUrl: String = "",
     val gloves: Boolean = false,
     val finishVideo: Boolean = true,
@@ -384,6 +390,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var logoFailed = false
     private var logoStamp = 0
     private var summaryPage: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null
+    private var summaryLink = ""
+    private var summaryError = ""
+    private var summaryPublishing = false
     private val benchmarks = AthleteBenchmark(
         read = { prefs.getString("athlete.benchmark", null) },
         write = { value ->
@@ -1435,8 +1444,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     /** Итог уже законченной тренировки. Повтор не публикует страницу заново с наблюдателя. */
     fun openAutoSummary() {
         val (page, rows) = autoSummary() ?: return
-        summaryIds = rows.map { it.id }.toSet()
+        summaryIds = summaryItems(rows, page)
         summaryPage = page
+        publishSummary()
         publish()
     }
 
@@ -1458,7 +1468,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return page to rows
     }
 
-    fun summaryResultIds(): Set<Long> = summaryIds
+    /** В PDF и CSV итога — те же заезды, что в его таблице: один вид гонки за последний день. */
+    private fun summaryItems(rows: List<ProtocolEntry>, page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page): Set<Long> {
+        val start = ru.fotofinish.splittime.protocol.TrainingBounds::startOfDay
+        val day = rows.maxOfOrNull { it.at }?.let(start)
+        return rows.filter { it.mode == page.mode && start(it.at) == day }.map { it.id }.toSet()
+    }
 
     private var summaryIds: Set<Long> = emptySet()
 
@@ -2064,6 +2079,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             logoFailed = logoFailed,
             logoStamp = logoStamp,
             summary = summaryPage,
+            summaryLink = summaryLink,
+            summaryError = summaryError,
+            summaryPublishing = summaryPublishing,
+            summaryPublishes = summaryPublishes(),
             shareUrl = screenText(console.announceShare),
             gloves = glovesOn,
             finishVideo = finishVideoOn,
@@ -3838,7 +3857,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val hadRiders = console.course.isNotEmpty()
         val start = trainingStart()
         val rows = trainingWindow(start, null)
-        summaryIds = rows.map { it.id }.toSet()
         // После соревнования итог тренировки не показывается: у него свой протокол.
         val built = if (!summary) null else ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
             items = rows,
@@ -3849,13 +3867,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         )
         val end = trainings.finish(System.currentTimeMillis(), start, prefs.contains("training.end")) ?: return
         prefs.edit().putLong("training.end", end).apply()
-        val page = built?.let { shareSummary(it) }
-        summaryPage = page?.let { written ->
+        summaryIds = built?.let { summaryItems(rows, it) }.orEmpty()
+        summaryPage = built?.let { written ->
             val file = File(exportDir(), "Итог_${written.fileDay}.html")
             file.writeText(written.html)
             written.copy(filePath = file.absolutePath)
         }
-        if (page != null && cloudReady()) publishSummary(page)
+        publishSummary()
         console.course.clear()
         if (hadRiders && console.resetAllowed()) send(Cmd.reset)
         publish()
@@ -3863,6 +3881,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissSummary() {
         summaryPage = null
+        summaryLink = ""
+        summaryError = ""
         publish()
     }
 
@@ -3986,42 +4006,104 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         ).orEmpty()
     }
 
-    private fun cloudReady(): Boolean = prefs.getBoolean("cloud.on", false) && cloudKeysReady()
+    private fun summaryPublishes(): Boolean = !console.observer && console.role != PhoneRole.WATCH
 
-    private fun shareSummary(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page): ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page {
-        if (!cloudReady()) return page
-        val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
-        val url = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveUrl(
-            bucket,
-            prefs.getString("cloud.folder", "live").orEmpty(),
-            page.fileDay,
-        )
-        return page.copy(shareText = page.text + "\n\nРезультаты и протокол: " + url)
+    var summaryGrouping: String
+        get() = prefs.getString("summary.grouping", null) ?: "По группам"
+        set(value) {
+            prefs.edit().putString("summary.grouping", value).apply()
+            // PDF по ссылке — с той же разбивкой.
+            publishSummary()
+        }
+
+    private fun summaryPdf(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page): ByteArray =
+        protocolPdf(console.results.filter { it.id in summaryIds }, summaryGrouping, page.mode, page.fileDay, false)
+
+    fun shareSummaryPdf() {
+        val page = summaryPage ?: return
+        shareFile(File(exportDir(), "Итог_${page.fileDay}.pdf").also { it.writeBytes(summaryPdf(page)) })
     }
 
-    private fun publishSummary(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page) {
+    fun shareSummaryCsv() {
+        val page = summaryPage ?: return
+        shareFile(File(exportDir(), "Итог_${page.fileDay}.csv").also { it.writeText(protocolCsv(summaryIds)) })
+    }
+
+    /** Постоянная страница итога и рядом protocol.pdf, как `publishArchive`. Ссылка — только после удачи. */
+    fun publishSummary() {
+        val page = summaryPage ?: return
+        if (!summaryPublishes() || !cloudKeysReady() || summaryPublishing) return
         val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
         val access = prefs.getString("cloud.key", "").orEmpty().trim()
         val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
-        if (bucket.isEmpty() || access.isEmpty() || secret.isEmpty()) return
         val folder = prefs.getString("cloud.folder", "live").orEmpty()
         val key = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveKey(folder, page.fileDay)
-        val signed = S3Signer.put(bucket, key, page.html.toByteArray(Charsets.UTF_8), access, secret, amzNow())
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val conn = URL(signed.url).openConnection() as HttpURLConnection
-                conn.requestMethod = "PUT"
-                conn.setRequestProperty("Content-Type", "text/html; charset=utf-8")
-                conn.setRequestProperty("x-amz-acl", "public-read")
-                conn.setRequestProperty("x-amz-content-sha256", signed.payloadHash)
-                conn.setRequestProperty("x-amz-date", signed.amzDate)
-                conn.setRequestProperty("Authorization", signed.authorization)
-                conn.doOutput = true
-                conn.outputStream.use { it.write(signed.body) }
-                conn.responseCode
-                conn.disconnect()
+        summaryPublishing = true
+        summaryError = ""
+        publish()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    putPublic(bucket, key.removeSuffix("index.html") + "protocol.pdf", summaryPdf(page), "application/pdf", access, secret)
+                    putPublic(bucket, key, page.html.toByteArray(Charsets.UTF_8), "text/html; charset=utf-8", access, secret)
+                }
             }
+            summaryPublishing = false
+            // Лист закрыли, пока шла отправка, — показывать уже нечего.
+            if (summaryPage?.fileDay == page.fileDay) {
+                result.onSuccess {
+                    summaryLink = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveUrl(bucket, folder, page.fileDay)
+                }.onFailure { summaryError = summaryFailure(it) }
+            }
+            publish()
         }
+    }
+
+    private fun summaryFailure(error: Throwable): String = when (error) {
+        is java.net.SocketTimeoutException -> "Нет ответа (медленный интернет?)"
+        is CloudRefused -> "Яндекс Облако не приняло страницу (код ${error.code})"
+        is java.io.IOException -> "Нет интернета"
+        else -> error.message ?: "Не получилось выложить страницу"
+    }
+
+    private class CloudRefused(val code: Int) : Exception()
+
+    private fun putPublic(bucket: String, key: String, body: ByteArray, type: String, access: String, secret: String) {
+        val signed = S3Signer.put(bucket, key, body, access, secret, amzNow())
+        val conn = URL(signed.url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "PUT"
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("Content-Type", type)
+            conn.setRequestProperty("x-amz-acl", "public-read")
+            conn.setRequestProperty("x-amz-content-sha256", signed.payloadHash)
+            conn.setRequestProperty("x-amz-date", signed.amzDate)
+            conn.setRequestProperty("Authorization", signed.authorization)
+            conn.doOutput = true
+            conn.outputStream.use { it.write(signed.body) }
+            if (conn.responseCode !in 200..299) throw CloudRefused(conn.responseCode)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun protocolPdf(source: List<ProtocolEntry>, grouping: String, title: String, stamp: String, bySum: Boolean): ByteArray {
+        val who = { bib: Int -> roster.athlete(bib)?.name.orEmpty() }
+        val mode = if (grouping.isBlank()) "По группам" else grouping
+        val rows = if (mode == "Все вместе") {
+            ProtocolPdf.standings(source, who, bySum)
+        } else {
+            ProtocolPdf.grouped(source, mode, who, { bib ->
+                val athlete = roster.athlete(bib)
+                when (mode) {
+                    "По возрасту" -> athlete?.birthYear?.takeIf { it > 0 }?.toString() ?: "Год рождения не указан"
+                    "По номерам", "По попыткам" -> ""
+                    else -> athlete?.group ?: "Без группы"
+                }
+            }, bySum)
+        }
+        return ProtocolPdf.colored(title, rows, stamp, logoBytes())
     }
 
     /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл уходит в системное «Поделиться». */
@@ -4046,25 +4128,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             "xlsx" -> File(dir, "Тренировка_$stamp.xlsx").also {
                 it.writeBytes(TrainingWorkbook.xlsx(source, who, stamp, title))
             }
-            "pdf" -> {
-                val who = { bib: Int -> roster.athlete(bib)?.name.orEmpty() }
-                val mode = if (grouping.isBlank()) "По группам" else grouping
-                val rows = if (mode == "Все вместе") {
-                    ProtocolPdf.standings(source, who, bySum)
-                } else {
-                    ProtocolPdf.grouped(source, mode, who, { bib ->
-                        val athlete = roster.athlete(bib)
-                        when (mode) {
-                            "По возрасту" -> athlete?.birthYear?.takeIf { it > 0 }?.toString() ?: "Год рождения не указан"
-                            "По номерам", "По попыткам" -> ""
-                            else -> athlete?.group ?: "Без группы"
-                        }
-                    }, bySum)
-                }
-                File(dir, "Протокол_$stamp.pdf").also {
-                    it.writeBytes(ProtocolPdf.colored(title, rows, stamp, logoBytes()))
-                }
-            }
+            "pdf" -> File(dir, "Протокол_$stamp.pdf").also { it.writeBytes(protocolPdf(source, grouping, title, stamp, bySum)) }
             "fis" -> File(dir, "FIS_$stamp.xml").also {
                 it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, at, bySum, event = title))
             }
