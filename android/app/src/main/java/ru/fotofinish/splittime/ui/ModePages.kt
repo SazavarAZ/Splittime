@@ -70,7 +70,7 @@ internal fun ProminentButton(title: String, modifier: Modifier = Modifier, symbo
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (symbol != null) SymbolMark(symbol, Color.White, (size + 3).dp)
-        Text(title, color = Color.White, fontSize = size.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        WordText(title, color = Color.White, fontSize = size.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

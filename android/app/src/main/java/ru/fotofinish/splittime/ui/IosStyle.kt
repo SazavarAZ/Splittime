@@ -180,6 +180,78 @@ fun IosSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier:
     }
 }
 
+/**
+ * Подпись в одну строку, которая при нехватке места уменьшается, как `minimumScaleFactor` на iPhone:
+ * узкий экран и крупный шрифт в системе не должны обрезать слова. Мельче [minScale] — уже многоточие.
+ */
+@Composable
+fun FitText(
+    text: androidx.compose.ui.text.AnnotatedString,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
+    textAlign: TextAlign? = null,
+    minScale: Float = 0.65f,
+) {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    var scale by remember(text, config.screenWidthDp, config.fontScale) { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    Text(
+        text,
+        color = color,
+        fontSize = fontSize * scale,
+        fontWeight = fontWeight,
+        fontFamily = fontFamily,
+        textAlign = textAlign,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (it.hasVisualOverflow && scale > minScale) scale = (scale - 0.05f).coerceAtLeast(minScale) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun FitText(
+    text: String,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
+    textAlign: TextAlign? = null,
+    minScale: Float = 0.65f,
+) = FitText(remember(text) { androidx.compose.ui.text.AnnotatedString(text) }, color, fontSize, modifier, fontWeight, fontFamily, textAlign, minScale)
+
+/** Подпись кнопки в несколько строк: переносится по словам, а если слово шире кнопки — уменьшается, но не рвётся. */
+@Composable
+fun WordText(
+    text: String,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = TextAlign.Center,
+) {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    var scale by remember(text, config.screenWidthDp, config.fontScale) { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    Text(
+        text,
+        color = color,
+        fontSize = fontSize * scale,
+        fontWeight = fontWeight,
+        textAlign = textAlign,
+        onTextLayout = { layout ->
+            val torn = (0 until layout.lineCount - 1).any { line ->
+                val end = layout.getLineEnd(line)
+                end in 1 until text.length && text[end - 1].isLetter() && text[end].isLetter()
+            }
+            if (torn && scale > 0.6f) scale -= 0.05f
+        },
+        modifier = modifier,
+    )
+}
+
 /** Круглая кнопка шапки на подложке, как кнопки панели iOS 26: «‹», «×», «…». */
 @Composable
 fun BarCircleButton(symbol: String, onClick: () -> Unit, tint: Color = RaceColors.text) {
@@ -243,9 +315,11 @@ fun IosBar(
                 fontSize = (17 * scale).sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
+                // Совсем не помещается — две строки помельче вместо «Тре…».
+                maxLines = if (scale > 0.8f) 1 else 2,
+                lineHeight = (21 * scale).sp,
                 overflow = TextOverflow.Ellipsis,
-                onTextLayout = { if (it.hasVisualOverflow && scale > 0.8f) scale -= 0.05f },
+                onTextLayout = { if (it.hasVisualOverflow && scale > 0.65f) scale -= 0.05f },
             )
         },
         modifier = Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 16.dp),

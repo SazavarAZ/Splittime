@@ -151,13 +151,11 @@ fun Segmented(options: List<String>, selected: String, fontSize: androidx.compos
                     .padding(vertical = 7.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
+                FitText(
                     option,
                     color = RaceColors.text,
                     fontSize = fontSize,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
             }

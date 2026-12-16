@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -265,13 +267,12 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             SymbolMark(item.symbol, tint, 24.dp)
-                            Text(
+                            // Подписи вкладок, как на iPhone, от крупности шрифта в системе не зависят.
+                            FitText(
                                 item.title,
                                 color = tint,
-                                fontSize = 13.sp,
+                                fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { 13.dp.toSp() },
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
                             )
                         }
                     }
@@ -1028,14 +1029,13 @@ private fun TrainingScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SymbolMark(ui.variant.storage, RaceColors.accent, 17.dp)
-                    Text(
+                    FitText(
                         androidx.compose.ui.text.buildAnnotatedString {
                             pushStyle(androidx.compose.ui.text.SpanStyle(color = RaceColors.secondary)); append("Режим: "); pop()
                             pushStyle(androidx.compose.ui.text.SpanStyle(color = RaceColors.text, fontWeight = FontWeight.Bold)); append(ui.variant.title); pop()
                         },
+                        color = RaceColors.text,
                         fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Text("Сменить", color = RaceColors.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -1553,7 +1553,8 @@ private fun ProtocolScreen(
                                     fontSize = 16.sp,
                                     fontFamily = RaceType.face,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.width(52.dp),
+                                    maxLines = 1,
+                                    modifier = Modifier.widthIn(min = 52.dp),
                                 )
                                 Text(
                                     ProtocolMenu.athleteLabel(row.bib, name),
@@ -1996,14 +1997,11 @@ private fun StatusRow(
             if (ui.pultLine != null || ui.pultSeen) {
                 StatusDot("Пульт", "keyboard", if (ui.pultOnline) RaceColors.best else RaceColors.secondary)
             }
-            Text(
+            FitText(
                 word,
                 color = if (ui.demo) RaceColors.wait else tone,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,
                 modifier = Modifier.weight(1f),
             )
@@ -2095,7 +2093,7 @@ private fun StatusRow(
 private fun StatusDot(caption: String, symbol: String, color: Color) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(44.dp)) {
         SymbolMark(symbol, color, 17.dp)
-        Text(caption, color = if (color == RaceColors.worst) RaceColors.worst else RaceColors.secondary, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        FitText(caption, color = if (color == RaceColors.worst) RaceColors.worst else RaceColors.secondary, fontSize = 10.sp)
     }
 }
 
@@ -2180,10 +2178,9 @@ private fun QueueRow(ui: UiState, vm: ConsoleViewModel) {
                         verticalArrangement = Arrangement.Center,
                     ) {
                         DigitText(Cmd.pad(athlete.bib, 3), if (ui.gloves) 28.sp else 22.sp, if (chosen) Color.White else RaceColors.text)
-                        Text(
+                        FitText(
                             if (running) "на трассе" else athlete.lastName,
                             fontSize = 11.sp,
-                            maxLines = 1,
                             color = if (chosen) Color.White else RaceColors.secondary,
                         )
                     }
@@ -2486,7 +2483,8 @@ private fun UndoBar(ui: UiState, vm: ConsoleViewModel) {
                 color = Color.Black,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.heightIn(min = if (ui.gloves) 64.dp else 52.dp).background(Color.White, RaceShape.chip).padding(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.heightIn(min = if (ui.gloves) 64.dp else 52.dp).background(Color.White, RaceShape.chip)
+                    .wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 18.dp, vertical = 10.dp),
             )
         }
         Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(RaceColors.accent))
@@ -2621,14 +2619,12 @@ private fun LastResult(row: ProtocolEntry?, name: String? = null, pool: List<Pro
         }
         DigitText(row?.display ?: "--.---", 64.sp, tone, Modifier.fillMaxWidth(), TextAlign.Center)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
+            FitText(
                 row?.let { ru.fotofinish.splittime.protocol.BoardFace.label(it, name, missingBib = "без номера") } ?: "Ждём результат",
                 color = RaceColors.text,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             if (gap != null && gap > 0.0005) {
                 Text(TimeFormat.formatGap(gap) + " к лучшему", color = RaceColors.worst, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = RaceType.face)
@@ -2793,7 +2789,12 @@ internal fun SmallAction(
             SymbolMark(mark, ink, 17.dp)
             Spacer(Modifier.width(6.dp))
         }
-        Text(title, color = ink, fontWeight = weight, fontSize = labelSize, textAlign = TextAlign.Center)
+        // Одно слово не рвётся по буквам, а уменьшается; фраза переносится.
+        if (' ' in title) {
+            WordText(title, color = ink, fontWeight = weight, fontSize = labelSize)
+        } else {
+            FitText(title, color = ink, fontWeight = weight, fontSize = labelSize, textAlign = TextAlign.Center)
+        }
     }
 }
 
@@ -3127,7 +3128,7 @@ internal fun HoldToConfirm(
         ) {
             SymbolMark(mark, ink, 20.dp)
             Column {
-                Text(if (holding) "Держите…" else title, color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FitText(if (holding) "Держите…" else title, color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text("удерживайте 1 секунду", color = ink.copy(alpha = 0.8f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp)
             }
         }
@@ -3357,7 +3358,7 @@ private fun AutoEndedCard(ui: UiState, vm: ConsoleViewModel) {
                 else -> ", на трассе ${later.riders}"
             }
             Text((if (count == 0) "" else cameText(count)) + "$riders после окончания — начать с них новую тренировку?", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ButtonFlow {
                 ProminentButton("Начать новую тренировку", size = 15, height = 34, tight = true) { vm.startAfterAutoEnd() }
                 BorderedButton("Не надо", size = 15, tight = true) { vm.dismissAutoEnd() }
             }

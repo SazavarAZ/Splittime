@@ -251,8 +251,8 @@ private fun TodayTile(title: String, value: String, symbol: String, modifier: Mo
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SymbolMark(symbol, if (on == false) RaceColors.secondary else RaceColors.accent, 24.dp)
-        Text(title, color = RaceColors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-        Text(value, color = if (on == true) RaceColors.best else RaceColors.secondary, fontSize = 12.sp, maxLines = 1, softWrap = false)
+        FitText(title, color = RaceColors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        FitText(value, color = if (on == true) RaceColors.best else RaceColors.secondary, fontSize = 12.sp)
     }
 }
 
@@ -396,16 +396,9 @@ private fun SetupRow(title: String, value: String, symbol: String, onClick: () -
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { SymbolMark(symbol, RaceColors.accent, 22.dp) }
-        Text(title, color = RaceColors.text, fontSize = 17.sp)
-        Text(
-            value,
-            color = RaceColors.secondary,
-            fontSize = 17.sp,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        // Значение — целиком, длинная подпись при нехватке места переносится.
+        Text(title, color = RaceColors.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+        Text(value, color = RaceColors.secondary, fontSize = 17.sp, textAlign = TextAlign.End, maxLines = 1)
         SymbolMark("chevron.right", RaceColors.secondary, 14.dp)
     }
 }

@@ -51,6 +51,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -379,6 +381,9 @@ private fun FormRows.send(ui: UiState, vm: ConsoleViewModel, command: String, co
 /** Состояние связи в шапке «Настроек», как StatusBadge: точки «Мост» и «Датчик» и заряд моста. */
 @Composable
 internal fun StatusBadge(ui: UiState) {
+    // На узком экране или с крупным шрифтом остаются точки и заряд: иначе не помещается заголовок.
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val narrow = config.screenWidthDp / config.fontScale < 400f
     val percent = ui.battery?.let { Regex("""(\d+)\s*%""").find(it)?.groupValues?.get(1) }
     Row(
         Modifier.clip(CircleShape).background(RaceColors.text.copy(alpha = 0.10f)).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -389,8 +394,8 @@ internal fun StatusBadge(ui: UiState) {
             ui.demo -> BadgeDot(RaceColors.wait, "Демо")
             ui.linkReady && ui.authFailed -> BadgeDot(RaceColors.worst, "Мост: нужен пароль")
             ui.linkReady -> {
-                BadgeDot(RaceColors.best, "Мост")
-                BadgeDot(if (ui.canSend || ui.observer) RaceColors.best else RaceColors.worst, "Датчик")
+                BadgeDot(RaceColors.best, "Мост", !narrow)
+                BadgeDot(if (ui.canSend || ui.observer) RaceColors.best else RaceColors.worst, "Датчик", !narrow)
             }
             ui.linkTitle.startsWith("Подключение") || ui.linkTitle.startsWith("Поиск") -> BadgeDot(RaceColors.wait, "Подключение…")
             else -> BadgeDot(RaceColors.worst, "Нет связи")
@@ -402,10 +407,10 @@ internal fun StatusBadge(ui: UiState) {
 }
 
 @Composable
-private fun BadgeDot(color: Color, text: String) {
+private fun BadgeDot(color: Color, text: String, caption: Boolean = true) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(Modifier.size(9.dp).background(color, CircleShape))
-        Text(text, color = RaceColors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Box(Modifier.size(9.dp).background(color, CircleShape).semantics { contentDescription = text })
+        if (caption) Text(text, color = RaceColors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 

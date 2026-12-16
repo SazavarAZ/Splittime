@@ -32,7 +32,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.fotofinish.splittime.protocol.TrainingSummaryPage
@@ -61,7 +60,7 @@ internal fun SummarySheet(ui: UiState, vm: ConsoleViewModel, page: TrainingSumma
                     Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${index + 1}", color = RaceColors.secondary, fontSize = 15.sp, textAlign = TextAlign.End, modifier = Modifier.width(24.dp).alignByBaseline())
                         Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(row.label, color = RaceColors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            FitText(row.label, color = RaceColors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, minScale = 0.75f)
                             Text(row.progressText, color = RaceColors.secondary, fontSize = 12.sp)
                         }
                         Text(row.best?.let { TrainingSummaryPage.ruSeconds(it) } ?: "—", color = RaceColors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.alignByBaseline())
@@ -114,7 +113,7 @@ private fun LinkCard(ui: UiState, vm: ConsoleViewModel, onSetup: () -> Unit) {
         if (ui.summaryLink.isNotEmpty()) {
             QrBlock(ui.summaryLink, 200.dp)
             SelectionContainer { Text(ui.summaryLink, color = RaceColors.text, fontSize = 13.sp, fontFamily = FontFamily.Monospace) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ButtonFlow {
                 BorderedButton("Копировать", symbol = "doc.on.doc", size = 15, tight = true) {
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Ссылка", ui.summaryLink))
                 }
@@ -149,7 +148,7 @@ private fun ExportCard(vm: ConsoleViewModel) {
             grouping = it
             vm.summaryGrouping = it
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ButtonFlow {
             BorderedButton("PDF с логотипом", symbol = "doc.richtext", size = 15) { vm.shareSummaryPdf() }
             BorderedButton("CSV", symbol = "tablecells", size = 15) { vm.shareSummaryCsv() }
         }

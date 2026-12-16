@@ -56,6 +56,16 @@ internal fun BorderedButton(title: String, modifier: Modifier = Modifier, symbol
     }
 }
 
+/** Кнопки в ряд; если не помещаются — следующая уходит на новую строку, а не сжимается. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun ButtonFlow(content: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) { content() }
+}
+
 /** TextField «Номер» внутри строки формы. */
 @Composable
 private fun BibField(value: String, modifier: Modifier, onChange: (String) -> Unit) {
