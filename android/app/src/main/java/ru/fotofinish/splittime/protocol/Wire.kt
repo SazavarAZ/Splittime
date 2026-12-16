@@ -326,14 +326,16 @@ data class SensorConfig(
             return c
         }
 
-        /** «2-2» → (2, 2); номера 10–15 — буквы A–F, как на iOS (radix 16). */
+        /** «2-2» → (2, 2). Одна буква A–F — номер 10–15, две цифры — обычное число: «12-15» это 12 из 15, не 18 из 21. */
         fun parseId(s: String): Pair<Int, Int>? {
             val p = s.split('-')
             if (p.size != 2) return null
-            val n = p[0].toIntOrNull(16) ?: return null
-            val t = p[1].toIntOrNull(16) ?: return null
+            val n = idNumber(p[0]) ?: return null
+            val t = idNumber(p[1]) ?: return null
             return n to t
         }
+
+        private fun idNumber(s: String): Int? = if (s.length == 1) s.toIntOrNull(16) else s.toIntOrNull()
     }
 }
 
@@ -461,8 +463,8 @@ object TimeFormat {
         val cs = floor(safe * 100 + SLACK_CS).toInt()
         val minutes = cs / 6000
         val rest = cs % 6000
-        return if (minutes > 0) "%d:%02d.%02d".format(minutes, rest / 100, rest % 100)
-        else "%d.%02d".format(rest / 100, rest % 100)
+        return if (minutes > 0) "%d:%02d.%02d".format(java.util.Locale.ROOT, minutes, rest / 100, rest % 100)
+        else "%d.%02d".format(java.util.Locale.ROOT, rest / 100, rest % 100)
     }
 
     /** Среднее и медиана: округление до сотых, как `TimeParser.rounded`. */
@@ -474,7 +476,7 @@ object TimeFormat {
     /** Строка датчика в его формате: 31.48 → «Fin: 00-00-31-48». */
     fun demoFin(seconds: Double): String {
         val cs = kotlin.math.round(seconds * 100).toInt().coerceAtLeast(0)
-        return "Fin: %02d-%02d-%02d-%02d".format(cs / 360000, (cs / 6000) % 60, (cs / 100) % 60, cs % 100)
+        return "Fin: %02d-%02d-%02d-%02d".format(java.util.Locale.ROOT, cs / 360000, (cs / 6000) % 60, (cs / 100) % 60, cs % 100)
     }
 }
 

@@ -8,6 +8,7 @@ object PultCommands {
     const val QUEUE_MAX = 60
     const val CHUNK = 40
 
+    const val CLEAR_COURSE = "@pult C"
     fun applyAll(seconds: Int) = "@pult Z $seconds"
     fun setInterval(bib: Int, seconds: Int) = "@pult I $bib $seconds"
     fun enqueue(bib: Int) = "@pult Q $bib"

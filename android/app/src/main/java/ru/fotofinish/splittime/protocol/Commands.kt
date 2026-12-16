@@ -45,8 +45,8 @@ object Cmd {
         return if (s.length >= width) s else "0".repeat(width - s.length) + s
     }
 
-    private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yy.MM.dd")
-    private val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH.mm.ss")
+    private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yy.MM.dd", java.util.Locale.ROOT)
+    private val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH.mm.ss", java.util.Locale.ROOT)
 }
 
 enum class LineEnding(val title: String, val suffix: String) {
@@ -116,6 +116,16 @@ object BridgePassword {
     const val FACTORY = "skiliberty"
 
     fun load(saved: String?): String = saved?.takeIf { it.isNotEmpty() } ?: FACTORY
+}
+
+/** Ответ моста на `@setpass`. Любой другой «@ok» (на `@time`, «@wifi», чужую команду) смену пароля не подтверждает. */
+object PasswordReply {
+    fun accepted(line: String): Boolean = line.trim().removePrefix("@ok").trim().startsWith("пароль установлен") && line.trim().startsWith("@ok")
+
+    fun refused(line: String): Boolean {
+        val t = line.trim()
+        return t.startsWith("@err") && listOf("парол", "оператор", "force", "@admin").any { t.contains(it) }
+    }
 }
 
 fun maskSecrets(text: String, password: String = ""): String {

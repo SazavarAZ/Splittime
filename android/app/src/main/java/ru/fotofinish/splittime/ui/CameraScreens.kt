@@ -54,7 +54,7 @@ fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
                     val lines = if (it.isSuccessful) it.result.textBlocks.map { block -> block.text } else emptyList()
                     val stable = reading.feed(BibRecognition.pick(BibRecognition.numbers(lines), known))
                     caption = when {
-                        stable != null -> "№ %03d".format(stable)
+                        stable != null -> "№ %03d".format(java.util.Locale.ROOT, stable)
                         reading.value != null -> "Вижу № ${reading.value}…"
                         else -> "Наведите рамку на нагрудный номер"
                     }
@@ -72,7 +72,7 @@ fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
         AndroidView(factory = { preview }, modifier = Modifier.fillMaxWidth().height(220.dp))
         Text(caption, color = RaceColors.text, fontSize = 18.sp)
         val stable = caption.removePrefix("№ ").toIntOrNull()
-        if (stable != null) SmallAction("Поставить № %03d".format(stable), RaceColors.accent) { onPick(stable) }
+        if (stable != null) SmallAction("Поставить № %03d".format(java.util.Locale.ROOT, stable), RaceColors.accent) { onPick(stable) }
         SmallAction("Закрыть", RaceColors.cardHi, mark = "xmark") { onClose() }
     }
 }

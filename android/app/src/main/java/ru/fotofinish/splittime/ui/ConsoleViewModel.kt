@@ -92,6 +92,7 @@ import ru.fotofinish.splittime.protocol.ReadinessCheck
 import ru.fotofinish.splittime.protocol.ReadinessInput
 import ru.fotofinish.splittime.protocol.S3Signer
 import ru.fotofinish.splittime.protocol.SensorAddresses
+import ru.fotofinish.splittime.protocol.SafeFile
 import ru.fotofinish.splittime.protocol.SensorReply
 import ru.fotofinish.splittime.protocol.SensorSettings
 import ru.fotofinish.splittime.protocol.SensorSwapJob
@@ -270,6 +271,7 @@ data class UiState(
     val strayBibs: List<Int> = emptyList(),
     val sensorSwitching: Boolean = false,
     val protocolSaveFailed: Boolean = false,
+    val damagedNote: String = "",
     val sensorIdMissing: Boolean = false,
     val autoReconnect: Boolean = true,
     val trainingStarted: Long? = null,
@@ -377,7 +379,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var connectName: String? = null
     private var answerTo: Pair<String, Long>? = null
 
-    private val prefs = app.getSharedPreferences("splittime", Context.MODE_PRIVATE)
+    private val prefs: android.content.SharedPreferences = ru.fotofinish.splittime.link.SplitPrefs(
+        app.getSharedPreferences("splittime", Context.MODE_PRIVATE),
+        app.getSharedPreferences(ru.fotofinish.splittime.link.SplitPrefs.FILE, Context.MODE_PRIVATE),
+    )
     /** Порядок, показатель и дистанция общие для табло гонки и «Всего протокола». */
     val board = BoardSettings(prefs)
     private val trainings = TrainingLog(
@@ -419,6 +424,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private val gson = Gson()
     private val raceFile = File(app.filesDir, "race.json")
     private val rosterFile = File(app.filesDir, "roster.json")
+    private var savedRace: String? = null
     val roster = TodayRoster()
     private val editors = EditorAccess()
     /** «Делиться этой сессией»: включает тренер или мост, когда объявляет этот телефон ведущим. */
@@ -442,6 +448,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var nextBeforeStart: Int? = null
     private var passwordDraft = ""
     private var pendingSetPass: String? = null
+    private var setPassJob: kotlinx.coroutines.Job? = null
     private var userDisconnected = false
     private var phase = "off"
     private var lastRx = 0L
@@ -489,6 +496,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var autoReconnect = true
     private var pageOpens = 0
     private var protocolSaveFailed = false
+    private var damagedNote = ""
     private var modeBusyUntil = 0L
     private var crashTestSent = false
     private var diskMessage = ""
@@ -1116,15 +1124,35 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setBridgePassword(owner: String = "") {
-        if (passwordDraft.length < 6) {
+        val fresh = passwordDraft.trim()
+        if (fresh.length < 6) {
             console.banner = "Пароль моста — не короче 6 символов"
             publish()
             return
         }
-        pendingSetPass = passwordDraft
+        setPassJob?.cancel()
+        pendingSetPass = null
+        if (!transportReady()) {
+            console.banner = "Нет подключения к мосту — пароль не изменён"
+            publish()
+            return
+        }
+        if (console.bridgePhones > 1 && console.observer) {
+            console.banner = "Оператор на мосту — другой телефон: сначала «Стать оператором»"
+            publish()
+            return
+        }
+        pendingSetPass = fresh
         val o = owner.trim()
-        send(if (o.isEmpty()) "@setpass $passwordDraft" else "@admin $o @setpass $passwordDraft")
+        send(if (o.isEmpty()) "@setpass $fresh" else "@admin $o @setpass $fresh")
         publish()
+        setPassJob = viewModelScope.launch {
+            delay(6_000)
+            if (pendingSetPass == null) return@launch
+            pendingSetPass = null
+            console.banner = "Мост не ответил — пароль не изменён"
+            publish()
+        }
     }
 
     fun setLineEnding(ending: LineEnding) {
@@ -1726,13 +1754,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun takeLine(line: String, burst: Boolean) {
-        if (pendingSetPass != null && line.startsWith("@err")) pendingSetPass = null
-        if (pendingSetPass != null && line.startsWith("@ok")) {
-            val body = line.removePrefix("@ok").trim()
-            if (body != "time" && !body.startsWith("diag") && body != "operator" && body != "observer" && !body.startsWith("share")) {
-                console.password = pendingSetPass!!
+        pendingSetPass?.let { fresh ->
+            if (ru.fotofinish.splittime.protocol.PasswordReply.refused(line)) pendingSetPass = null
+            if (ru.fotofinish.splittime.protocol.PasswordReply.accepted(line)) {
+                console.password = fresh
                 console.rejectedPassword = null
-                passwordDraft = console.password
+                passwordDraft = fresh
                 pendingSetPass = null
                 savePrefs()
             }
@@ -1856,6 +1883,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         transportSend((text + ending).toByteArray())
         console.noteSent(text)
         if (!toBridge) answerTo = text to System.currentTimeMillis()
+        console.pultResetAfter(text)?.let { clear ->
+            viewModelScope.launch {
+                delay(300)
+                send(clear)
+            }
+        }
         return "Отправлено: $text"
     }
 
@@ -2115,6 +2148,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             strayBibs = console.strayBibs(),
             sensorSwitching = System.currentTimeMillis() < modeBusyUntil || console.commandsInFlight(System.currentTimeMillis()),
             protocolSaveFailed = protocolSaveFailed,
+            damagedNote = damagedNote,
             sensorIdMissing = !console.sensorIdHidden && console.needsSensorRestore() && (transportReady() || console.demo),
             autoReconnect = autoReconnect,
             trainingStarted = trainingStart(),
@@ -2316,7 +2350,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { gson.fromJson(raw, EditorSave::class.java) }.getOrNull()?.allowed?.let { editors.allowed.putAll(it) }
         }
         if (rosterFile.exists()) {
-            runCatching { gson.fromJson(rosterFile.readText(), StoredRoster::class.java) }.getOrNull()?.let { stored ->
+            val stored = runCatching { gson.fromJson(rosterFile.readText(), StoredRoster::class.java) }.getOrNull()
+            if (stored == null) {
+                damaged(rosterFile, "Список спортсменов не прочитался — поставлен встроенный.")
+                prefs.edit().remove("roster.builtin").apply()
+            } else {
                 roster.master += stored.master.orEmpty()
                 roster.today += stored.today.orEmpty()
                 roster.order = stored.order.orEmpty()
@@ -2330,10 +2368,22 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         console.announceShare = EditServer.shareUrl(accessKey)
         loadCompetition()
         if (raceFile.exists()) {
-            runCatching { gson.fromJson(raceFile.readText(), PersistedRace::class.java) }
-                .getOrNull()
-                ?.let { console.importRace(it) }
+            val read = runCatching { console.importRace(gson.fromJson(raceFile.readText(), PersistedRace::class.java)!!) }
+            if (read.isFailure) damaged(raceFile, "Протокол не прочитался, табло пустое.")
         }
+    }
+
+    fun dismissDamaged() {
+        damagedNote = ""
+        publish()
+    }
+
+    /** Нечитаемый файл не затирается первым же сохранением: копия остаётся рядом, судья видит предупреждение. */
+    private fun damaged(file: File, what: String) {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val kept = SafeFile.setAside(file, stamp) != null
+        val text = what + (if (kept) " Повреждённый файл сохранён." else "") + " Результаты можно вернуть из копии за день: «Настройки» → «Результаты и данные» → «${ru.fotofinish.splittime.protocol.DataBackup.TITLE}»."
+        damagedNote = listOf(damagedNote, text).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
     private fun savePrefs() {
@@ -2374,7 +2424,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private fun saveRoster() {
-        runCatching { rosterFile.writeText(gson.toJson(rosterSnapshot())) }
+        runCatching { SafeFile.write(rosterFile, gson.toJson(rosterSnapshot())) }
     }
 
     /** Один раз ставит `BuiltinRoster.csv` той же версии, что iPhone. Прежний состав остаётся копией рядом. */
@@ -2393,7 +2443,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (next.replaced && (roster.master.isNotEmpty() || roster.today.isNotEmpty())) {
             val backup = File(getApplication<Application>().filesDir, "rosters-before-builtin.json")
             val wrote = runCatching {
-                backup.writeText(gson.toJson(rosterSnapshot()))
+                SafeFile.write(backup, gson.toJson(rosterSnapshot()))
             }.isSuccess
             if (!wrote) return
         }
@@ -2407,7 +2457,11 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun saveRace() {
         prefs.edit().putString("par.state", gson.toJson(console.heat.saved())).apply()
-        protocolSaveFailed = runCatching { raceFile.writeText(gson.toJson(console.exportRace())) }.isFailure
+        // Вызывается на каждую строку моста: неизменившийся протокол на диск не пишем.
+        val json = gson.toJson(console.exportRace())
+        if (json == savedRace) return
+        protocolSaveFailed = runCatching { SafeFile.write(raceFile, json) }.isFailure
+        savedRace = json.takeIf { !protocolSaveFailed }
         if (!protocolSaveFailed) keepDayCopy()
     }
 
@@ -2419,7 +2473,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
         val file = File(backupDir(), "results-backup-$day.json")
         if (file.exists()) return
-        runCatching { file.writeText(backupJson(System.currentTimeMillis())) }
+        runCatching { SafeFile.write(file, backupJson(System.currentTimeMillis())) }
         val old = backupDir().listFiles { item -> item.name.startsWith("results-backup-") && item.name.endsWith(".json") }
             ?.sortedBy { it.name }
             .orEmpty()

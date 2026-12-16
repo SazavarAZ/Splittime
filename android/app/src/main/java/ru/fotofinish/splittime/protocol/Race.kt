@@ -178,7 +178,18 @@ class JudgeConsole(
     var bridgePhones: Int = 1
     var logLast: Int = 0
     var logKnown: Boolean = false
+    /** Идёт загрузка журнала. Через 10 с тишины считается законченной, как `syncTimeout` на iPhone. */
     var logSyncing: Boolean = false
+        get() = field && clock() - logSyncAt < LOG_TIMEOUT_MS
+        set(value) {
+            field = value
+            if (value) logSyncAt = clock()
+        }
+    private var logSyncAt = 0L
+
+    /** Живые финиши без номера журнала, по порядку: старый мост присылает «@logged N» без строки. */
+    private val awaitingLog = ArrayDeque<Pair<Long, Long>>()
+    private var liveLine: String? = null
     var logUsed: Int = 0
     var logTotal: Int = 0
     var logReceived: Int = 0
@@ -279,6 +290,7 @@ class JudgeConsole(
 
     fun onLinkLost() {
         linkReady = false
+        logSyncing = false
         bridgeState = BridgeSensorState.Unknown
     }
 
@@ -300,6 +312,16 @@ class JudgeConsole(
         startAt + 500 to "@diag",
     )
 
+    /**
+     * После «#c» телефона пульт тоже очищает «на трассе», иначе он считает, что старты ведёт сам, и телефон
+     * больше не стартует. Не шлётся, пока пульт сам занял датчик (1,6 с после его команды).
+     */
+    fun pultResetAfter(command: String): String? {
+        if (!command.trim().equals(Cmd.reset, ignoreCase = true) || demo || !pult.online) return null
+        if (pultCommandAt?.let { clock() - it < 1_600 } == true) return null
+        return PultCommands.CLEAR_COURSE
+    }
+
     fun noteSent(command: String) {
         val text = command.trim()
         if (!text.startsWith("@")) {
@@ -319,7 +341,12 @@ class JudgeConsole(
         val gapBurst = prevSensorAt?.let { seenAt - it < 50 } == true
         val unsure = !delay.lastTrusted && (burst || gapBurst)
         prevSensorAt = seenAt
-        return handleSensor(text, arrived, seenAt, unsure, bridgeSeq = null, fromJournal = false)
+        liveLine = text
+        return try {
+            handleSensor(text, arrived, seenAt, unsure, bridgeSeq = null, fromJournal = false)
+        } finally {
+            liveLine = null
+        }
     }
 
     fun pultOwnsStarts(): Boolean = pult.ownsStarts(clock(), demo)
@@ -983,23 +1010,24 @@ class JudgeConsole(
             is BridgeMessage.Record -> {
                 val had = results.size
                 logReceived += 1
+                if (logSyncing) logSyncing = true
                 val answer = importRecord(message.record)
                 logImported += (results.size - had).coerceAtLeast(0)
                 return answer
             }
             is BridgeMessage.Logged -> {
-                syncedSeq = maxOf(syncedSeq, message.seq)
                 val text = message.text
+                val ask = noteLogged(message.seq, hasText = !text.isNullOrBlank())
                 if (text.isNullOrBlank()) {
-                    val open = results.firstOrNull { it.bridgeSeq == null }
-                    if (open != null) replace(open.copy(bridgeSeq = message.seq))
-                    return emptyList()
+                    tagLiveFinish(message.seq)
+                    return ask
                 }
                 val arrived = delay.lineArrived(clock())
-                return handleSensor(text, arrived, clock(), unsure = false, bridgeSeq = message.seq, fromJournal = true)
+                return handleSensor(text, arrived, clock(), unsure = false, bridgeSeq = message.seq, fromJournal = true) + ask
             }
             is BridgeMessage.LogDone -> {
                 logSyncing = false
+                logLast = message.last
                 addLog("мост: журнал, записей ${message.count}")
             }
             is BridgeMessage.LogInfo -> {
@@ -1046,9 +1074,36 @@ class JudgeConsole(
         return emptyList()
     }
 
+    /**
+     * Мост записал строку [seq]. Если номера перед ней пропущены, часть строк потерялась по дороге:
+     * счётчик остаётся перед дыркой, и журнал запрашивается с неё (iPhone `case .logged`).
+     */
+    private fun noteLogged(seq: Int, hasText: Boolean): List<String> {
+        logLast = maxOf(logLast, seq)
+        if (logSyncing) return emptyList()
+        if (seq == syncedSeq + 1 || syncedSeq == 0 || (!hasText && seq > syncedSeq)) {
+            syncedSeq = seq
+            return emptyList()
+        }
+        if (seq <= syncedSeq) return emptyList()
+        addLog("мост: пропущены записи журнала ${syncedSeq + 1}–${seq - 1}, загружаю")
+        logSyncing = true
+        return listOf("@loginfo")
+    }
+
+    /** «@logged N» без строки: номер получает первый живой финиш последних двух минут, который его ещё ждёт. */
+    private fun tagLiveFinish(seq: Int) {
+        while (awaitingLog.isNotEmpty()) {
+            val (id, at) = awaitingLog.removeFirst()
+            if (clock() - at > 120_000) continue
+            val row = results.firstOrNull { it.id == id && it.bridgeSeq == null } ?: continue
+            replace(row.copy(bridgeSeq = seq))
+            return
+        }
+    }
+
     private fun importRecord(rec: BridgeRecord): List<String> {
         syncedSeq = maxOf(syncedSeq, rec.seq)
-        logSyncing = false
         if (wasDeleted(rec.seq, rec.text, rec.epochMs)) return emptyList()
         if (trial.covers(rec.text, rec.epochMs)) return emptyList()
         if (rec.athlete == Cmd.TRIAL_BIB) return emptyList()
@@ -1707,6 +1762,10 @@ class JudgeConsole(
         )
         val index = results.indexOfFirst { it.at < at }.let { if (it < 0) results.size else it }
         results.add(index, entry)
+        if (bridgeSeq == null && !demo && raw == liveLine) {
+            awaitingLog.addLast(id to clock())
+            while (awaitingLog.size > 50) awaitingLog.removeFirst()
+        }
         return id
     }
 
@@ -1775,6 +1834,7 @@ class JudgeConsole(
         const val CURRENT_NOTE = "Проверить номер: на трассе никого — номер из поля «текущий»"
         const val LATE_JOURNAL = "Проверить номер: финиш пришёл из журнала моста с опозданием, старт по времени не найден — впишите номер"
         const val RECENT_MS = 20_000L
+        private const val LOG_TIMEOUT_MS = 10_000L
         const val CHECK_MARK = "Проверить"
         const val STRAY = "Проверить номер: калитка сработала без спортсмена (отменённый старт) — проверьте время"
         const val JOURNAL = "Журнал моста"

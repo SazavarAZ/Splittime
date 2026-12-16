@@ -350,6 +350,14 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         }
         }
     }
+    if (ui.damagedNote.isNotEmpty()) {
+        RaceAlert(
+            onDismissRequest = {},
+            title = { Text("Файл данных повреждён", color = RaceColors.text) },
+            text = { Text(ui.damagedNote, color = RaceColors.secondary) },
+            confirmButton = { TextButton(onClick = vm::dismissDamaged) { Text("Понятно", color = RaceColors.accent) } },
+        )
+    }
     if (ui.overrideBib != null) {
         RaceAlert(
             onDismissRequest = vm::dismissOverride,
@@ -2458,7 +2466,7 @@ private fun OnCourseBar(ui: UiState, onOpen: () -> Unit) {
 internal fun barStatus(crossedAt: Long?, now: Long): String {
     val crossed = crossedAt ?: return "ждёт"
     val seconds = ((now - crossed) / 1000).toInt().coerceAtLeast(0)
-    return if (seconds >= 60) "%d:%02d".format(seconds / 60, seconds % 60) else "$seconds с"
+    return if (seconds >= 60) "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60) else "$seconds с"
 }
 
 @Composable
