@@ -82,7 +82,6 @@ import ru.fotofinish.splittime.protocol.TwoCoursesMerge
 import ru.fotofinish.splittime.protocol.WeatherNow
 import ru.fotofinish.splittime.protocol.SensorSetup
 import ru.fotofinish.splittime.protocol.ProtocolEntry
-import ru.fotofinish.splittime.protocol.ProtocolPdf
 import ru.fotofinish.splittime.protocol.ScoreboardJob
 import ru.fotofinish.splittime.protocol.ScoreboardPlace
 import ru.fotofinish.splittime.protocol.PultCommands
@@ -3425,14 +3424,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val title = (console.competition?.name ?: console.variant.title).replace("/", "-")
         val who = { bib: Int -> roster.athlete(bib) }
         val source = if (ids == null) console.results else console.results.filter { it.id in ids }
-        val rows = ProtocolPdf.standings(source, { bib -> roster.athlete(bib)?.name.orEmpty() })
         val json = source.joinToString(prefix = "[", postfix = "]") { row ->
             """{"id":${row.id},"bib":${row.bib ?: "null"},"time":${row.seconds?.let { "\"${TimeFormat.format(it)}\"" } ?: "null"},"mode":"${row.mode.replace("\"", "")}"}"""
         }
         val files = listOf(
             "$title.csv" to protocolCsv(ids).toByteArray(Charsets.UTF_8),
             "$title.xlsx" to TrainingWorkbook.xlsx(source, who, stamp, title),
-            "$title.pdf" to ProtocolPdf.colored(title, rows, stamp, logoBytes()),
+            "$title.pdf" to protocolPdf(source, "", title, ru.fotofinish.splittime.protocol.TrainingSummaryPage.dayText(at), false),
             "$title.json" to json.toByteArray(Charsets.UTF_8),
         )
         viewModelScope.launch(Dispatchers.IO) {
@@ -4017,7 +4015,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     private fun summaryPdf(page: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page): ByteArray =
-        protocolPdf(console.results.filter { it.id in summaryIds }, summaryGrouping, page.mode, page.fileDay, false)
+        protocolPdf(
+            console.results.filter { it.id in summaryIds }, summaryGrouping, page.mode,
+            ru.fotofinish.splittime.protocol.TrainingSummaryPage.dayText(page.date), false, "Итог тренировки",
+        )
 
     fun shareSummaryPdf() {
         val page = summaryPage ?: return
@@ -4088,22 +4089,45 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun protocolPdf(source: List<ProtocolEntry>, grouping: String, title: String, stamp: String, bySum: Boolean): ByteArray {
-        val who = { bib: Int -> roster.athlete(bib)?.name.orEmpty() }
-        val mode = if (grouping.isBlank()) "По группам" else grouping
-        val rows = if (mode == "Все вместе") {
-            ProtocolPdf.standings(source, who, bySum)
-        } else {
-            ProtocolPdf.grouped(source, mode, who, { bib ->
-                val athlete = roster.athlete(bib)
-                when (mode) {
-                    "По возрасту" -> athlete?.birthYear?.takeIf { it > 0 }?.toString() ?: "Год рождения не указан"
-                    "По номерам", "По попыткам" -> ""
-                    else -> athlete?.group ?: "Без группы"
-                }
-            }, bySum)
-        }
-        return ProtocolPdf.colored(title, rows, stamp, logoBytes())
+    private fun protocolPdf(
+        source: List<ProtocolEntry>,
+        grouping: String,
+        discipline: String,
+        period: String,
+        bySum: Boolean,
+        title: String = "Протокол тренировки",
+    ): ByteArray {
+        val table = ru.fotofinish.splittime.protocol.ReportTable(
+            source, { bib -> roster.athlete(bib) }, bySum,
+            grouping.ifBlank { ru.fotofinish.splittime.protocol.ReportTable.GROUP },
+        )
+        val ppm = console.clockPpm
+        val correction = if (ppm == 0.0) null else "%+.2f".format(Locale.US, -ppm / 10_000).replace('.', ',').replace('-', '−')
+        return PdfReport(getApplication()).make(table, title, period, discipline, conditionsFor(source), logoBytes(), correction)
+    }
+
+    /** Условия хранятся только для последней тренировки: в протокол прошлых дней они не попадают. */
+    private fun conditionsFor(source: List<ProtocolEntry>): String {
+        val start = trainingStart() ?: return ""
+        if (source.isEmpty() || source.any { it.at < start }) return ""
+        return listOf("Трасса", "Погода и снег", "Температура", "Мазь / подготовка", "Заметка")
+            .zip(conditions() + conditionsNote())
+            .filter { it.second.isNotBlank() }
+            .joinToString("; ") { "${it.first}: ${it.second.trim()}" }
+    }
+
+    /** PDF соревнования: своё название, дата и формат, как `CompetitionPDF`. */
+    fun shareCompetitionPdf(meet: Competition) {
+        val mine = console.results.filter { it.competitionId == meet.id }
+        if (mine.isEmpty()) return
+        val day = SimpleDateFormat("d MMMM yyyy", Locale("ru", "RU")).format(Date(mine.minOf { it.at }))
+        val parts = listOfNotNull(
+            meet.formatTitle,
+            meet.group?.let { "группа $it" },
+            "${meet.attempts} ${if (meet.attempts == 1) "попытка" else "попытки"}, места ${meet.rankingTitle}",
+        )
+        val bytes = protocolPdf(mine, "", parts.joinToString(" · "), "${meet.name} · $day", !meet.ranksByBest, "Протокол соревнования")
+        shareFile(File(exportDir(), "Протокол — ${meet.name.replace("/", "-")}.pdf").also { it.writeBytes(bytes) })
     }
 
     /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл уходит в системное «Поделиться». */
@@ -4128,7 +4152,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             "xlsx" -> File(dir, "Тренировка_$stamp.xlsx").also {
                 it.writeBytes(TrainingWorkbook.xlsx(source, who, stamp, title))
             }
-            "pdf" -> File(dir, "Протокол_$stamp.pdf").also { it.writeBytes(protocolPdf(source, grouping, title, stamp, bySum)) }
+            "pdf" -> File(dir, "Протокол_$stamp.pdf").also { it.writeBytes(protocolPdf(source, grouping, title, ru.fotofinish.splittime.protocol.TrainingSummaryPage.dayText(at), bySum)) }
             "fis" -> File(dir, "FIS_$stamp.xml").also {
                 it.writeText(ru.fotofinish.splittime.protocol.FisXml.make(source, who, at, bySum, event = title))
             }

@@ -156,10 +156,6 @@ class GapCloseTest {
             val asZip = String(name.toByteArray(Charsets.UTF_8), Charset.forName("ISO-8859-1"))
             assertTrue(xml.contains(asZip))
         }
-        val pdf = ProtocolPdf.bytes(listOf("Протокол"), "11 декабря 2026, 23:00")
-        val text = String(pdf, Charsets.ISO_8859_1)
-        assertTrue(text.startsWith("%PDF-1.4"))
-        assertTrue(text.contains("0 0 595 842"))
         assertEquals(
             "СплитТайм SBL · Ski&Board Liberty · создано 11 декабря 2026, 23:00 · стр. 1",
             ProtocolPdf.footer("11 декабря 2026, 23:00", 1),
@@ -273,15 +269,6 @@ class GapCloseTest {
         assertEquals(listOf("1", "1", "3"), tied.map { it.cells[0] })
         val rows = ProtocolPdf.standings(items, { "Иванов" })
         assertTrue(rows.first().green)
-        val pdf = ProtocolPdf.colored("Кубок", rows, "11.12.2026")
-        val text = String(pdf, Charsets.ISO_8859_1)
-        assertTrue(text.startsWith("%PDF-1.4"))
-        assertTrue(text.contains("0 0 595 842"))
-        assertTrue(text.contains("1 0.48 0 rg"))
-        assertTrue(text.contains("0.15 0.15 0.15 rg"))
-        assertTrue(text.contains("0.96 0.96 0.96 rg"))
-        assertTrue(text.contains("0.10 0.62 0.27 rg"))
-        assertTrue(text.contains("0.40 0.40 0.40 rg"))
     }
 
     @Test
@@ -461,7 +448,7 @@ class GapCloseTest {
     }
 
     @Test
-    fun clubLogoIsDrawnInThePdfHeader() {
+    fun clubLogoIsReadable() {
         assertEquals(600 to 300, TeamLogo.fitted(1200, 600))
         assertEquals(100 to 50, TeamLogo.fitted(100, 50))
         assertEquals(1 to 1, TeamLogo.fitted(0, 40))
@@ -475,14 +462,6 @@ class GapCloseTest {
         assertEquals(0, image.rgb[pixel].toInt() and 0xFF)
         assertEquals(0x76, image.rgb[pixel + 1].toInt() and 0xFF)
         assertEquals(0xBE, image.rgb[pixel + 2].toInt() and 0xFF)
-        val rows = listOf(ProtocolPdf.Row(listOf("1", "007", "Иванов", "25.00", "—"), green = true))
-        val pdf = String(ProtocolPdf.colored("Кубок", rows, "11.12.2026", file.readBytes()), Charsets.ISO_8859_1)
-        assertTrue(pdf.contains("/Subtype /Image"))
-        assertTrue(pdf.contains("/Width 484"))
-        assertTrue(pdf.contains("/Height 560"))
-        assertTrue(pdf.contains("/Im1 Do"))
-        assertTrue(pdf.contains("1 0.48 0 rg"))
-        assertEquals(64.0 * 484 / 560, ProtocolPdf.logoWidth(image), 0.001)
     }
 
     @Test

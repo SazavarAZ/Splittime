@@ -141,7 +141,7 @@ private fun LinkCard(ui: UiState, vm: ConsoleViewModel, onSetup: () -> Unit) {
 /** Протокол файлом: PDF с логотипом и выбранной разбивкой, CSV для таблиц. */
 @Composable
 private fun ExportCard(vm: ConsoleViewModel) {
-    val options = listOf("По группам", "По возрасту", "По номерам", "По попыткам")
+    val options = ru.fotofinish.splittime.protocol.ReportTable.groupings
     var grouping by remember { mutableStateOf(vm.summaryGrouping) }
     SummaryCard("ПРОТОКОЛ ФАЙЛОМ", 10) {
         // Меню без подписи, как Picker(.menu) вне списка на iPhone: видно только выбранное.

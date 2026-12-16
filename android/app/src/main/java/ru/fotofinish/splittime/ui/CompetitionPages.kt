@@ -613,7 +613,7 @@ private fun CompetitionProtocolSheet(ui: UiState, vm: ConsoleViewModel, meet: Co
                     "Протокол",
                     leading = {
                         Box(Modifier.alpha(if (ids.isEmpty()) 0.4f else 1f)) {
-                            BarCircleButton("square.and.arrow.up", { if (ids.isNotEmpty()) vm.exportShare("pdf", "По группам", ids, bySum = !meet.ranksByBest) }, RaceColors.accent)
+                            BarCircleButton("square.and.arrow.up", { if (ids.isNotEmpty()) vm.shareCompetitionPdf(meet) }, RaceColors.accent)
                         }
                     },
                     trailing = { BarCapsuleButton("Готово", onClose) },
