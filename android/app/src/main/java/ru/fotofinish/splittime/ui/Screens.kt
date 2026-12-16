@@ -1301,8 +1301,11 @@ private fun ProtocolScreen(
     val deleteNote = ru.fotofinish.splittime.protocol.ProtocolCut.note(
         sessionCurrent, endStamp == null, deleteRows, rows,
     )
-    val conditionKey = vm.conditionKey(sessionCurrent, sessionDay, sessionPart)
-    if (editConditions) ConditionsPage(vm, onBack = { editConditions = false }, key = conditionKey)
+    // Условия — показанной части дня: по любому её результату, как на iPhone.
+    val conditionsAt = rows.firstOrNull()?.at
+        ?: sessionDay?.takeIf { !sessionCurrent }?.let { it + 12 * 3600_000L }
+        ?: vm.conditionsNow()
+    if (editConditions) ConditionsPage(vm, onBack = { editConditions = false }, at = conditionsAt)
     athlete?.let { bib ->
         BackHandler { athlete = null }
         AthleteStatsPage(ui, rows, bib) { athlete = null }
@@ -1370,8 +1373,7 @@ private fun ProtocolScreen(
             dismissButton = { TextButton(onClick = { deleteId = null }) { Text("Отмена", color = RaceColors.text) } },
         )
     }
-    val conditions = vm.conditionsFor(conditionKey)
-    val conditionsLine = ProtocolMenu.conditionsSummary(conditions)
+    val conditionsLine = vm.conditionsAt(conditionsAt).summary
     LaunchedEffect(ui.diskMessage, awaitingDisk) {
         if (awaitingDisk && ui.diskMessage.isNotEmpty()) {
             diskAlert = ui.diskMessage
@@ -1752,7 +1754,7 @@ private fun MoreTabScreen(
         page == "today" -> TodayPage(ui, vm, onBack = { goBack() }, onOpen = ::push, onTraining = toSetup, onEnded = toTraining)
         page == "modes" -> ModesPage(page, ui, vm, onBack = { goBack() }, onOpen = ::push) { toTraining() }
         RaceVariant.entries.any { it.storage == page } -> ModesPage(page, ui, vm, onBack = { goBack() }, onOpen = ::push) { toTraining() }
-        page == "backup" -> BackupPage(vm, onBack = { goBack() })
+        page == "backup" -> FormPage(onHubDone != null) { BackupPage(vm, onBack = { goBack() }) }
         page == "conditions" -> ConditionsPage(vm, onBack = { goBack() })
         page == "pult" -> FormPage(onHubDone != null) { PultPage(ui, vm) { goBack() } }
         page == "parents" -> FormPage(onHubDone != null) { ParentsPage(ui, vm) { goBack() } }
@@ -2931,6 +2933,7 @@ private fun placeOf(row: ProtocolEntry, all: List<ProtocolEntry>): Int? {
 
 @Composable
 private fun BackupPage(vm: ConsoleViewModel, onBack: () -> Unit) {
+    val dayCopies = remember { vm.dayCopies() }
     val context = androidx.compose.ui.platform.LocalContext.current
     var message by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<DataBackup.Bundle?>(null) }
@@ -2978,33 +2981,44 @@ private fun BackupPage(vm: ConsoleViewModel, onBack: () -> Unit) {
             },
         )
     }
-    InfoPage(DataBackup.TITLE, onBack, sheet = true) {
-        Text(DataBackup.SAVE_HEADER, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        SmallAction(DataBackup.SAVE, RaceColors.accent, Modifier.fillMaxWidth()) {
-            val file = vm.writeBackupShare()
-            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                type = "application/json"
-                putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                clipData = android.content.ClipData.newRawUri("копия", uri)
+    Column(Modifier.fillMaxSize()) {
+        InlineBar(DataBackup.TITLE, onBack = onBack)
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            FormSection(DataBackup.SAVE_HEADER, DataBackup.SAVE_FOOTER) {
+                button(DataBackup.SAVE, "square.and.arrow.up") {
+                    val file = runCatching { vm.writeBackupShare() }.getOrNull()
+                    if (file == null) {
+                        message = "Не удалось записать файл копии."
+                        return@button
+                    }
+                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        clipData = android.content.ClipData.newRawUri("копия", uri)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(send, DataBackup.SAVE))
+                }
             }
-            context.startActivity(android.content.Intent.createChooser(send, DataBackup.SAVE))
-        }
-        Text(DataBackup.SAVE_FOOTER, color = RaceColors.secondary, fontSize = 13.sp)
-        Text(DataBackup.RESTORE_HEADER, color = RaceColors.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        SmallAction(DataBackup.RESTORE, RaceColors.cardHi, Modifier.fillMaxWidth()) {
-            pick.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
-        }
-        vm.dayCopies().forEach { (title, path) ->
-            SmallAction(title, RaceColors.cardHi, Modifier.fillMaxWidth()) {
-                val bundle = vm.readDayCopy(path)
-                if (bundle == null) message = "Файл «$title» не читается как копия «СплитТайм SBL»."
-                else pending = bundle.copy(name = title)
+            FormSection(DataBackup.RESTORE_HEADER, DataBackup.RESTORE_FOOTER) {
+                button(DataBackup.RESTORE, "square.and.arrow.down") {
+                    pick.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                }
+                dayCopies.forEach { (title, path) ->
+                    button(title, "clock.arrow.circlepath") {
+                        val name = title.replaceFirstChar { it.lowercase() }
+                        val bundle = vm.readDayCopy(path)
+                        if (bundle == null) message = "Файл «$name» не читается как копия «СплитТайм SBL»."
+                        else pending = bundle.copy(name = name)
+                    }
+                }
             }
+            if (message.isNotEmpty()) FormSection { row { Text(message, color = RaceColors.text, fontSize = 15.sp, modifier = Modifier.formRow()) } }
         }
-        Text(DataBackup.RESTORE_FOOTER, color = RaceColors.secondary, fontSize = 13.sp)
-        if (message.isNotEmpty()) Text(message, color = RaceColors.text, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -3147,17 +3161,18 @@ internal fun HoldToConfirm(
 }
 
 @Composable
-internal fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, key: String? = null) {
-    val saved = remember(key) { if (key == null) vm.conditions() + vm.conditionsNote() else vm.conditionsFor(key) }
+internal fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, at: Long? = null) {
+    // Без [at] — «текущие»: сохраняются туда, куда относятся в момент «Сохранить».
+    val stamp = remember(at) { at ?: vm.conditionsNow() }
+    val saved = remember(stamp) { vm.conditionsAt(stamp).list }
     var track by remember { mutableStateOf(saved.getOrElse(0) { "" }) }
     var weather by remember { mutableStateOf(saved.getOrElse(1) { "" }) }
     var temperature by remember { mutableStateOf(saved.getOrElse(2) { "" }) }
     var wax by remember { mutableStateOf(saved.getOrElse(3) { "" }) }
-    var memo by remember(key) { mutableStateOf(saved.getOrElse(4) { "" }) }
+    var memo by remember(stamp) { mutableStateOf(saved.getOrElse(4) { "" }) }
     var weatherNote by remember { mutableStateOf("") }
     var weatherBusy by remember { mutableStateOf(false) }
     var autoFilled by remember { mutableStateOf(false) }
-    val stamp = key?.substringBefore("|")?.toLongOrNull()?.takeIf { it > 0L } ?: System.currentTimeMillis()
     val day = remember(stamp) {
         java.text.SimpleDateFormat("d MMMM", java.util.Locale("ru")).format(java.util.Date(stamp))
     }
@@ -3195,8 +3210,7 @@ internal fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, key: Strin
         }
     }
     val save = {
-        if (key == null) vm.saveConditions(track, weather, temperature, wax, memo)
-        else vm.saveConditionsFor(key, track, weather, temperature, wax, memo)
+        vm.saveConditions(ru.fotofinish.splittime.protocol.SharedConditions(track, weather, temperature, wax, memo), at ?: vm.conditionsNow())
         onBack()
     }
     SheetPage(onDismiss = onBack) {

@@ -392,6 +392,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().apply { if (value == null) remove("training.past") else putString("training.past", value) }.apply()
         },
     )
+    private val conditionsBook = ru.fotofinish.splittime.protocol.ConditionsBook(
+        read = { prefs.getString("training.conditions", null) },
+        write = { value ->
+            prefs.edit().apply { if (value == null) remove("training.conditions") else putString("training.conditions", value) }.apply()
+        },
+        readLegacy = { prefs.getStringSet("training.conditions.legacyDays", null).orEmpty().toSet() },
+        writeLegacy = { prefs.edit().putStringSet("training.conditions.legacyDays", it).apply() },
+    )
     private var logoFailed = false
     private var logoStamp = 0
     private var summaryPage: ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page? = null
@@ -537,6 +545,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         console.autoIncrement = prefs.getBoolean("r.autoIncrement", false)
         console.onAutoBib = { entry = it.toString() }
         load()
+        adoptOldConditions()
         markSpoken()
         link.listener = { event ->
             viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
@@ -1022,47 +1031,41 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun modePreview(variant: RaceVariant): String = console.modeCommands(variant).joinToString("  ")
 
-    fun conditions(): List<String> = listOf(
-        prefs.getString("cond.track", "").orEmpty(),
-        prefs.getString("cond.weather", "").orEmpty(),
-        prefs.getString("cond.temperature", "").orEmpty(),
-        prefs.getString("cond.wax", "").orEmpty(),
-    )
-
-    fun conditionsNote(): String = prefs.getString("cond.note", "").orEmpty()
-
-    /** Ключ условий: день или начало тренировки и часть дня. У каждой тренировки свои. */
-    fun conditionKey(current: Boolean, day: Long?, part: String?): String {
-        val partKey = part?.trim().orEmpty()
-        val stamp = if (current) trainingStart() ?: 0L else day ?: 0L
-        return "$stamp|$partKey"
+    /** К какому моменту относятся условия «сейчас», как `currentDay` на iPhone. */
+    fun conditionsNow(): Long {
+        val start = trainingStart()
+        val end = endedAt()
+        val last = if (start != null && end != null) trainingWindow(start, end).maxOfOrNull { it.at } else null
+        return ru.fotofinish.splittime.protocol.ConditionsBook.currentAt(start, end, last, System.currentTimeMillis())
     }
 
-    fun conditionsFor(key: String): List<String> {
-        val stored = conditionBook()[key]
-        return stored ?: listOf("", "", "", "", "")
+    /** Условия тренировки, к которой относится этот момент. */
+    fun conditionsAt(at: Long): SharedConditions {
+        conditionsRevision.intValue // экраны, где показаны условия, перерисовываются после записи
+        return conditionsBook.at(bounds(), at)
     }
 
-    fun saveConditionsFor(key: String, track: String, weather: String, temperature: String, wax: String, note: String) {
-        val book = conditionBook()
-        book[key] = listOf(track, weather, temperature, wax, note)
-        prefs.edit().putString("cond.book", gson.toJson(book)).apply()
+    private val conditionsRevision = androidx.compose.runtime.mutableIntStateOf(0)
+
+    fun saveConditions(value: SharedConditions, at: Long) {
+        conditionsBook.set(bounds(), at, value)
+        conditionsRevision.intValue++
+        publish()
     }
 
-    private fun conditionBook(): MutableMap<String, List<String>> {
-        val raw = prefs.getString("cond.book", null) ?: return HashMap()
+    /** Условия той тренировки, чьи результаты выгружаются: по последнему из них. */
+    private fun conditionsText(source: List<ProtocolEntry>): String =
+        source.maxOfOrNull { it.at }?.let { conditionsAt(it).summary }.orEmpty()
+
+    /** Один раз: условия прежних сборок лежали раздельно для главного экрана и для «Протокола». */
+    private fun adoptOldConditions() {
+        val names = listOf("track", "weather", "temperature", "wax", "note").map { "cond.$it" }
+        val raw = prefs.getString("cond.book", null)
+        if (raw == null && names.none { prefs.contains(it) }) return
         val type = object : com.google.gson.reflect.TypeToken<Map<String, List<String>>>() {}.type
-        return (gson.fromJson<Map<String, List<String>>>(raw, type) ?: emptyMap()).toMutableMap()
-    }
-
-    fun saveConditions(track: String, weather: String, temperature: String, wax: String, note: String = conditionsNote()) {
-        prefs.edit()
-            .putString("cond.track", track)
-            .putString("cond.weather", weather)
-            .putString("cond.temperature", temperature)
-            .putString("cond.wax", wax)
-            .putString("cond.note", note)
-            .apply()
+        val old = runCatching { gson.fromJson<Map<String, List<String>>>(raw ?: "{}", type) }.getOrNull().orEmpty()
+        conditionsBook.adoptOld(old, names.map { prefs.getString(it, "").orEmpty() }, bounds(), System.currentTimeMillis())
+        prefs.edit().apply { (names + "cond.book").forEach { remove(it) } }.apply()
     }
 
     fun setAutoReconnect(on: Boolean) {
@@ -1558,8 +1561,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         } else console.variant.title
         val oneMode = if (modes.size > 1) shown.filter { it.mode == discipline } else shown
         val stamp = trainingStart()?.let { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(it)) }.orEmpty()
-        val conditions = conditions().filter { it.isNotBlank() }.joinToString(", ")
-        return ru.fotofinish.splittime.protocol.AttemptCsv.text(oneMode, { roster.athlete(it) }, stamp, discipline, conditions)
+        return ru.fotofinish.splittime.protocol.AttemptCsv.text(oneMode, { roster.athlete(it) }, stamp, discipline, conditionsText(rows))
     }
 
     fun sendAllSettings(lidarCm: Int?) {
@@ -2501,21 +2503,18 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { ru.fotofinish.splittime.protocol.DataBackup.read(File(path).readText(), File(path).name) }.getOrNull()
 
     private fun backupJson(now: Long): String {
-        val cond = conditions()
-        val spans = trainings.past().map { it.start to it.end }
         val current = trainingStart()
-        val ended = prefs.getLong("training.end", 0L).takeIf { it > 0L }
-        val all = if (current != null && ended != null) spans + (current to ended) else spans
+        // Идущая тренировка тоже попадает в копию — с концом «сейчас», как на iPhone.
+        val spans = trainings.past().filter { it.start != current }.map { it.start to it.end } +
+            listOfNotNull(current?.let { it to maxOf(endedAt() ?: now, it) })
         return ru.fotofinish.splittime.protocol.DataBackup.json(
             results = console.results.toList(),
             master = roster.master.toList(),
             today = roster.today.toList(),
             createdMs = now,
-            spans = all,
-            track = cond.getOrElse(0) { "" },
-            weather = cond.getOrElse(1) { "" },
-            temperature = cond.getOrElse(2) { "" },
-            wax = cond.getOrElse(3) { "" },
+            spans = spans,
+            conditions = conditionsBook.all(),
+            legacyConditionDays = conditionsBook.legacyDays(),
         )
     }
 
@@ -2562,10 +2561,10 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 text += " Списки спортсменов заменены."
             }
         }
-        val local = conditions()
-        if (local.all { it.isBlank() } && (bundle.track.isNotBlank() || bundle.weather.isNotBlank() || bundle.temperature.isNotBlank() || bundle.wax.isNotBlank())) {
-            saveConditions(bundle.track, bundle.weather, bundle.temperature, bundle.wax)
-        }
+        // Сначала границы тренировок, потом условия: условия сопоставляются со своими тренировками.
+        bundle.trainings?.let { trainings.merge(it, trainingStart(), endedAt()) }
+        conditionsBook.merge(bundle.conditions, bundle.legacyDays, trainings.past().map { it.start } + listOfNotNull(trainingStart()))
+        conditionsRevision.intValue++
         saveRace()
         publish()
         return text
@@ -3528,7 +3527,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         val files = listOf(
             "$title.csv" to protocolCsv(ids).toByteArray(Charsets.UTF_8),
-            "$title.xlsx" to TrainingWorkbook.xlsx(source, who, stamp, title),
+            "$title.xlsx" to TrainingWorkbook.xlsx(source, who, stamp, title, conditionsText(source)),
             "$title.pdf" to protocolPdf(source, "", title, ru.fotofinish.splittime.protocol.TrainingSummaryPage.dayText(at), false),
             "$title.json" to json.toByteArray(Charsets.UTF_8),
         )
@@ -3686,8 +3685,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val to = items.maxOfOrNull { it.at }
         // Дата и условия — той тренировки, чьи результаты отдаются.
         val day = to ?: trainingStart() ?: System.currentTimeMillis()
-        val conditions = conditionsFor(conditionKey(true, null, null)).takeIf { list -> list.any { it.isNotBlank() } }
-            ?: (conditions() + conditionsNote())
         val people = roster.master + roster.today.filter { one -> roster.master.none { it.bib == one.bib } }
         // Конец идущей — последний результат, а не «сейчас»: иначе сессия уходила бы в облако без изменений.
         val spans = trainings.past().filter { it.start != trainingStart() } +
@@ -3703,7 +3700,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 console.heat.lanes,
                 console.lastIntervalStart ?: console.heat.heatStartedAt ?: trainingStart() ?: 0L,
             ),
-            conditions = conditions.let { SharedConditions(it.getOrElse(0) { "" }, it.getOrElse(1) { "" }, it.getOrElse(2) { "" }, it.getOrElse(3) { "" }, it.getOrElse(4) { "" }) },
+            conditions = conditionsAt(to ?: conditionsNow()),
             competition = meet?.name,
             roster = people,
             today = roster.today.map { it.bib },
@@ -4215,17 +4212,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         )
         val ppm = console.clockPpm
         val correction = if (ppm == 0.0) null else "%+.2f".format(Locale.US, -ppm / 10_000).replace('.', ',').replace('-', '−')
-        return PdfReport(getApplication()).make(table, title, period, discipline, conditionsFor(source), logoBytes(), correction)
-    }
-
-    /** Условия хранятся только для последней тренировки: в протокол прошлых дней они не попадают. */
-    private fun conditionsFor(source: List<ProtocolEntry>): String {
-        val start = trainingStart() ?: return ""
-        if (source.isEmpty() || source.any { it.at < start }) return ""
-        return listOf("Трасса", "Погода и снег", "Температура", "Мазь / подготовка", "Заметка")
-            .zip(conditions() + conditionsNote())
-            .filter { it.second.isNotBlank() }
-            .joinToString("; ") { "${it.first}: ${it.second.trim()}" }
+        return PdfReport(getApplication()).make(table, title, period, discipline, conditionsText(source), logoBytes(), correction)
     }
 
     /** PDF соревнования: своё название, дата и формат, как `CompetitionPDF`. */
@@ -4262,7 +4249,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date(at))
         val file = when (kind) {
             "xlsx" -> File(dir, "Тренировка_$stamp.xlsx").also {
-                it.writeBytes(TrainingWorkbook.xlsx(source, who, stamp, title))
+                it.writeBytes(TrainingWorkbook.xlsx(source, who, stamp, title, conditionsText(source)))
             }
             "pdf" -> File(dir, "Протокол_$stamp.pdf").also { it.writeBytes(protocolPdf(source, grouping, title, ru.fotofinish.splittime.protocol.TrainingSummaryPage.dayText(at), bySum)) }
             "fis" -> File(dir, "FIS_$stamp.xml").also {

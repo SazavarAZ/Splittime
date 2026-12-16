@@ -346,7 +346,7 @@ object AttemptCsv {
         val attempts = byBib.values.maxOfOrNull { it.size } ?: 0
         val out = ArrayList<String>()
         out += "Тренировка;$date;$discipline"
-        if (conditions.isNotBlank()) out += "Условия;" + conditions.replace(';', ',')
+        if (conditions.isNotBlank()) out += "Условия;" + conditions.replace(';', ',').replace(Regex("\\r\\n|[\\r\\n]"), " ")
         out += "Спортсменов;${board.athleteCount};Попыток;${board.attempts};Финишей;${board.times.size};Сходов (DNF);${board.dnf}"
         out += ""
         val head = listOf("Номер", "Фамилия Имя", "Год рождения", "Пол", "Разряд", "Клуб") +

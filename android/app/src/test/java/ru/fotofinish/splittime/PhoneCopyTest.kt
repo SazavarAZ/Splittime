@@ -24,6 +24,7 @@ import ru.fotofinish.splittime.protocol.PhoneRole
 import ru.fotofinish.splittime.protocol.ProtocolEntry
 import ru.fotofinish.splittime.protocol.RaceVariant
 import ru.fotofinish.splittime.protocol.ReceiptRibbon
+import ru.fotofinish.splittime.protocol.SharedConditions
 import ru.fotofinish.splittime.protocol.StartInterval
 import ru.fotofinish.splittime.protocol.Starter
 import ru.fotofinish.splittime.protocol.TimeFormat
@@ -253,13 +254,13 @@ class PhoneCopyTest {
     fun backupFileMatchesTheIphoneBundleAndDoesNotErase() {
         val athlete = Athlete(10, "Новосельский", "Роман", 2012, Gender.MALE)
         val row = row(4, 1_700_000_000_000L, 10, 31.48).copy(uuid = "00000000-0000-4000-8000-00000000000a")
-        val text = DataBackup.json(listOf(row), listOf(athlete), listOf(athlete), 1_700_000_000_000L, track = "крутая")
+        val text = DataBackup.json(listOf(row), listOf(athlete), listOf(athlete), 1_700_000_000_000L, conditions = mapOf("2023-11-14" to SharedConditions(track = "крутая")))
         assertTrue(text.contains("\"app\":\"FotoFinish\""))
         val read = DataBackup.read(text, "FotoFinish-копия.json")!!
         assertEquals(1, read.results.size)
         assertEquals(10, read.results[0].bib)
         assertEquals("31.48", read.results[0].display)
-        assertEquals("крутая", read.track)
+        assertEquals("крутая", read.conditions.values.single().track)
         assertEquals(listOf(athlete.bib), read.rosters!!.today.map { it.bib })
         assertEquals(1, DataBackup.newCount(emptyList(), read.results))
         val (kept, added) = DataBackup.merge(listOf(row), read.results)

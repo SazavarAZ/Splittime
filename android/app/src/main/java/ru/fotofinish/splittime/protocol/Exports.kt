@@ -100,7 +100,7 @@ object TrainingWorkbook {
     val SHEETS = listOf("Сводка", "Спортсмены", "Попытки", "Прогресс")
     val PALETTE = listOf("2A78D6", "EB6834", "1BAF7A", "EDA100", "E87BA4", "008300", "6250D6", "E34948")
 
-    fun xlsx(items: List<ProtocolEntry>, athlete: (Int) -> Athlete?, period: String, discipline: String): ByteArray {
+    fun xlsx(items: List<ProtocolEntry>, athlete: (Int) -> Athlete?, period: String, discipline: String, conditions: String = ""): ByteArray {
         val pool = items.filter { !it.demo && it.bib != Cmd.TRIAL_BIB }
         val timed = pool.filter { TrainingBoard.countingSeconds(it) != null && it.bib != null }
         val athletes = pool.groupBy { it.bib }
@@ -124,6 +124,7 @@ object TrainingWorkbook {
                     pool.count { it.display.equals("DNF", ignoreCase = true) },
                     period,
                     discipline,
+                    conditions,
                 ),
             ),
         )
@@ -139,11 +140,12 @@ object TrainingWorkbook {
         return zip.finish()
     }
 
-    private fun summaryRows(people: Int, finishes: Int, dnf: Int, period: String, discipline: String) = listOf(
+    private fun summaryRows(people: Int, finishes: Int, dnf: Int, period: String, discipline: String, conditions: String) = listOfNotNull(
         listOf("Статистика тренировки"),
         listOf("СплитТайм SBL · Ski&Board Liberty"),
         listOf("Период", period),
         listOf("Вид гонки", discipline),
+        conditions.takeIf { it.isNotBlank() }?.let { listOf("Условия", it) },
         listOf("Спортсменов", people.toString()),
         listOf("Финишей", finishes.toString()),
         listOf("Сходов (DNF)", dnf.toString()),

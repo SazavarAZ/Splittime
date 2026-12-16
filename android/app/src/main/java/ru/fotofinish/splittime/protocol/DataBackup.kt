@@ -19,7 +19,7 @@ object DataBackup {
     const val SAVE_FOOTER =
         "Один файл: все результаты, списки спортсменов и условия тренировок. Сохраните его в «Файлы» или отправьте себе — этим же файлом данные переносятся на другой телефон. Видео в копию не входит."
     const val RESTORE_FOOTER =
-        "Восстановление ничего не стирает: добавляются только те результаты, которых сейчас нет. Копии за день приложение делает само и хранит семь последних."
+        "Восстановление ничего не стирает: добавляются только те результаты, которых сейчас нет (например, удалённые по ошибке). Копии за день (результаты и списки спортсменов) приложение делает само и хранит семь последних."
 
     private const val SWIFT_EPOCH_MS = 978_307_200_000L
 
@@ -29,11 +29,20 @@ object DataBackup {
         val name: String,
         val results: List<ProtocolEntry>,
         val rosters: RosterLists?,
-        val track: String = "",
-        val weather: String = "",
-        val temperature: String = "",
-        val wax: String = "",
-    )
+        /** Условия по тренировкам: ключи как в [ConditionsBook]. */
+        val conditions: Map<String, SharedConditions> = emptyMap(),
+        /** Границы тренировок. null — копия снята до того, как их стали сохранять. */
+        val trainings: List<TrainingBounds.Span>? = null,
+        private val legacyConditionDays: Set<String>? = null,
+    ) {
+        /** Какие записи «на день» из копии — прежние, как `BackupBundle.legacyDays`. */
+        val legacyDays: Set<String>
+            get() {
+                legacyConditionDays?.let { return it }
+                val days = conditions.keys.filter { !it.contains("|") }.toSet()
+                return if (trainings == null) days else days.filter { it < "2026-12-09" }.toSet()
+            }
+    }
 
     fun json(
         results: List<ProtocolEntry>,
@@ -41,10 +50,8 @@ object DataBackup {
         today: List<Athlete>,
         createdMs: Long,
         spans: List<Pair<Long, Long>> = emptyList(),
-        track: String = "",
-        weather: String = "",
-        temperature: String = "",
-        wax: String = "",
+        conditions: Map<String, SharedConditions> = emptyMap(),
+        legacyConditionDays: Set<String> = emptySet(),
     ): String {
         val root = JsonObject()
         root.addProperty("app", "FotoFinish")
@@ -55,18 +62,8 @@ object DataBackup {
         results.forEach { rows.add(resultJson(it, cards)) }
         root.add("results", rows)
         root.addProperty("rosters", Base64.getEncoder().encodeToString(rostersJson(master, today).toByteArray(Charsets.UTF_8)))
-        if (track.isNotBlank() || weather.isNotBlank() || temperature.isNotBlank() || wax.isNotBlank()) {
-            val day = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(createdMs))
-            val cond = JsonObject()
-            val one = JsonObject()
-            one.addProperty("track", track)
-            one.addProperty("weather", weather)
-            one.addProperty("temperature", temperature)
-            one.addProperty("wax", wax)
-            one.addProperty("note", "")
-            cond.add(day, one)
-            root.add("conditions", cond)
-        }
+        if (conditions.isNotEmpty()) root.add("conditions", ConditionsBook.encode(conditions))
+        root.add("legacyConditionDays", JsonArray().apply { legacyConditionDays.sorted().forEach { add(it) } })
         if (spans.isNotEmpty()) {
             val list = JsonArray()
             spans.forEach { (start, end) ->
@@ -88,31 +85,32 @@ object DataBackup {
             root.isJsonObject && root.asJsonObject.has("results") -> root.asJsonObject.get("results")?.takeIf { it.isJsonArray }?.asJsonArray
             else -> null
         } ?: return null
+        var conditions: Map<String, SharedConditions> = emptyMap()
+        var trainings: List<TrainingBounds.Span>? = null
+        var legacy: Set<String>? = null
         val results = ArrayList<ProtocolEntry>()
         resultsNode.forEach { node ->
             if (node.isJsonObject) resultOf(node.asJsonObject)?.let { results += it }
         }
         if (results.isEmpty() && resultsNode.size() > 0) return null
         var rosters: RosterLists? = null
-        var track = ""
-        var weather = ""
-        var temperature = ""
-        var wax = ""
         if (root.isJsonObject) {
             val obj = root.asJsonObject
             obj.get("rosters")?.takeIf { it.isJsonPrimitive }?.asString?.let { encoded ->
                 val decoded = runCatching { String(Base64.getDecoder().decode(encoded), Charsets.UTF_8) }.getOrNull()
                 if (decoded != null) rosters = rostersOf(decoded)
             }
-            obj.get("conditions")?.takeIf { it.isJsonObject }?.asJsonObject?.entrySet()?.firstOrNull()?.value
-                ?.takeIf { it.isJsonObject }?.asJsonObject?.let { cond ->
-                    track = cond.str("track")
-                    weather = cond.str("weather")
-                    temperature = cond.str("temperature")
-                    wax = cond.str("wax")
-                }
+            conditions = ConditionsBook.decode(obj.get("conditions"))
+            legacy = obj.get("legacyConditionDays")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.filter { it.isJsonPrimitive }?.map { it.asString }?.toSet()
+            trainings = obj.get("trainings")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { node ->
+                val span = node.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                runCatching {
+                    TrainingBounds.Span(unixMs(span.get("start").asDouble), unixMs(span.get("end").asDouble))
+                }.getOrNull()
+            }
         }
-        return Bundle(name, results, rosters, track, weather, temperature, wax)
+        return Bundle(name, results, rosters, conditions, trainings, legacy)
     }
 
     fun newCount(existing: List<ProtocolEntry>, incoming: List<ProtocolEntry>): Int {
@@ -284,7 +282,7 @@ object DataBackup {
     private fun swiftSeconds(ms: Long): Double = (ms - SWIFT_EPOCH_MS) / 1000.0
 
     private fun unixMs(value: Double): Long =
-        if (value > 100_000_000_000.0) value.toLong() else (value * 1000.0 + SWIFT_EPOCH_MS).toLong()
+        if (value > 100_000_000_000.0) value.toLong() else Math.round(value * 1000.0) + SWIFT_EPOCH_MS
 
     private fun JsonObject.flag(key: String): Boolean = get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean == true
 

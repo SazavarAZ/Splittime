@@ -183,7 +183,7 @@ private fun TrainingSettings(
     FormSection("Подготовка") {
         prepareRow("Спортсмены", rosterValue(ui), "person.3.fill") { onOpen("roster") }
         prepareRow("Режим", ui.variant.title, ui.variant.storage) { onOpen("modes") }
-        prepareRow("Условия", conditionsValue(vm.conditions()), "cloud.sun.fill", enabled = !watching, onClick = onConditions)
+        prepareRow("Условия", conditionsValue(vm.conditionsAt(vm.conditionsNow()).list), "cloud.sun.fill", enabled = !watching, onClick = onConditions)
     }
     Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Инструменты", color = RaceColors.secondary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))

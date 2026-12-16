@@ -7,6 +7,8 @@ import com.google.gson.JsonParser
 
 /** Условия тренировки в сессии: `TrainingConditions` на iPhone. */
 data class SharedConditions(val track: String = "", val weather: String = "", val temperature: String = "", val wax: String = "", val note: String = "") {
+    val isEmpty: Boolean get() = list.all { it.isBlank() }
+    val list: List<String> get() = listOf(track, weather, temperature, wax, note)
     val summary: String
         get() = listOf("Трасса" to track, "Погода и снег" to weather, "Температура" to temperature, "Мазь / подготовка" to wax, "Заметка" to note)
             .filter { it.second.isNotBlank() }.joinToString("; ") { "${it.first}: ${it.second.trim()}" }
