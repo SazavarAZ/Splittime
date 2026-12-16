@@ -231,7 +231,16 @@ class JudgeConsole(
     private val seenPultFinishes = ArrayDeque<Pair<String, Long>>()
     private val delay = LineDelay(delayStore)
     private var pendingLog = false
+    private var pendingLogAt = 0L
     private var authRetried = false
+
+    /** Новый пароль, отправленный «@setpass» и ещё не подтверждённый мостом. */
+    var pendingPassword: String? = null
+        private set
+    /** Пока мост менял пароль, он потребовал вход: отвечать надо уже с известным итогом смены. */
+    private var authAfterChange = false
+    /** Отправленные «@auth» по порядку: «@auth fail» относится к паролю, который ушёл, а не к текущему. */
+    private val sentAuth = ArrayDeque<String>()
     var undoText: String? = null
         private set
     private var undo: Undo? = null
@@ -276,6 +285,7 @@ class JudgeConsole(
 
     fun onLinkReady() {
         linkReady = true
+        forgetAuthExchange()
         authRetried = false
         authFailed = false
         bridgeState = BridgeSensorState.Unknown
@@ -290,8 +300,57 @@ class JudgeConsole(
 
     fun onLinkLost() {
         linkReady = false
+        forgetAuthExchange()
         logSyncing = false
         bridgeState = BridgeSensorState.Unknown
+    }
+
+    private fun forgetAuthExchange() {
+        sentAuth.clear()
+        pendingPassword = null
+        authAfterChange = false
+        pendingLog = false
+    }
+
+    fun startPasswordChange(fresh: String) {
+        pendingPassword = fresh
+        authAfterChange = false
+    }
+
+    /**
+     * Строка моста во время смены пароля. Старая прошивка сначала шлёт «@auth required» и только потом
+     * «@ok пароль установлен», поэтому вход повторяется здесь, уже новым паролем.
+     */
+    fun passwordChangeReply(line: String): List<String> {
+        val fresh = pendingPassword ?: return emptyList()
+        if (PasswordReply.refused(line)) return endPasswordChange()
+        if (!PasswordReply.accepted(line)) return emptyList()
+        password = fresh
+        rejectedPassword = null
+        authFailed = false
+        authRetried = false
+        return endPasswordChange()
+    }
+
+    /** Смена закончилась (принята, отказ или мост промолчал): вход, если мост его за это время потребовал. */
+    fun endPasswordChange(): List<String> {
+        pendingPassword = null
+        val ask = authAfterChange && password.isNotEmpty() && password != rejectedPassword
+        authAfterChange = false
+        if (!ask) return emptyList()
+        authRetried = true
+        return listOf("@auth $password")
+    }
+
+    /** Старый мост молчит на «@loginfo»: через 2 с журнал запрашивается без него (iPhone `requestPendingLog`). */
+    fun overdueLogRequest(): String? {
+        if (!pendingLog || clock() - pendingLogAt < LOG_INFO_WAIT_MS) return null
+        pendingLog = false
+        if (!linkReady || authFailed || demo) return null
+        logSyncing = true
+        logReceived = 0
+        logImported = 0
+        return "@log $syncedSeq"
     }
 
     /** Команды сразу после «Готово». «@time» вызывающий заменяет на «@time <мс>» в момент отправки. */
@@ -328,12 +387,25 @@ class JudgeConsole(
             lastSensorCommand = text
             lastSensorCommandAt = clock()
         }
+        when {
+            text.startsWith("@auth ") -> {
+                sentAuth.addLast(text.removePrefix("@auth ").trim())
+                while (sentAuth.size > 8) sentAuth.removeFirst()
+            }
+            text == "@loginfo" -> {
+                pendingLog = true
+                pendingLogAt = clock()
+            }
+            text.startsWith("@log ") -> pendingLog = false
+        }
         addLog("→ " + maskSecrets(text, password))
     }
 
     fun ingest(line: String, burst: Boolean = false): List<String> {
         val text = line.trim()
         if (text.isEmpty()) return emptyList()
+        // Вход заблокирован: на этот «@auth» мост не ответит ни «ok», ни «fail».
+        if (text.startsWith("@err слишком много неверных паролей")) sentAuth.removeFirstOrNull()
         BridgeMessage.parse(text)?.let { return handleBridge(it, text) }
         addLog("← $text")
         val seenAt = clock()
@@ -984,6 +1056,7 @@ class JudgeConsole(
                 }
             }
             BridgeMessage.AuthOk -> {
+                sentAuth.removeFirstOrNull()
                 authFailed = false
                 rejectedPassword = null
                 addLog("мост: пароль принят")
@@ -991,12 +1064,22 @@ class JudgeConsole(
                 return logSyncPlan(400).map { it.second }
             }
             BridgeMessage.AuthFailed -> {
+                val current = password.trim()
+                val sent = sentAuth.removeFirstOrNull() ?: current
+                if (sent != current && current.isNotEmpty()) {
+                    addLog("мост: прежний пароль не подошёл")
+                    return if (current in sentAuth || pendingPassword != null) emptyList() else listOf("@auth $current")
+                }
                 authFailed = true
                 rejectedPassword = password
                 banner = "Неверный пароль моста. Настройки → Пароль моста."
                 addLog("мост: неверный пароль")
             }
             BridgeMessage.AuthRequired -> {
+                if (pendingPassword != null) {
+                    authAfterChange = true
+                    return emptyList()
+                }
                 if (password.isNotEmpty() && !authRetried && password != rejectedPassword) {
                     authRetried = true
                     return listOf("@auth $password")
@@ -1026,9 +1109,16 @@ class JudgeConsole(
                 return handleSensor(text, arrived, clock(), unsure = false, bridgeSeq = message.seq, fromJournal = true) + ask
             }
             is BridgeMessage.LogDone -> {
-                logSyncing = false
                 logLast = message.last
                 addLog("мост: журнал, записей ${message.count}")
+                // Старый мост без «@loginfo»: о стёртом журнале видно только здесь.
+                if (syncedSeq > 0 && message.last < syncedSeq) {
+                    syncedSeq = 0
+                    logSyncing = true
+                    addLog("мост: журнал начат заново, загружаю с начала")
+                    return listOf("@log 0")
+                }
+                logSyncing = false
             }
             is BridgeMessage.LogInfo -> {
                 bridgeId = message.id ?: bridgeId
@@ -1835,6 +1925,7 @@ class JudgeConsole(
         const val LATE_JOURNAL = "Проверить номер: финиш пришёл из журнала моста с опозданием, старт по времени не найден — впишите номер"
         const val RECENT_MS = 20_000L
         private const val LOG_TIMEOUT_MS = 10_000L
+        const val LOG_INFO_WAIT_MS = 2_000L
         const val CHECK_MARK = "Проверить"
         const val STRAY = "Проверить номер: калитка сработала без спортсмена (отменённый старт) — проверьте время"
         const val JOURNAL = "Журнал моста"

@@ -147,4 +147,104 @@ class BridgeReviewTest {
             Locale.setDefault(before)
         }
     }
+
+    private fun linked(old: String) = console().apply {
+        password = old
+        onLinkReady()
+        noteSent("@auth $old")
+        ingest("@auth ok")
+    }
+
+    @Test
+    fun oldBridgeAsksToLogInBeforeConfirmingNewPassword() {
+        val c = linked("staryy1")
+        c.startPasswordChange("novyy22")
+        c.noteSent("@setpass novyy22")
+        // Старый пароль здесь не уходит: мост уже сменил его.
+        assertTrue(c.ingest("@auth required").isEmpty())
+        assertEquals(listOf("@auth novyy22"), c.passwordChangeReply("@ok пароль установлен"))
+        c.noteSent("@auth novyy22")
+        c.ingest("@auth ok")
+        assertEquals("novyy22", c.password)
+        assertNull(c.rejectedPassword)
+        assertFalse(c.authFailed)
+        c.onLinkLost()
+        c.onLinkReady()
+        assertTrue(c.readyCommands().any { it.second == "@auth novyy22" })
+    }
+
+    @Test
+    fun newBridgeNeedsNoSecondLogin() {
+        val c = linked("staryy1")
+        c.startPasswordChange("novyy22")
+        assertTrue(c.passwordChangeReply("@ok time").isEmpty())
+        assertEquals("staryy1", c.password)
+        assertTrue(c.passwordChangeReply("@ok пароль установлен").isEmpty())
+        assertEquals("novyy22", c.password)
+        // Требование после подтверждения — тоже новым паролем.
+        assertEquals(listOf("@auth novyy22"), c.ingest("@auth required"))
+    }
+
+    @Test
+    fun lateFailureOfOldPasswordDoesNotRejectTheNewOne() {
+        val c = linked("staryy1")
+        c.noteSent("@auth staryy1")
+        c.startPasswordChange("novyy22")
+        c.passwordChangeReply("@ok пароль установлен")
+        assertEquals(listOf("@auth novyy22"), c.ingest("@auth fail"))
+        assertNull(c.rejectedPassword)
+        assertFalse(c.authFailed)
+        // А отказ самому новому паролю — настоящий.
+        c.noteSent("@auth novyy22")
+        assertTrue(c.ingest("@auth fail").isEmpty())
+        assertEquals("novyy22", c.rejectedPassword)
+        assertTrue(c.authFailed)
+    }
+
+    @Test
+    fun refusedOrSilentChangeLogsInWithTheOldPassword() {
+        val c = linked("staryy1")
+        c.startPasswordChange("novyy22")
+        c.ingest("@auth required")
+        assertEquals(listOf("@auth staryy1"), c.passwordChangeReply("@err пароль моста не короче 6 символов"))
+        c.startPasswordChange("novyy22")
+        c.ingest("@auth required")
+        assertEquals(listOf("@auth staryy1"), c.endPasswordChange())
+        assertEquals("staryy1", c.password)
+    }
+
+    @Test
+    fun silentLogInfoFallsBackToLog() {
+        val c = console()
+        c.onLinkReady()
+        c.ingest("@logged 5 Fin: 00-00-31-48")
+        c.noteSent("@loginfo")
+        now += 1_000
+        assertNull(c.overdueLogRequest())
+        now += 1_000
+        assertEquals("@log 5", c.overdueLogRequest())
+        assertTrue(c.logSyncing)
+        assertNull(c.overdueLogRequest())
+        // Мост ответил — запасной запрос не нужен.
+        c.noteSent("@loginfo")
+        c.ingest("@loginfo 5 100 1000 AB")
+        now += 2_000
+        assertNull(c.overdueLogRequest())
+        // Связь оборвалась — тоже.
+        c.noteSent("@loginfo")
+        c.onLinkLost()
+        now += 2_000
+        assertNull(c.overdueLogRequest())
+    }
+
+    @Test
+    fun restartedJournalWithoutLogInfoIsLoadedFromStart() {
+        val c = console()
+        c.ingest("@logged 9 Fin: 00-00-31-48")
+        assertEquals(listOf("@log 0"), c.ingest("@log done 0 2"))
+        c.ingest("@rec 2 $now - Fin: 00-00-32-10")
+        assertTrue(c.ingest("@log done 1 2").isEmpty())
+        assertEquals(2, c.syncedSeq)
+        assertFalse(c.logSyncing)
+    }
 }

@@ -447,7 +447,6 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var orderBeforeStart: List<Int>? = null
     private var nextBeforeStart: Int? = null
     private var passwordDraft = ""
-    private var pendingSetPass: String? = null
     private var setPassJob: kotlinx.coroutines.Job? = null
     private var userDisconnected = false
     private var phase = "off"
@@ -1131,7 +1130,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         setPassJob?.cancel()
-        pendingSetPass = null
+        console.endPasswordChange()
         if (!transportReady()) {
             console.banner = "Нет подключения к мосту — пароль не изменён"
             publish()
@@ -1142,14 +1141,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return
         }
-        pendingSetPass = fresh
+        console.startPasswordChange(fresh)
         val o = owner.trim()
         send(if (o.isEmpty()) "@setpass $fresh" else "@admin $o @setpass $fresh")
         publish()
         setPassJob = viewModelScope.launch {
             delay(6_000)
-            if (pendingSetPass == null) return@launch
-            pendingSetPass = null
+            if (console.pendingPassword == null) return@launch
+            console.endPasswordChange().forEach { send(it) }
             console.banner = "Мост не ответил — пароль не изменён"
             publish()
         }
@@ -1754,16 +1753,13 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun takeLine(line: String, burst: Boolean) {
-        pendingSetPass?.let { fresh ->
-            if (ru.fotofinish.splittime.protocol.PasswordReply.refused(line)) pendingSetPass = null
-            if (ru.fotofinish.splittime.protocol.PasswordReply.accepted(line)) {
-                console.password = fresh
-                console.rejectedPassword = null
-                passwordDraft = fresh
-                pendingSetPass = null
-                savePrefs()
-            }
+        val before = console.pendingPassword
+        val auth = console.passwordChangeReply(line)
+        if (before != null && console.pendingPassword == null && console.password == before) {
+            passwordDraft = before
+            savePrefs()
         }
+        auth.forEach { send(it) }
         if (radioBusy && Readiness.isRadioTestLine(line)) {
             radioLines += 1
             val reply = SensorReply.parse(line)
@@ -1883,6 +1879,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         transportSend((text + ending).toByteArray())
         console.noteSent(text)
         if (!toBridge) answerTo = text to System.currentTimeMillis()
+        if (text == "@loginfo") {
+            viewModelScope.launch {
+                delay(JudgeConsole.LOG_INFO_WAIT_MS + 50)
+                if (transportReady()) console.overdueLogRequest()?.let { send(it) }
+            }
+        }
         console.pultResetAfter(text)?.let { clear ->
             viewModelScope.launch {
                 delay(300)
