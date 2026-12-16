@@ -1414,7 +1414,7 @@ private fun ProtocolScreen(
         InlineBar(if (largeTitle && !scrolled) "" else title, onGuides = if (onBack == null) onGuides else null, onBack = onBack, backLabel = "Готово") {
             ProtocolExportMenu(enabled = attemptCount > 0) { label ->
                 when (label) {
-                    ProtocolMenu.export[0] -> vm.exportShare("xlsx", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
+                    ProtocolMenu.export[0] -> vm.exportShare("xlsx", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt, period = periodText)
                     ProtocolMenu.export[1] -> vm.exportShare("pdf", ids = exportIds, discipline = chosen, bySum = bySum, at = windowAt)
                     ProtocolMenu.export[2] -> {
                         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -1427,12 +1427,12 @@ private fun ProtocolScreen(
                     ProtocolMenu.exportCloud[0] -> {
                         awaitingDisk = true
                         vm.clearDiskMessage()
-                        vm.uploadToDisk(ids = exportIds)
+                        vm.uploadToDisk(ids = exportIds, discipline = chosen, period = periodText)
                     }
                     ProtocolMenu.exportCloud[1] -> {
                         awaitingDisk = true
                         vm.clearDiskMessage()
-                        vm.uploadToDisk(true, exportIds)
+                        vm.uploadToDisk(true, exportIds, chosen, periodText)
                     }
                 }
             }

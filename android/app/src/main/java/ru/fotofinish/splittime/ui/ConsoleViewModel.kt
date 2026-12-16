@@ -3507,7 +3507,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Выгрузка архива тренировки на Диск. Запрос уходит только с этой кнопки. */
-    fun uploadToDisk(publishLink: Boolean = false, ids: Set<Long>? = null) {
+    fun uploadToDisk(publishLink: Boolean = false, ids: Set<Long>? = null, discipline: String? = null, period: String? = null) {
         val token = prefs.getString(YandexDiskApi.TOKEN_KEY, null)?.trim().orEmpty()
         if (token.isEmpty()) {
             diskMessage = YandexDiskApi.NOT_SIGNED_IN
@@ -3519,7 +3519,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val day = stamp.substringBefore(' ')
         val time = stamp.substringAfter(' ')
         val folder = YandexDiskApi.folderName(day, time)
-        val title = (console.competition?.name ?: console.variant.title).replace("/", "-")
+        val kind = exportKind(discipline)
+        val title = kind.replace("/", "-")
         val who = { bib: Int -> roster.athlete(bib) }
         val source = if (ids == null) console.results else console.results.filter { it.id in ids }
         val json = source.joinToString(prefix = "[", postfix = "]") { row ->
@@ -3527,7 +3528,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         val files = listOf(
             "$title.csv" to protocolCsv(ids).toByteArray(Charsets.UTF_8),
-            "$title.xlsx" to TrainingWorkbook.xlsx(source, who, stamp, title, conditionsText(source)),
+            "$title.xlsx" to TrainingWorkbook.xlsx(source, who, period ?: exportPeriod(source), kind, conditionsText(source)),
             "$title.pdf" to protocolPdf(source, "", title, ru.fotofinish.splittime.protocol.TrainingSummaryPage.dayText(at), false),
             "$title.json" to json.toByteArray(Charsets.UTF_8),
         )
@@ -4229,6 +4230,20 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         shareFile(File(exportDir(), "Протокол — ${meet.name.replace("/", "-")}.pdf").also { it.writeBytes(bytes) })
     }
 
+    private fun exportKind(discipline: String?): String = when {
+        discipline.isNullOrBlank() -> console.competition?.name ?: console.variant.title
+        discipline == "Все" || discipline == "Все виды" -> "Все виды"
+        else -> discipline
+    }
+
+    /** Период для выгрузки не из «Протокола»: день первого и последнего результата. */
+    private fun exportPeriod(source: List<ProtocolEntry>): String {
+        val day = SimpleDateFormat("d MMMM yyyy", Locale("ru", "RU"))
+        val from = day.format(Date(source.minOfOrNull { it.at } ?: System.currentTimeMillis()))
+        val to = day.format(Date(source.maxOfOrNull { it.at } ?: System.currentTimeMillis()))
+        return if (from == to) from else "$from – $to"
+    }
+
     /** Одна строка меню выгрузки «Протокола»: Excel, PDF, CSV или FIS XML. Файл уходит в системное «Поделиться». */
     fun exportShare(
         kind: String,
@@ -4237,19 +4252,16 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         discipline: String? = null,
         bySum: Boolean = false,
         at: Long = System.currentTimeMillis(),
+        period: String? = null,
     ) {
-        val title = when {
-            discipline.isNullOrBlank() -> console.competition?.name ?: console.variant.title
-            discipline == "Все" || discipline == "Все виды" -> "Все виды"
-            else -> discipline
-        }
+        val title = exportKind(discipline)
         val who = { bib: Int -> roster.athlete(bib) }
         val source = if (ids == null) console.results else console.results.filter { it.id in ids }
         val dir = File(getApplication<Application>().filesDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date(at))
         val file = when (kind) {
             "xlsx" -> File(dir, "Тренировка_$stamp.xlsx").also {
-                it.writeBytes(TrainingWorkbook.xlsx(source, who, stamp, title, conditionsText(source)))
+                it.writeBytes(TrainingWorkbook.xlsx(source, who, period ?: exportPeriod(source), title, conditionsText(source)))
             }
             "pdf" -> File(dir, "Протокол_$stamp.pdf").also { it.writeBytes(protocolPdf(source, grouping, title, ru.fotofinish.splittime.protocol.TrainingSummaryPage.dayText(at), bySum)) }
             "fis" -> File(dir, "FIS_$stamp.xml").also {
