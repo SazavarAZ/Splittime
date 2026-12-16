@@ -3175,6 +3175,14 @@ internal fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, key: Strin
         autoFilled = true
         weatherNote = ""
     }
+    fun askWeather() {
+        weatherBusy = true
+        weatherNote = ""
+        vm.fetchWeather { now, error -> applyWeather(now, error, fromButton = true) }
+    }
+    val askPlace = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+    ) { askWeather() }
     LaunchedEffect(Unit) {
         // Как на iPhone: погода «сейчас» годится только для сегодняшней тренировки.
         val today = ru.fotofinish.splittime.protocol.TrainingBounds.sameDay(stamp, System.currentTimeMillis())
@@ -3213,9 +3221,7 @@ internal fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, key: Strin
                             enabled = !weatherBusy,
                             busy = weatherBusy,
                         ) {
-                            weatherBusy = true
-                            weatherNote = ""
-                            vm.fetchWeather { now, error -> applyWeather(now, error, fromButton = true) }
+                            if (vm.locationAllowed()) askWeather() else askPlace.launch(locationPermissions)
                         }
                         if (weatherNote.isNotEmpty()) note(weatherNote, RaceColors.wait)
                     }

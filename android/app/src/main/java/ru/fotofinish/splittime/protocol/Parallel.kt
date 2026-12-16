@@ -176,6 +176,15 @@ class ParallelHeat {
         row.text = text
     }
 
+    /** Запись отменили — дорожка снова ждёт финиша. */
+    fun release(resultId: Long) {
+        lanes.filter { it.resultId == resultId }.forEach { row ->
+            row.resultId = null
+            row.seconds = null
+            row.text = null
+        }
+    }
+
     fun recordDnf(resultId: Long, text: String, bib: Int): Int? {
         val lane = lanes.firstOrNull { it.bib == bib && it.resultId == null }?.id ?: return null
         record(resultId, null, text, lane)
@@ -243,11 +252,14 @@ class ParallelHeat {
             return null
         }
 
-        fun journalLane(line: String, fresh: Boolean, variant: RaceVariant, heat: ParallelHeat?): Int? {
+        fun journalLane(line: String, fresh: Boolean, variant: RaceVariant, heat: ParallelHeat?, at: Long? = null): Int? {
             if (variant != RaceVariant.PARALLEL || !fresh || heat == null) return null
             if (!heat.laneIsFromSensor(line)) return null
             val lane = heat.laneFor(line) ?: return null
             if (heat.lanes.firstOrNull { it.id == lane }?.resultId != null) return null
+            // Запись сделана до старта этого заезда — финиш прошлого, у новых дорожек другие номера.
+            val began = heat.heatStartedAt
+            if (at != null && began != null && at < began) return null
             return lane
         }
     }

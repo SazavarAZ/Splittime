@@ -694,7 +694,7 @@ internal fun ResultEditSheet(ui: UiState, vm: ConsoleViewModel, result: Protocol
     var status by remember { mutableStateOf(result?.display?.uppercase()?.takeIf { it in statuses } ?: "Время") }
     var timeText by remember { mutableStateOf(result?.seconds?.let(TimeFormat::format).orEmpty()) }
     val bib = bibText.toIntOrNull()?.takeIf { it in 1..998 }
-    val seconds = TimeFormat.seconds(timeText.trim())
+    val seconds = ru.fotofinish.splittime.protocol.ManualTime.parse(timeText)
     val clash = result != null && bib != null && competitionId != null && run != null &&
         ui.results.any { it.id != result.id && it.competitionId == competitionId && it.run == run && it.bib == bib }
     val valid = (status != "Время" || seconds != null) && (result == null || bibText.isEmpty() || bib != null) && !clash
@@ -715,7 +715,7 @@ internal fun ResultEditSheet(ui: UiState, vm: ConsoleViewModel, result: Protocol
                 if (result.note.isNotBlank()) note(result.note)
                 if (result.dsqFrom != null) note("До DSQ: ${result.dsqFrom}")
                 result.backup?.let { backup ->
-                    val off = result.seconds != null && kotlin.math.abs(backup - result.seconds) > 0.05
+                    val off = ru.fotofinish.splittime.protocol.ResultMarks.timeCheck(result)
                     note(
                         "Резервное время (часы телефона): ${TimeFormat.format(backup)}" + if (off) " — расходится с датчиком, проверьте номер и время" else "",
                         if (off) RaceColors.wait else null,

@@ -28,6 +28,7 @@ import ru.fotofinish.splittime.protocol.BibRecognition
 import ru.fotofinish.splittime.protocol.StableReading
 
 /** Камера номера, как iOS `BibScannerView`: цифры 1–999, номер из списка важнее, три кадра подряд. */
+@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 @Composable
 fun BibCamera(known: Set<Int>, onPick: (Int) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current

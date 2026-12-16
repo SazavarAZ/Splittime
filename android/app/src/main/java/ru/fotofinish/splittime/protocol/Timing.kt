@@ -204,7 +204,9 @@ object FinishVideo {
 
     /** «ЧЧ:мм:сс.сс» — часы кадра, когда итога ещё нет. */
     fun clockTime(wall: Long): String =
-        SimpleDateFormat("HH:mm:ss.SS", Locale.US).apply { timeZone = TimeZone.getDefault() }.format(Date(wall))
+        // «SS» в Java — миллисекунды, а не сотые, поэтому сотые считаются отдельно.
+        SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getDefault() }.format(Date(wall)) +
+            ".%02d".format(Locale.US, Math.floorMod(wall, 1000L) / 10)
 }
 
 /**

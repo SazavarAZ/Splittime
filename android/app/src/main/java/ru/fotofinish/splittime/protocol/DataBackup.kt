@@ -51,7 +51,8 @@ object DataBackup {
         root.addProperty("version", 1)
         root.addProperty("created", swiftSeconds(createdMs))
         val rows = JsonArray()
-        results.forEach { rows.add(resultJson(it)) }
+        val cards = (today + master).associateBy { it.bib }
+        results.forEach { rows.add(resultJson(it, cards)) }
         root.add("results", rows)
         root.addProperty("rosters", Base64.getEncoder().encodeToString(rostersJson(master, today).toByteArray(Charsets.UTF_8)))
         if (track.isNotBlank() || weather.isNotBlank() || temperature.isNotBlank() || wax.isNotBlank()) {
@@ -125,13 +126,14 @@ object DataBackup {
         val fresh = incoming.filter { ResultIds.of(it) !in have }
         var next = (existing.maxOfOrNull { it.id } ?: 0L) + 1
         val added = fresh.map { row -> row.copy(id = next++) }
-        return existing + added to fresh.size
+        // Протокол — от новых к старым: новая строка ищет в нём своё место.
+        return (existing + added).sortedByDescending { it.at } to fresh.size
     }
 
     fun dayTitle(day: String): String =
         if (day.length == 8) "${day.substring(6, 8)}.${day.substring(4, 6)}.${day.substring(0, 4)}" else day
 
-    private fun resultJson(row: ProtocolEntry): JsonObject {
+    private fun resultJson(row: ProtocolEntry, cards: Map<Int, Athlete>): JsonObject {
         val obj = JsonObject()
         obj.addProperty("id", ResultIds.of(row))
         obj.addProperty("date", swiftSeconds(row.at))
@@ -145,6 +147,25 @@ object DataBackup {
         row.run?.let { obj.addProperty("run", it) }
         if (row.manual) obj.addProperty("manual", true)
         row.competitionId?.let { obj.addProperty("competition", it) }
+        row.dsqFrom?.let { obj.addProperty("dsqFrom", it) }
+        row.dsqReason?.let { obj.addProperty("dsqReason", it) }
+        row.backup?.let { obj.addProperty("backup", it) }
+        row.splits?.takeIf { it.isNotEmpty() }?.let { list -> obj.add("splits", JsonArray().apply { list.forEach { add(it) } }) }
+        ResultMarks.was(row)?.let { obj.addProperty("manualFrom", it) }
+        ResultMarks.bibCheck(row)?.let { obj.addProperty("bibCheck", it) }
+        if (row.fromPult) obj.addProperty("fromPult", true)
+        if (row.fromLog == true) obj.addProperty("fromBridgeLog", true)
+        if (row.paired == true) obj.addProperty("paired", true)
+        if (row.bib != null && !row.athleteName.isNullOrBlank()) {
+            val card = cards[row.bib]
+            val who = if (card != null && card.name == row.athleteName) card
+            else Athlete(row.bib, row.athleteName, "", card?.birthYear ?: 0, card?.gender ?: Gender.MALE)
+            obj.add("info", athleteJson(who))
+        }
+        // Поля только этой программы: iPhone незнакомые пропускает, а здесь строка возвращается без потерь.
+        if (row.raw.isNotEmpty()) obj.addProperty("raw", row.raw)
+        if (row.note.isNotEmpty()) obj.addProperty("note", row.note)
+        row.seconds?.let { obj.addProperty("seconds", it) }
         return obj
     }
 
@@ -152,16 +173,22 @@ object DataBackup {
         val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
         if (!ResultIds.isUuid(id)) return null
         val text = obj.str("text")
+        val seconds = obj.num("seconds") ?: TimeFormat.seconds(text)
+        val dsqFrom = obj.str("dsqFrom").ifEmpty { null }?.let { from -> shown(from) }
+        val info = obj.get("info")?.takeIf { it.isJsonObject }?.asJsonObject
         val at = obj.get("date")?.takeIf { it.isJsonPrimitive }?.asDouble?.let { unixMs(it) } ?: return null
         return ProtocolEntry(
             id = 0L,
             at = at,
             bib = obj.get("athlete")?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asInt,
-            seconds = TimeFormat.seconds(text),
-            display = text,
-            raw = "",
+            seconds = seconds,
+            display = shown(text),
+            raw = obj.str("raw").ifEmpty {
+                val line = obj.str("dsqFrom").ifEmpty { text }
+                if (obj.flag("fromPult")) ProtocolEntry.PULT_RAW + line else if (SensorReply.parse(line) is SensorReply.Finish) line else ""
+            },
             manual = obj.get("manual")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
-            note = "",
+            note = obj.str("note").ifEmpty { noteOf(obj) },
             mode = obj.str("mode").ifEmpty { "Лыжи / сноуборд" },
             bridgeSeq = obj.get("bridgeSeq")?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asInt,
             demo = obj.get("demo")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
@@ -170,7 +197,28 @@ object DataBackup {
             laneName = obj.get("laneName")?.takeIf { it.isJsonPrimitive }?.asString,
             competitionId = obj.get("competition")?.takeIf { it.isJsonPrimitive }?.asString,
             uuid = id,
+            backup = obj.num("backup"),
+            dsqFrom = dsqFrom,
+            dsqReason = obj.str("dsqReason").ifEmpty { null },
+            splits = obj.get("splits")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { item ->
+                runCatching { item.asDouble }.getOrNull()
+            }?.ifEmpty { null },
+            athleteName = info?.let { card -> listOf(card.str("lastName"), card.str("firstName")).filter { it.isNotEmpty() }.joinToString(" ") }
+                ?.ifBlank { null },
+            paired = if (obj.flag("paired")) true else null,
+            fromLog = if (obj.flag("fromBridgeLog")) true else null,
         )
+    }
+
+    /** iPhone хранит строку датчика целиком: на экран — время из неё. */
+    internal fun shown(text: String): String =
+        if (SensorReply.parse(text) is SensorReply.Finish) TimeFormat.seconds(text)?.let { TimeFormat.format(it) } ?: text else text
+
+    /** Пометки iPhone в виде примечания этой программы: вопрос о номере и «было» до первой правки. */
+    private fun noteOf(obj: JsonObject): String {
+        val check = obj.str("bibCheck").let { if (it.isEmpty() || it.startsWith("пульт дал №")) it else "Проверить номер: $it" }
+        val was = obj.str("manualFrom").let { if (it.isEmpty()) "" else "было: $it; изменено вручную" }
+        return listOf(check, was).filter { it.isNotEmpty() }.joinToString("; ")
     }
 
     private fun rostersJson(master: List<Athlete>, today: List<Athlete>): String {
@@ -186,19 +234,21 @@ object DataBackup {
         roster.addProperty("id", id)
         roster.addProperty("title", title)
         val athletes = JsonArray()
-        people.forEach { person ->
-            val a = JsonObject()
-            a.addProperty("bib", person.bib)
-            a.addProperty("lastName", person.lastName)
-            a.addProperty("firstName", person.firstName)
-            a.addProperty("birthYear", person.birthYear)
-            a.addProperty("gender", person.gender.mark)
-            a.addProperty("rank", person.rank)
-            a.addProperty("club", person.club)
-            athletes.add(a)
-        }
+        people.forEach { athletes.add(athleteJson(it)) }
         roster.add("athletes", athletes)
         return roster
+    }
+
+    private fun athleteJson(person: Athlete): JsonObject {
+        val a = JsonObject()
+        a.addProperty("bib", person.bib)
+        a.addProperty("lastName", person.lastName)
+        a.addProperty("firstName", person.firstName)
+        a.addProperty("birthYear", person.birthYear)
+        a.addProperty("gender", person.gender.mark)
+        a.addProperty("rank", person.rank)
+        a.addProperty("club", person.club)
+        return a
     }
 
     private fun rostersOf(text: String): RosterLists? {
@@ -235,6 +285,11 @@ object DataBackup {
 
     private fun unixMs(value: Double): Long =
         if (value > 100_000_000_000.0) value.toLong() else (value * 1000.0 + SWIFT_EPOCH_MS).toLong()
+
+    private fun JsonObject.flag(key: String): Boolean = get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+
+    private fun JsonObject.num(key: String): Double? =
+        get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble?.takeIf { it.isFinite() }
 
     private fun JsonObject.str(key: String): String =
         get(key)?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asString.orEmpty()

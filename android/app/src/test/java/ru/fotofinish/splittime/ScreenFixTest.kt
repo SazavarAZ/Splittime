@@ -113,7 +113,7 @@ class ScreenFixTest {
         val kept = c.heat.lanes.first { it.id == 1 }
         assertEquals(seconds, kept.seconds)
         assertEquals(id, kept.resultId)
-        assertEquals("у дорожки уже есть финиш в этом заезде", c.results.last().note)
+        assertEquals("Проверить номер: у дорожки уже есть финиш в этом заезде", c.results.last().note)
         assertEquals(7, c.results.last().bib)
         assertNull(c.results.last().lane)
     }

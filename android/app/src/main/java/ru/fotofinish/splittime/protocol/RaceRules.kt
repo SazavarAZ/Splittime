@@ -21,6 +21,23 @@ object BackupTime {
         abs(sensor - backup) > TOLERANCE + 0.02 * backup
 }
 
+/** Время, введённое руками: «31.47», «30», «1:02.31». Минуты и секунды после двоеточия — меньше 60, ноль не время. */
+object ManualTime {
+    fun parse(text: String): Double? {
+        val parts = text.trim().replace(',', '.').split(':')
+        if (parts.size !in 1..3) return null
+        var total = 0.0
+        parts.forEachIndexed { i, part ->
+            if (part.isEmpty() || part.any { it !in '0'..'9' && it != '.' }) return null
+            val v = part.toDoubleOrNull() ?: return null
+            if (i < parts.lastIndex && '.' in part) return null
+            if (i > 0 && v >= 60) return null
+            total = total * 60 + v
+        }
+        return total.takeIf { it >= 0.01 && it < 36_000 }
+    }
+}
+
 object ClockCorrection {
     fun clamped(v: Double): Double = if (v.isFinite()) v.coerceIn(-20_000.0, 20_000.0) else 0.0
 

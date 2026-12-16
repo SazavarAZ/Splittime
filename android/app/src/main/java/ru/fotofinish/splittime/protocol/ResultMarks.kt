@@ -29,10 +29,24 @@ object ResultMarks {
         return listOf(note, before, MANUAL).filter { it.isNotEmpty() }.distinct().joinToString("; ")
     }
 
+    fun withoutBibCheck(note: String): String = keep(note) { !it.startsWith(CHECK_BIB) && !it.startsWith(PULT_BIB) }
+
+    /** Время поставили вручную: с часами телефона оно уже не сверяется. */
+    fun withoutTimeCheck(note: String): String = keep(note) { it != JudgeConsole.CHECK_MARK }
+
+    private fun keep(note: String, test: (String) -> Boolean) =
+        note.split("; ").filter { it.isNotBlank() && test(it.trim()) }.joinToString("; ")
+
+    /** Правка с телефона на финише: что было, что сделано и кем; вопрос о номере снят. */
+    fun remote(row: ProtocolEntry, what: String, by: String): String {
+        val kept = withoutBibCheck(edited(row.note, row)).split("; ").filter { it != MANUAL }
+        return (kept + (what + if (by.isBlank()) "" else " · $by")).filter { it.isNotEmpty() }.joinToString("; ")
+    }
+
     fun of(row: ProtocolEntry, best: Boolean, worst: Boolean): List<Mark> = buildList {
         if (best) add(Mark("Лучший", Tone.BEST)) else if (worst) add(Mark("Худший", Tone.WORST))
         if (row.demo) add(Mark("Демо", Tone.ACCENT))
-        if (row.raw.startsWith("pult ")) add(Mark("С пульта", Tone.BLUE))
+        if (row.fromPult) add(Mark("С пульта", Tone.BLUE))
         val fromFinish = row.note.contains("с финиша")
         if (row.manual || fromFinish) add(Mark(if (fromFinish) "Изменено на финише" else "Изменено вручную", Tone.PURPLE))
         if (timeCheck(row)) add(Mark("Проверить", Tone.WAIT))

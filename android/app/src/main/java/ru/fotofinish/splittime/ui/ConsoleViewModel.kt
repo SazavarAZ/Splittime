@@ -531,6 +531,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private data class DemoRun(val id: Long, val job: Job, val startedAt: Long)
 
     init {
+        console.trainingStart = { trainingStart() }
         console.nameOf = { bib -> roster.athlete(bib)?.name?.takeIf { it.isNotBlank() } }
         console.onAnnounce = { shareSession(true) }
         console.autoIncrement = prefs.getBoolean("r.autoIncrement", false)
@@ -887,7 +888,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         resetJob?.cancel()
         val wasStart = console.undoText?.startsWith("Старт") == true
         val cmds = console.undo()
-        if (wasStart) {
+        if (wasStart && console.undone) {
             orderBeforeStart?.let { roster.rememberOrder(it) }
             nextBeforeStart?.let { prefs.edit().putInt("race.nextBib", it).apply() }
             saveRoster()
@@ -1540,6 +1541,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun editResult(id: Long, bib: String, time: String): Boolean {
         val ok = console.editResult(id, bib, time)
         if (ok) {
+            // Номер исправлен после обгона: у датчика мог остаться лишний в очереди.
+            sendSequence(console.remoteCommands)
             publish()
             saveRace()
         }
@@ -3180,7 +3183,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     /** Кнопка погоды. Тесты и сборка APK Open-Meteo не вызывают. */
     fun fetchWeather(done: (WeatherNow.Now?, String?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val spot = lastLocation()
+            val spot = currentLocation()
             if (spot == null) {
                 withContext(Dispatchers.Main) { done(null, ProtocolMenu.WEATHER_NO_PLACE) }
                 return@launch
@@ -3197,14 +3200,41 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun lastLocation(): Pair<Double, Double>? {
+    fun locationAllowed(): Boolean = locationPermissions.any {
+        getApplication<Application>().checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Последнее известное место не старше часа, иначе один запрос места, не дольше 15 секунд. */
+    @android.annotation.SuppressLint("MissingPermission")
+    private suspend fun currentLocation(): Pair<Double, Double>? {
+        if (!locationAllowed()) return null
         val manager = getApplication<Application>().getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
             ?: return null
-        val providers = listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)
-        val point = providers.firstNotNullOfOrNull { name ->
-            runCatching { manager.getLastKnownLocation(name) }.getOrNull()
-        } ?: return null
-        return point.latitude to point.longitude
+        val enabled = runCatching { manager.getProviders(true) }.getOrDefault(emptyList())
+        val known = enabled.mapNotNull { name -> runCatching { manager.getLastKnownLocation(name) }.getOrNull() }.maxByOrNull { it.time }
+        if (known != null && System.currentTimeMillis() - known.time < 3_600_000) return known.latitude to known.longitude
+        val provider = listOf("fused", android.location.LocationManager.NETWORK_PROVIDER, android.location.LocationManager.GPS_PROVIDER)
+            .firstOrNull { it in enabled }
+        val fresh = provider?.let { name ->
+            kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                kotlinx.coroutines.suspendCancellableCoroutine<android.location.Location?> { next ->
+                    val listener = object : android.location.LocationListener {
+                        override fun onLocationChanged(location: android.location.Location) {
+                            manager.removeUpdates(this)
+                            if (next.isActive) next.resumeWith(Result.success(location))
+                        }
+                        override fun onProviderDisabled(provider: String) = Unit
+                        override fun onProviderEnabled(provider: String) = Unit
+                        @Deprecated("До Android 10 система вызывает его и требует реализации")
+                        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+                    }
+                    next.invokeOnCancellation { manager.removeUpdates(listener) }
+                    runCatching { manager.requestLocationUpdates(name, 0L, 0f, listener, android.os.Looper.getMainLooper()) }
+                        .onFailure { if (next.isActive) next.resumeWith(Result.success(null)) }
+                }
+            }
+        } ?: known
+        return fresh?.let { it.latitude to it.longitude }
     }
 
     fun deleteAthlete(bib: Int) {
@@ -3538,7 +3568,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         val id = console.heat.setBib(bib, lane)
         if (id != null) {
             val row = console.results.firstOrNull { it.id == id }
-            if (row != null) console.editResult(id, bib.toString(), row.display)
+            if (row != null) editResult(id, bib.toString(), row.display)
         }
         publish()
     }
@@ -4522,3 +4552,6 @@ fun Cmd.clockTimeDelay(nowMs: Long): Long {
 }
 
 fun externalTitle(code: Int): String = ExternalSensor.options.firstOrNull { it.first == code }?.second ?: "код $code"
+
+/** Погоде хватает приблизительного места, как точность «километр» на iPhone. */
+internal val locationPermissions = arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION)
