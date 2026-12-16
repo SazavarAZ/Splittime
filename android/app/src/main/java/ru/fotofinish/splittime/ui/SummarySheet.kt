@@ -110,6 +110,11 @@ private fun LinkCard(ui: UiState, vm: ConsoleViewModel, onSetup: () -> Unit) {
             BorderedButton("Настроить публикацию", onClick = onSetup)
             return@SummaryCard
         }
+        if (!ui.cloudOn && ui.summaryLink.isEmpty() && !ui.summaryPublishing) {
+            Note("Публикация выключена: итог в интернет не выкладывается. Если включить, результаты с именами откроет любой, у кого есть ссылка; заработает и страница тренировки для родителей.")
+            BorderedButton("Включить публикацию") { vm.enableSummaryPublish() }
+            return@SummaryCard
+        }
         if (ui.summaryLink.isNotEmpty()) {
             QrBlock(ui.summaryLink, 200.dp)
             SelectionContainer { Text(ui.summaryLink, color = RaceColors.text, fontSize = 13.sp, fontFamily = FontFamily.Monospace) }

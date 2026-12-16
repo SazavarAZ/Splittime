@@ -1321,6 +1321,12 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
+    /** Из листа «Итог»: включить публикацию и сразу выложить этот итог. */
+    fun enableSummaryPublish() {
+        enableCloudPublish()
+        publishSummary()
+    }
+
     fun boardItems(): List<ProtocolEntry> = ru.fotofinish.splittime.protocol.BoardPool.of(
         console.results,
         console.variant.title,
@@ -4040,7 +4046,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     /** Постоянная страница итога и рядом protocol.pdf, как `publishArchive`. Ссылка — только после удачи. */
     fun publishSummary() {
         val page = summaryPage ?: return
-        if (!summaryPublishes() || !cloudKeysReady()) return
+        // «Публиковать страницу» выключено — не выкладывается ничего, и итог тоже (решение заказчика; на iPhone пока иначе).
+        if (!summaryPublishes() || !cloudKeysReady() || !prefs.getBoolean("cloud.on", false)) return
         if (summaryPublishing) {
             summaryAgain = true
             return
