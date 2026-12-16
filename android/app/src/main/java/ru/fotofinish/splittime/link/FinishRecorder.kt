@@ -4,9 +4,11 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.hardware.display.DisplayManager
 import android.media.MediaMuxer
 import android.os.SystemClock
 import android.util.Size
+import android.view.Display
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -19,6 +21,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +50,9 @@ object FinishRecorder {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var provider: ProcessCameraProvider? = null
     private var preview: Preview? = null
+    private var analysis: ImageAnalysis? = null
+    private var displays: DisplayManager? = null
+    private var turn = 0 // номер включения: камера, открывшаяся после «Выключить», не нужна
     private var view: PreviewView? = null
     private var tape: Tape? = null // только на frames
 
@@ -57,8 +64,10 @@ object FinishRecorder {
     fun start(context: Context, owner: LifecycleOwner) {
         if (state == State.RUNNING) return
         val app = context.applicationContext
+        val mine = ++turn
         val future = ProcessCameraProvider.getInstance(app)
         future.addListener({
+            if (mine != turn || owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return@addListener
             state = runCatching {
                 val camera = future.get()
                 val size = ResolutionSelector.Builder()
@@ -71,16 +80,40 @@ object FinishRecorder {
                 shown.surfaceProvider = view?.surfaceProvider
                 provider = camera
                 preview = shown
+                this.analysis = analysis
+                displays = app.getSystemService(DisplayManager::class.java)?.also { it.registerDisplayListener(turns, null) }
+                follow()
                 State.RUNNING
             }.getOrElse { State.NO_CAMERA }
+            // Экран уничтожен — камера отвязана вместе с ним: «● запись» больше не правда.
+            if (state == State.RUNNING) owner.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_DESTROY && mine == turn) stop()
+            })
         }, ContextCompat.getMainExecutor(app))
     }
 
     fun stop() {
+        turn += 1
         if (state == State.RUNNING) provider?.unbindAll()
+        displays?.unregisterDisplayListener(turns)
+        displays = null
         preview = null
+        analysis = null
         state = State.OFF
         frames.execute { tape?.close(); tape = null }
+    }
+
+    /** Телефон повернули: ролик и картинка на экране — по новому положению. */
+    private val turns = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = Unit
+        override fun onDisplayRemoved(id: Int) = Unit
+        override fun onDisplayChanged(id: Int) = follow()
+    }
+
+    private fun follow() {
+        val now = displays?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: return
+        preview?.targetRotation = now
+        analysis?.targetRotation = now
     }
 
     fun attach(target: PreviewView) {

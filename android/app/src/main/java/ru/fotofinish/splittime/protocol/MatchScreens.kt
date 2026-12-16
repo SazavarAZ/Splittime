@@ -344,14 +344,43 @@ object StartListBook {
         } catch (_: java.nio.charset.CharacterCodingException) {
             bytes.toString(java.nio.charset.Charset.forName("windows-1251"))
         }
-        return text.removePrefix("\uFEFF").lineSequence().map { line ->
+        return csvRows(text.removePrefix("\uFEFF"))
+    }
+
+    /** CSV с кавычками; разделитель — тот из «;», табуляции и «,», которого больше в первой строке. */
+    private fun csvRows(raw: String): List<List<String>> {
+        val text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        fun count(mark: Char): Int {
+            var quoted = false
+            return firstLine.count { c ->
+                if (c == '"') quoted = !quoted
+                c == mark && !quoted
+            }
+        }
+        val mark = listOf(';', '\t', ',').maxBy(::count).takeIf { count(it) > 0 } ?: ' '
+        val rows = ArrayList<List<String>>()
+        var row = ArrayList<String>()
+        val cell = StringBuilder()
+        var quoted = false
+        fun endCell() { row += cell.toString().trim(); cell.clear() }
+        fun endRow() { endCell(); rows += row; row = ArrayList() }
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
             when {
-                line.contains(';') -> line.split(';')
-                line.contains('\t') -> line.split('\t')
-                line.contains(',') -> line.split(',')
-                else -> line.split(' ')
-            }.map { it.trim() }
-        }.toList()
+                quoted && c == '"' && text.getOrNull(i + 1) == '"' -> { cell.append('"'); i += 1 }
+                quoted && c == '"' -> quoted = false
+                quoted -> cell.append(if (c == '\n') ' ' else c)
+                c == '"' && cell.isBlank() -> { cell.clear(); quoted = true }
+                c == mark -> endCell()
+                c == '\n' -> endRow()
+                else -> cell.append(c)
+            }
+            i += 1
+        }
+        if (cell.isNotEmpty() || row.isNotEmpty()) endRow()
+        return rows
     }
 
     fun rows(xlsx: ByteArray): List<List<String>> {

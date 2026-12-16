@@ -128,6 +128,14 @@ fun SplitTimeTheme(content: @Composable () -> Unit) {
             labelMedium = t.labelMedium.inter(), labelSmall = t.labelSmall.inter(),
         )
     }
+    // Часы и значки сверху — по теме приложения, а не телефона: «Снег» днём при тёмной теме телефона и наоборот.
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+        val bars = androidx.core.view.WindowCompat.getInsetsController(window, view)
+        bars.isAppearanceLightStatusBars = !dark
+        bars.isAppearanceLightNavigationBars = !dark
+    }
     MaterialTheme(colorScheme = colors, typography = type, content = content)
 }
 

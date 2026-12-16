@@ -719,7 +719,7 @@ class JudgeConsole(
     private fun pultCorrection(bib: Int, result: String): List<String> {
         if (!pult.online || observer || variant == RaceVariant.SHORT_TRACK || variant == RaceVariant.PARALLEL) return emptyList()
         val seconds = TimeFormat.seconds(result) ?: return emptyList()
-        val right = results.take(20).firstOrNull { it.seconds != null && abs(it.seconds - seconds) < 0.02 }?.bib ?: return emptyList()
+        val right = results.take(20).firstOrNull { it.bridgeSeq == null && it.seconds != null && abs(it.seconds - seconds) < 0.02 }?.bib ?: return emptyList()
         if (right == bib || right <= 0) return emptyList()
         val now = clock()
         val riding = course.mapNotNull { starter -> starter.crossedAt?.let { starter.bib to ((now - it) / 1000).toInt() } }
@@ -1310,12 +1310,14 @@ class JudgeConsole(
                 at = late.finishedAt
             }
         }
-        val fromQueue = match.bib
+        // Запись журнала пришла с опозданием: первый на трассе и «текущий номер» уже чужие — номер только по времени старта.
+        val stale = bridgeSeq != null && clock() - arrived >= RECENT_MS
+        val fromQueue = match.bib.takeIf { !stale || match.byTime }
         val bib = when (variant) {
             RaceVariant.SKI -> fromQueue
-            else -> fromQueue ?: currentBib.takeIf { it in 1..998 }
+            else -> fromQueue ?: currentBib.takeIf { !stale && it in 1..998 }
         }
-        var note = ""
+        var note = if (stale && bib == null) LATE_JOURNAL else ""
         if (fromQueue != null && (match.ambiguous || match.guessed)) note = match.note.orEmpty()
         if (fromQueue == null && bib != null && variant != RaceVariant.SKI) note = CURRENT_NOTE
         if (takeStray(bib)) note = listOf(note, STRAY).filter { it.isNotEmpty() }.joinToString("; ")
@@ -1326,7 +1328,7 @@ class JudgeConsole(
         }
         addResult(at, bib, shown, display, line, manual = false, note = note, bridgeSeq = bridgeSeq, backup = backup, splits = takeSplits(seconds))
         // «Увеличивать номер спортсмена после результата»: номер был не из стартового блока, а «текущий».
-        if (fromQueue == null && variant != RaceVariant.SKI && autoIncrement) {
+        if (fromQueue == null && variant != RaceVariant.SKI && autoIncrement && bridgeSeq == null) {
             currentBib = minOf(998, currentBib + 1)
             onAutoBib(currentBib)
         }
@@ -1771,6 +1773,8 @@ class JudgeConsole(
         const val GUESS = "Проверить номер: старт по времени не найден — взят первый на трассе"
         const val AMBIGUOUS = "Проверить номер: по времени подходят два старта — выбран ближний"
         const val CURRENT_NOTE = "Проверить номер: на трассе никого — номер из поля «текущий»"
+        const val LATE_JOURNAL = "Проверить номер: финиш пришёл из журнала моста с опозданием, старт по времени не найден — впишите номер"
+        const val RECENT_MS = 20_000L
         const val CHECK_MARK = "Проверить"
         const val STRAY = "Проверить номер: калитка сработала без спортсмена (отменённый старт) — проверьте время"
         const val JOURNAL = "Журнал моста"

@@ -84,6 +84,13 @@ class ParallelHeat {
         return row.resultId
     }
 
+    /** Новая пара на дорожки. Время прошлого заезда остаётся в протоколе, а не у новых номеров. */
+    fun seat(bibs: Map<Int, Int>, now: Long = System.currentTimeMillis()) {
+        if (laneCount < 2) laneCount = 2
+        if (bibs.any { (lane, bib) -> bib(lane) != bib }) newHeat(now)
+        bibs.forEach { (lane, bib) -> setBib(bib, lane) }
+    }
+
     fun bib(lane: Int): Int? = lanes.firstOrNull { it.id == lane }?.bib
 
     fun markStart(at: Long) {

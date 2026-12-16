@@ -97,6 +97,12 @@ class SensorStartClock(private val zone: TimeZone = TimeZone.getDefault()) {
 
 /** Голос финиша: «Номер 12. 31 и 25. Второе место.» Как iOS `Announcer`. */
 object Announcer {
+    /** Старше этого финиш — история (журнал моста, чужая тренировка), а не новость. */
+    private const val NEWS_MS = 600_000L
+
+    fun isNews(row: ProtocolEntry, spokenId: Long, now: Long): Boolean =
+        row.id > spokenId && !row.demo && now - row.at < NEWS_MS
+
     private val ORDINALS = listOf(
         "первое", "второе", "третье", "четвёртое", "пятое",
         "шестое", "седьмое", "восьмое", "девятое", "десятое",

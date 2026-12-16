@@ -392,6 +392,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     private var summaryLink = ""
     private var summaryError = ""
     private var summaryPublishing = false
+    private var summaryAgain = false
     private val benchmarks = AthleteBenchmark(
         read = { prefs.getString("athlete.benchmark", null) },
         write = { value ->
@@ -527,6 +528,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         console.autoIncrement = prefs.getBoolean("r.autoIncrement", false)
         console.onAutoBib = { entry = it.toString() }
         load()
+        markSpoken()
         link.listener = { event ->
             viewModelScope.launch(Dispatchers.Main.immediate) { onLink(event) }
         }
@@ -2477,6 +2479,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun applyBackup(bundle: ru.fotofinish.splittime.protocol.DataBackup.Bundle, withRosters: Boolean): String {
         val (merged, added) = ru.fotofinish.splittime.protocol.DataBackup.merge(console.results, bundle.results)
         console.importRace(console.exportRace().copy(results = merged))
+        markSpoken()
         var text = "Добавлено результатов: $added."
         if (withRosters) {
             val lists = bundle.rosters
@@ -3335,6 +3338,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun addCompetitionResult(bib: Int, run: Int, text: String): Boolean {
         val ok = console.addCompetitionResult(bib, run, text)
         if (ok) {
+            markSpoken()
             saveRace()
             publish()
         }
@@ -3478,8 +3482,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Пара сетки на дорожки параллельного старта: номер дорожки → номер спортсмена. */
     fun putOnLanes(lanes: Map<Int, Int>) {
-        if (console.heat.laneCount < 2) console.heat.laneCount = 2
-        lanes.forEach { (lane, bib) -> console.heat.setBib(bib, lane) }
+        console.heat.seat(lanes)
+        saveRace()
         publish()
     }
 
@@ -3661,6 +3665,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     fun importSession(session: SharedSession): Int {
         val (merged, added) = ru.fotofinish.splittime.protocol.DataBackup.merge(console.results, session.results)
         if (added > 0) console.importRace(console.exportRace().copy(results = merged))
+        markSpoken()
         trainings.merge(session.spansForImport(), trainingStart(), endedAt())
         saveRace()
         publish()
@@ -3685,14 +3690,16 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         return percent to charging
     }
 
+    /** Строки, которые не финиш (запуск, импорт, запись вручную), не объявляются и ролик не снимают. */
+    private fun markSpoken() {
+        spokenId = console.results.maxOfOrNull { it.id } ?: 0L
+    }
+
     private fun speakLatest() {
         val newest = console.results.maxByOrNull { it.id } ?: return
-        if (spokenId == 0L) {
-            spokenId = newest.id
-            return
-        }
-        if (newest.id <= spokenId || newest.demo) return
-        spokenId = newest.id
+        val news = ru.fotofinish.splittime.protocol.Announcer.isNews(newest, spokenId, System.currentTimeMillis())
+        spokenId = maxOf(spokenId, newest.id)
+        if (!news) return
         // Телефон на финише с видео: ролик вокруг этого финиша — к результату.
         ru.fotofinish.splittime.link.FinishRecorder.captureFinish(
             getApplication(), newest.at, newest.seconds, ru.fotofinish.splittime.protocol.FinishClip.fileName(ru.fotofinish.splittime.protocol.ResultIds.of(newest)),
@@ -4033,19 +4040,26 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     /** Постоянная страница итога и рядом protocol.pdf, как `publishArchive`. Ссылка — только после удачи. */
     fun publishSummary() {
         val page = summaryPage ?: return
-        if (!summaryPublishes() || !cloudKeysReady() || summaryPublishing) return
+        if (!summaryPublishes() || !cloudKeysReady()) return
+        if (summaryPublishing) {
+            summaryAgain = true
+            return
+        }
         val bucket = prefs.getString("cloud.bucket", "").orEmpty().trim()
         val access = prefs.getString("cloud.key", "").orEmpty().trim()
         val secret = prefs.getString("cloud.secret", "").orEmpty().trim()
         val folder = prefs.getString("cloud.folder", "live").orEmpty()
         val key = ru.fotofinish.splittime.protocol.TrainingSummaryPage.archiveKey(folder, page.fileDay)
         summaryPublishing = true
+        summaryAgain = false
         summaryError = ""
         publish()
+        // PDF собирается здесь: в фоне список результатов мог бы меняться под рукой.
+        val pdf = runCatching { summaryPdf(page) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    putPublic(bucket, key.removeSuffix("index.html") + "protocol.pdf", summaryPdf(page), "application/pdf", access, secret)
+                    putPublic(bucket, key.removeSuffix("index.html") + "protocol.pdf", pdf.getOrThrow(), "application/pdf", access, secret)
                     putPublic(bucket, key, page.html.toByteArray(Charsets.UTF_8), "text/html; charset=utf-8", access, secret)
                 }
             }
@@ -4057,6 +4071,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 }.onFailure { summaryError = summaryFailure(it) }
             }
             publish()
+            // Пока отправляли, сменили разбивку или закончили другую тренировку.
+            if (summaryAgain) publishSummary()
         }
     }
 

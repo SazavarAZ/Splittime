@@ -41,7 +41,9 @@ class MainActivity : ComponentActivity() {
         offerCoach(intent?.dataString)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
-        setContent { ru.fotofinish.splittime.ui.SplitTimeTheme { SplitTimeApp() } }
+        // Модель — раньше темы: она читает выбранное оформление, и первый же кадр уже в нём.
+        val model = androidx.lifecycle.ViewModelProvider(this)[ru.fotofinish.splittime.ui.ConsoleViewModel::class.java]
+        setContent { ru.fotofinish.splittime.ui.SplitTimeTheme { SplitTimeApp(model) } }
     }
 
     override fun onNewIntent(intent: Intent) {
