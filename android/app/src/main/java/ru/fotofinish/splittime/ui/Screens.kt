@@ -607,6 +607,7 @@ private fun TrainingScreen(
             onSetup = { trainStack = listOf("setup") },
             onParents = { trainStack = listOf("parents-qr") },
             onWizard = { trainStack = listOf("wizard") },
+            onTrial = { trainStack = listOf("trial") },
             onGuides = onGuides,
         )
         return
@@ -1922,7 +1923,7 @@ private fun StatusRow(
     ui: UiState,
     onDetails: () -> Unit,
     onWizard: () -> Unit = {},
-    onTrial: () -> Unit = {},
+    onTrial: () -> Unit,
     onDismissBanner: () -> Unit = {},
     onBecomeOperator: () -> Unit = {},
     onCheck: (ReadinessCheck) -> Unit = {},
@@ -3014,6 +3015,7 @@ private fun TrainingHome(
     onSetup: () -> Unit,
     onParents: () -> Unit,
     onWizard: () -> Unit,
+    onTrial: () -> Unit,
     onGuides: () -> Unit,
 ) {
     Column(
@@ -3025,6 +3027,7 @@ private fun TrainingHome(
             ui,
             onDetails = { vm.openReadiness(true) },
             onWizard = onWizard,
+            onTrial = onTrial,
             onDismissBanner = vm::dismissBanner,
             onBecomeOperator = vm::becomeOperator,
             onCheck = vm::readinessAction,
