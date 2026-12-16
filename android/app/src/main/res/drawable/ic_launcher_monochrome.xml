@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Одноцветный слой: система красит его в цвета темы телефона (Android 13 и новее). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.0703125"
+        android:scaleY="0.0703125"
+        android:translateX="18"
+        android:translateY="18">
+        <path
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="66"
+            android:pathData="M358.0,809.7A308,308 0 0 1 666.0,276.3" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M457,101h111a14,14 0 0 1 14,14v22a14,14 0 0 1 -14,14h-26v62h-59v-62h-26a14,14 0 0 1 -14,-14v-22a14,14 0 0 1 14,-14z" />
+        <path
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="66"
+            android:pathData="M666.0,322.3A308,308 0 0 1 358.0,855.7" />
+        <group
+            android:pivotX="507"
+            android:pivotY="566"
+            android:scaleX="1.12"
+            android:scaleY="1.12">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M465,383L348,588L495,588L400,752L435,752L547,558L400,558L465,444L483,475L500,442Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M536,379L372,664L610,658L518,472L553,409ZM499,504L425,632L562,629Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M613,379L630,409L561,529L665,529L648,559L509,559Z" />
+        </group>
+    </group>
+</vector>
