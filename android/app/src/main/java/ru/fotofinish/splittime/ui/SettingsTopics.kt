@@ -972,9 +972,16 @@ private fun LinkTopic(ui: UiState, vm: ConsoleViewModel) {
                 rememberOwner = it
                 if (!it) vm.setOwnerPassword("")
             }
-            button("Установить этот пароль на мосту", enabled = !ui.authFailed && ui.password.length >= 6) {
+            button("Установить этот пароль на мосту", enabled = !ui.authFailed && ui.password.trim().length >= 6 && ui.passwordChange != ru.fotofinish.splittime.protocol.PasswordChange.Sending) {
                 vm.setOwnerPassword(if (rememberOwner) owner.trim() else "")
                 vm.setBridgePassword(owner)
+            }
+            when (val change = ui.passwordChange) {
+                ru.fotofinish.splittime.protocol.PasswordChange.Sending -> note("Мост меняет пароль…")
+                ru.fotofinish.splittime.protocol.PasswordChange.Done -> note("Пароль на мосту изменён и запомнен в приложении.", RaceColors.best)
+                ru.fotofinish.splittime.protocol.PasswordChange.LinkLost -> note("Связь прервалась, мост мог успеть сменить пароль. Если он не примет старый, введите новый и нажмите «Запомнить пароль в приложении».", RaceColors.wait)
+                is ru.fotofinish.splittime.protocol.PasswordChange.Refused -> note("Мост отказал: ${change.why}", RaceColors.wait)
+                null -> Unit
             }
         }
         if (ui.authFailed) note("Мост не принял пароль", RaceColors.worst)

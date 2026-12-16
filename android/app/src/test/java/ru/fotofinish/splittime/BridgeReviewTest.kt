@@ -10,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.fotofinish.splittime.protocol.Cmd
 import ru.fotofinish.splittime.protocol.JudgeConsole
+import ru.fotofinish.splittime.protocol.PasswordChange
 import ru.fotofinish.splittime.protocol.PasswordReply
 import ru.fotofinish.splittime.protocol.RaceVariant
 import ru.fotofinish.splittime.protocol.SafeFile
@@ -246,5 +247,70 @@ class BridgeReviewTest {
         assertTrue(c.ingest("@log done 1 2").isEmpty())
         assertEquals(2, c.syncedSeq)
         assertFalse(c.logSyncing)
+    }
+
+    @Test
+    fun rejectedPasswordIsNotRepeatedAfterManualAttempt() {
+        val c = linked("staryy1")
+        c.noteSent("@auth staryy1")
+        c.ingest("@auth fail")
+        assertEquals("staryy1", c.rejectedPassword)
+        // Другой пароль из терминала тоже не подошёл: отвергнутый сам не повторяется, иначе мост заблокирует вход.
+        c.noteSent("@auth drugoy3")
+        assertTrue(c.ingest("@auth fail").isEmpty())
+        assertTrue(c.authFailed)
+    }
+
+    @Test
+    fun lostAuthReplyDoesNotHideNextFailure() {
+        val c = linked("staryy1")
+        c.noteSent("@auth staryy1")   // ответ потерялся
+        now += 20_000
+        c.password = "drugoy3"
+        c.noteSent("@auth drugoy3")
+        c.ingest("@auth fail")
+        assertTrue(c.authFailed)
+        assertEquals("drugoy3", c.rejectedPassword)
+    }
+
+    @Test
+    fun laterDemandToLogInIsAnsweredAgain() {
+        val c = linked("staryy1")
+        c.startPasswordChange("novyy22")
+        c.ingest("@auth required")
+        c.passwordChangeReply("@ok пароль установлен").forEach { c.noteSent(it) }
+        c.ingest("@auth ok")
+        // Пароль потом сменил другой телефон: отказ должен стать виден, а не потеряться.
+        assertEquals(listOf("@auth novyy22"), c.ingest("@auth required"))
+    }
+
+    @Test
+    fun repeatedJournalDoesNotDoubleStartOrFinish() {
+        val c = console()
+        c.onLinkReady()
+        repeat(2) {
+            c.ingest("@rec 1 ${now - 60_000} 12 Start 1: 26/12/16 12-00-00")
+            c.ingest("@rec 2 ${now - 28_000} 12 Fin: 00-00-31-48")
+            c.ingest("@log done 2 2")
+        }
+        assertEquals(1, c.results.size)
+        assertTrue(c.course.isEmpty())
+    }
+
+    @Test
+    fun passwordChangeOutcomeIsShown() {
+        val c = linked("staryy1")
+        c.startPasswordChange("novyy22")
+        assertEquals(PasswordChange.Sending, c.passwordChange)
+        c.passwordChangeReply("@err снять пароль можно только по USB-кабелю")
+        assertEquals(PasswordChange.Refused("снять пароль можно только по USB-кабелю"), c.passwordChange)
+        c.startPasswordChange("novyy22")
+        c.onLinkLost()
+        assertEquals(PasswordChange.LinkLost, c.passwordChange)
+        assertNull(c.pendingPassword)
+        c.onLinkReady()
+        c.startPasswordChange("novyy22")
+        c.passwordChangeReply("@ok пароль установлен")
+        assertEquals(PasswordChange.Done, c.passwordChange)
     }
 }

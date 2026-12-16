@@ -189,6 +189,7 @@ data class UiState(
     val wifiInfo: String? = null,
     val radio: String? = null,
     val authFailed: Boolean = false,
+    val passwordChange: ru.fotofinish.splittime.protocol.PasswordChange? = null,
     val observer: Boolean = false,
     val overrideBib: Int? = null,
     val dnfBib: Int? = null,
@@ -1117,6 +1118,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         console.password = passwordDraft
         console.rejectedPassword = null
+        if (console.pendingPassword == null) console.passwordChange = null
         savePrefs()
         if (console.password.isNotEmpty() && transportReady()) send("@auth ${console.password}")
         publish()
@@ -1129,15 +1131,15 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return
         }
+        if (console.pendingPassword != null) return
         setPassJob?.cancel()
-        console.endPasswordChange()
         if (!transportReady()) {
             console.banner = "Нет подключения к мосту — пароль не изменён"
             publish()
             return
         }
         if (console.bridgePhones > 1 && console.observer) {
-            console.banner = "Оператор на мосту — другой телефон: сначала «Стать оператором»"
+            console.passwordChange = ru.fotofinish.splittime.protocol.PasswordChange.Refused("оператор на мосту — другой телефон: сначала «Стать оператором»")
             publish()
             return
         }
@@ -1149,7 +1151,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             delay(6_000)
             if (console.pendingPassword == null) return@launch
             console.endPasswordChange().forEach { send(it) }
-            console.banner = "Мост не ответил — пароль не изменён"
+            console.passwordChange = ru.fotofinish.splittime.protocol.PasswordChange.Refused("мост не ответил — пароль не изменён")
             publish()
         }
     }
@@ -2060,6 +2062,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             wifiInfo = console.wifiInfo,
             radio = console.radioText,
             authFailed = console.authFailed,
+            passwordChange = console.passwordChange,
             observer = console.observer,
             overrideBib = state.value.overrideBib,
             dnfBib = state.value.dnfBib,

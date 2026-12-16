@@ -118,6 +118,14 @@ object BridgePassword {
     fun load(saved: String?): String = saved?.takeIf { it.isNotEmpty() } ?: FACTORY
 }
 
+sealed interface PasswordChange {
+    data object Sending : PasswordChange
+    data object Done : PasswordChange
+    /** Связь пропала до ответа: каким пароль остался, неизвестно. */
+    data object LinkLost : PasswordChange
+    data class Refused(val why: String) : PasswordChange
+}
+
 /** Ответ моста на `@setpass`. Любой другой «@ok» (на `@time`, «@wifi», чужую команду) смену пароля не подтверждает. */
 object PasswordReply {
     fun accepted(line: String): Boolean = line.trim().removePrefix("@ok").trim().startsWith("пароль установлен") && line.trim().startsWith("@ok")

@@ -240,7 +240,16 @@ class JudgeConsole(
     /** Пока мост менял пароль, он потребовал вход: отвечать надо уже с известным итогом смены. */
     private var authAfterChange = false
     /** Отправленные «@auth» по порядку: «@auth fail» относится к паролю, который ушёл, а не к текущему. */
-    private val sentAuth = ArrayDeque<String>()
+    private val sentAuth = ArrayDeque<Pair<String, Long>>()
+
+    /** Чем кончилась смена пароля моста — строка под кнопкой, как `passwordChange` на iPhone. */
+    var passwordChange: PasswordChange? = null
+
+    /** Пароль, на который пришёл ответ. Мост отвечает сразу: запись старше 5 с — ответ потерян. */
+    private fun answeredAuth(): String? {
+        while (sentAuth.isNotEmpty() && clock() - sentAuth.first().second > 5_000) sentAuth.removeFirst()
+        return sentAuth.removeFirstOrNull()?.first
+    }
     var undoText: String? = null
         private set
     private var undo: Undo? = null
@@ -306,6 +315,7 @@ class JudgeConsole(
     }
 
     private fun forgetAuthExchange() {
+        if (pendingPassword != null) passwordChange = PasswordChange.LinkLost
         sentAuth.clear()
         pendingPassword = null
         authAfterChange = false
@@ -315,6 +325,7 @@ class JudgeConsole(
     fun startPasswordChange(fresh: String) {
         pendingPassword = fresh
         authAfterChange = false
+        passwordChange = PasswordChange.Sending
     }
 
     /**
@@ -323,9 +334,13 @@ class JudgeConsole(
      */
     fun passwordChangeReply(line: String): List<String> {
         val fresh = pendingPassword ?: return emptyList()
-        if (PasswordReply.refused(line)) return endPasswordChange()
+        if (PasswordReply.refused(line)) {
+            passwordChange = PasswordChange.Refused(line.trim().removePrefix("@err").trim())
+            return endPasswordChange()
+        }
         if (!PasswordReply.accepted(line)) return emptyList()
         password = fresh
+        passwordChange = PasswordChange.Done
         rejectedPassword = null
         authFailed = false
         authRetried = false
@@ -389,7 +404,7 @@ class JudgeConsole(
         }
         when {
             text.startsWith("@auth ") -> {
-                sentAuth.addLast(text.removePrefix("@auth ").trim())
+                sentAuth.addLast(text.removePrefix("@auth ").trim() to clock())
                 while (sentAuth.size > 8) sentAuth.removeFirst()
             }
             text == "@loginfo" -> {
@@ -405,7 +420,7 @@ class JudgeConsole(
         val text = line.trim()
         if (text.isEmpty()) return emptyList()
         // Вход заблокирован: на этот «@auth» мост не ответит ни «ok», ни «fail».
-        if (text.startsWith("@err слишком много неверных паролей")) sentAuth.removeFirstOrNull()
+        if (text.startsWith("@err слишком много неверных паролей")) answeredAuth()
         BridgeMessage.parse(text)?.let { return handleBridge(it, text) }
         addLog("← $text")
         val seenAt = clock()
@@ -1056,7 +1071,8 @@ class JudgeConsole(
                 }
             }
             BridgeMessage.AuthOk -> {
-                sentAuth.removeFirstOrNull()
+                answeredAuth()
+                authRetried = false
                 authFailed = false
                 rejectedPassword = null
                 addLog("мост: пароль принят")
@@ -1065,13 +1081,13 @@ class JudgeConsole(
             }
             BridgeMessage.AuthFailed -> {
                 val current = password.trim()
-                val sent = sentAuth.removeFirstOrNull() ?: current
-                if (sent != current && current.isNotEmpty()) {
+                val sent = answeredAuth() ?: current
+                if (sent != current && current.isNotEmpty() && password != rejectedPassword) {
                     addLog("мост: прежний пароль не подошёл")
-                    return if (current in sentAuth || pendingPassword != null) emptyList() else listOf("@auth $current")
+                    return if (sentAuth.any { it.first == current } || pendingPassword != null) emptyList() else listOf("@auth $current")
                 }
                 authFailed = true
-                rejectedPassword = password
+                if (sent == current) rejectedPassword = password
                 banner = "Неверный пароль моста. Настройки → Пароль моста."
                 addLog("мост: неверный пароль")
             }
