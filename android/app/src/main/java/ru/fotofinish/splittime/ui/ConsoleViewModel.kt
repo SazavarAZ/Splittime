@@ -1434,18 +1434,28 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Итог уже законченной тренировки. Повтор не публикует страницу заново с наблюдателя. */
     fun openAutoSummary() {
-        val start = trainingStart() ?: return
-        val end = if (prefs.contains("training.end")) prefs.getLong("training.end", start) else return
-        val rows = trainingWindow(start, end)
+        val (page, rows) = autoSummary() ?: return
         summaryIds = rows.map { it.id }.toSet()
-        summaryPage = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
+        summaryPage = page
+        publish()
+    }
+
+    /** Есть ли что показать: в тренировке без заездов кнопка итога неактивна, как на iPhone. */
+    fun hasAutoSummary(): Boolean = autoSummary() != null
+
+    private fun autoSummary(): Pair<ru.fotofinish.splittime.protocol.TrainingSummaryPage.Page, List<ProtocolEntry>>? {
+        val start = trainingStart() ?: return null
+        val end = if (prefs.contains("training.end")) prefs.getLong("training.end", start) else return null
+        val rows = trainingWindow(start, end)
+        if (rows.isEmpty()) return null
+        val page = ru.fotofinish.splittime.protocol.TrainingSummaryPage.build(
             items = rows,
             mode = console.variant.title,
             trainingStart = start,
             name = { bib -> roster.athlete(bib)?.name.orEmpty() },
             logoPng = logoBytes(),
-        )
-        publish()
+        ) ?: return null
+        return page to rows
     }
 
     fun summaryResultIds(): Set<Long> = summaryIds

@@ -3080,22 +3080,7 @@ private fun TrainingHome(
         )
         if (!ui.demo) StartVerdictCard(ui, vm, onWizard)
         if (ui.autoEndedAt > 0L) {
-            val later = vm.laterAfterAutoEnd()
-            Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Тренировка закончена автоматически", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Text("2 часа не было ни стартов, ни финишей. Конец тренировки — последний заезд перед перерывом.", color = RaceColors.secondary, fontSize = 13.sp)
-                SmallAction("Итог тренировки", RaceColors.accent, Modifier.fillMaxWidth()) { vm.openAutoSummary() }
-                if (ui.role != PhoneRole.WATCH && later.start != null) {
-                    val riders = if (later.riders > 0) {
-                        if (later.resultIds.isEmpty()) "На трассе ${later.riders}" else ", на трассе ${later.riders}"
-                    } else ""
-                    val came = if (later.resultIds.isEmpty()) "" else "Пришли заезды: ${later.resultIds.size}"
-                    Text("$came$riders после окончания — начать с них новую тренировку?", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    SmallAction("Начать новую тренировку", RaceColors.accent, Modifier.fillMaxWidth()) { vm.startAfterAutoEnd() }
-                    SmallAction("Не надо", RaceColors.cardHi, Modifier.fillMaxWidth()) { vm.dismissAutoEnd() }
-                    Text("«Не надо» — заезды останутся вне тренировки, их видно в «Протоколе».", color = RaceColors.secondary, fontSize = 12.sp)
-                }
-            }
+            AutoEndedCard(ui, vm)
         }
         if (ui.demo) DemoBanner { vm.setDemo(false) }
         Row(
@@ -3406,4 +3391,52 @@ private fun VerdictStep(n: String, text: String) {
         Text(n, color = RaceColors.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(text, color = RaceColors.secondary, fontSize = 13.sp)
     }
+}
+
+/** Тренировка закончилась сама: те же строки и кнопки, что в `autoEndedCard` на iPhone. */
+@Composable
+private fun AutoEndedCard(ui: UiState, vm: ConsoleViewModel) {
+    val later = vm.laterAfterAutoEnd()
+    val hasSummary = remember(ui.autoEndedAt, ui.results) { vm.hasAutoSummary() }
+    Column(Modifier.fillMaxWidth().background(RaceColors.card, RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SymbolMark("moon.zzz", RaceColors.text, 20.dp)
+            Text("Тренировка закончена автоматически ${autoEndedWhen(ui.autoEndedAt)}", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        }
+        Text("2 часа не было ни стартов, ни финишей. Конец тренировки — последний заезд перед перерывом.", color = RaceColors.secondary, fontSize = 13.sp)
+        BorderedButton("Итог тренировки", enabled = hasSummary, size = 15) { vm.openAutoSummary() }
+        if (ui.role != PhoneRole.WATCH && later.start != null) {
+            HorizontalDivider(color = RaceColors.text.copy(alpha = 0.12f))
+            val count = later.resultIds.size
+            val riders = when {
+                later.riders <= 0 -> ""
+                count == 0 -> "На трассе ${later.riders}"
+                else -> ", на трассе ${later.riders}"
+            }
+            Text((if (count == 0) "" else cameText(count)) + "$riders после окончания — начать с них новую тренировку?", color = RaceColors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ProminentButton("Начать новую тренировку", size = 15, height = 34, tight = true) { vm.startAfterAutoEnd() }
+                BorderedButton("Не надо", size = 15, tight = true) { vm.dismissAutoEnd() }
+            }
+            Text("«Не надо» — заезды останутся вне тренировки, их видно в «Протоколе».", color = RaceColors.secondary, fontSize = 12.sp)
+        }
+    }
+}
+
+/** «в 8:34», «15 декабря в 8:34», для другого года — с годом. */
+private fun autoEndedWhen(ms: Long): String {
+    val then = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val now = java.util.Calendar.getInstance()
+    val sameYear = then.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR)
+    val sameDay = sameYear && then.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "'в' H:mm" else if (sameYear) "d MMMM 'в' H:mm" else "d MMMM yyyy 'в' H:mm"
+    return java.text.SimpleDateFormat(pattern, java.util.Locale("ru", "RU")).format(then.time)
+}
+
+/** «Пришёл 1 заезд», «Пришло 2 заезда», «Пришло 5 заездов». */
+private fun cameText(n: Int): String {
+    val d = n % 100
+    val u = n % 10
+    val word = if (d in 11..14) "заездов" else if (u == 1) "заезд" else if (u in 2..4) "заезда" else "заездов"
+    return (if (u == 1 && d != 11) "Пришёл" else "Пришло") + " $n $word"
 }
