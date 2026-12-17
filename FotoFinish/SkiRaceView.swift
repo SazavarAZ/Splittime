@@ -81,46 +81,71 @@ struct SkiRaceView: View {
     private var showsModeCard: Bool { !gloves && variant != .ski && variant != .turn }
 
     /// Рабочий экран идущей тренировки или соревнования: номеронабиратель, СТАРТ, «На трассе», табло.
+    /// Куски отдельно и через AnyView: один тип workScreen на AZ16 переполнял стек в decodeMangledType (15.12.2026).
     @ViewBuilder private var workScreen: some View {
+        AnyView(workScreenLead)
+        AnyView(workScreenRole)
+        AnyView(workScreenFoot)
+    }
+
+    @ViewBuilder private var workScreenLead: some View {
         // На старте последний финиш — под «На трассе» (07.12.2026); у остальных ролей — сверху, как раньше.
         if !(keypadScreen && role == .start) { LastResultCard(mode: variant.title) }
+    }
+
+    @ViewBuilder private var workScreenRole: some View {
         if role == .watch {
             // «Я смотрю» — только просмотр, в любом режиме гонки: кто на трассе и табло.
             // Ни старта, ни финиша, ни «Закончить», ни списка, ни правки записей.
             watchBlock
         } else if keypadScreen && role == .start {
-            // Все режимы с одним стартом — один экран: пульт с кнопками и список «На трассе».
-            startBlock
-            if !session.onCourse.isEmpty { onCourseCard(actions: true) }
-            LastResultCard(mode: variant.title)
-            // «Дальше по списку» — внизу: касание ставит спортсмена на старт.
-            queueCard
-            // Список на тренировку и «Закончить тренировку».
-            if !gloves { trainingQuickBar }
-            // Параметры режима (отрезки, авто, показ результата) — у режимов, где они есть.
-            if showsModeCard { ModeSetupCard(variant: variant) }
-            // «В перчатках» на экране только номер, СТАРТ, «На трассе» и последнее время.
-            if gloves { glovesMore }
+            AnyView(startColumn)
         } else if keypadScreen {
-            // «Я на финише»: без номеронабирателя — кто на трассе с кнопкой «ФИНИШ» и табло.
-            if session.onCourse.isEmpty {
-                Text(role == .finish ? "На трассе никого. Когда дадут старт, здесь появится спортсмен и кнопка «ФИНИШ» на случай, если луч не сработает."
-                                     : "На трассе никого. Результаты появятся на табло сами.")
-                    .font(.subheadline).foregroundStyle(Theme.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-                    .background(RoundedRectangle(cornerRadius: 18).fill(Theme.card))
-            } else {
-                onCourseCard(actions: role == .finish)
-            }
-            trainingQuickBar
+            AnyView(finishColumn)
         } else {
-            ModeSetupCard(variant: variant)
-            if variant == .parallel { ParallelLanesCard(); BracketCard() }
-            if variant.needsAthleteCard { AthleteCard() }
-            ModeControls(variant: variant)
-            trainingQuickBar
+            AnyView(otherModeColumn)
         }
+    }
+
+    @ViewBuilder private var startColumn: some View {
+        // Все режимы с одним стартом — один экран: пульт с кнопками и список «На трассе».
+        AnyView(startBlock)
+        if !session.onCourse.isEmpty { onCourseCard(actions: true) }
+        LastResultCard(mode: variant.title)
+        // «Дальше по списку» — внизу: касание ставит спортсмена на старт.
+        queueCard
+        // Список на тренировку и «Закончить тренировку».
+        if !gloves { trainingQuickBar }
+        // Параметры режима (отрезки, авто, показ результата) — у режимов, где они есть.
+        if showsModeCard { ModeSetupCard(variant: variant) }
+        // «В перчатках» на экране только номер, СТАРТ, «На трассе» и последнее время.
+        if gloves { glovesMore }
+    }
+
+    @ViewBuilder private var finishColumn: some View {
+        // «Я на финише»: без номеронабирателя — кто на трассе с кнопкой «ФИНИШ» и табло.
+        if session.onCourse.isEmpty {
+            Text(role == .finish ? "На трассе никого. Когда дадут старт, здесь появится спортсмен и кнопка «ФИНИШ» на случай, если луч не сработает."
+                                 : "На трассе никого. Результаты появятся на табло сами.")
+                .font(.subheadline).foregroundStyle(Theme.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(RoundedRectangle(cornerRadius: 18).fill(Theme.card))
+        } else {
+            onCourseCard(actions: role == .finish)
+        }
+        trainingQuickBar
+    }
+
+    @ViewBuilder private var otherModeColumn: some View {
+        ModeSetupCard(variant: variant)
+        if variant == .parallel { ParallelLanesCard(); BracketCard() }
+        if variant.needsAthleteCard { AthleteCard() }
+        ModeControls(variant: variant)
+        trainingQuickBar
+    }
+
+    @ViewBuilder private var workScreenFoot: some View {
         if videoOn { FinishCameraCard() }
         if !judgeFocus || moreInGloves {
             ResultsBoardCard(mode: variant.title, limit: role != .start ? 12 : (gloves ? 3 : (keypadScreen ? 5 : 8)),
@@ -141,6 +166,12 @@ struct SkiRaceView: View {
     }
 
     var body: some View {
+        // Листы и диалоги — отдельными функциями: одна цепочка на body переполняла стек
+        // в decodeMangledType сразу при запуске (AZ16, 15.12.2026).
+        racePrompts(AnyView(raceSignals(AnyView(raceHooks(AnyView(raceFrame))))))
+    }
+
+    private var raceFrame: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
@@ -151,27 +182,10 @@ struct SkiRaceView: View {
                     if sessionOpen, !ble.demoMode, !ble.canSendToSensor { StartVerdictCard { showWizard = true } }
                     if sessionOpen {
                         // Идёт тренировка или соревнование — рабочий экран: номеронабиратель, СТАРТ, табло.
-                        // Рабочий экран вынесен в отдельное свойство: в одном body Xcode не успевал проверить типы (08.12.2026).
-                        workScreen
+                        // AnyView режет тип: иначе workScreen вливается в body и телефон падает при запуске.
+                        AnyView(workScreen)
                     } else {
-                        // При запуске — короткая плашка: настройка, «Начать», и только потом рабочий экран.
-                        // Ответ на «можно ли стартовать?»: зелёная строка или что сделать, чтобы связь появилась.
-                        StartVerdictCard { showWizard = true }
-                        // Тренировка закончилась сама: 2 часа без заездов (09.12.2026).
-                        if let auto = results.autoEndedAt, !results.isTrainingActive { autoEndedCard(auto) }
-                        if ble.demoMode { DemoBanner() }
-                        startBanner
-                        homeHint
-                        if BackupReminder.due(saved: lastFullBackup, snooze: backupSnooze, hasResults: !results.items.isEmpty) {
-                            backupReminderCard
-                        }
-                        Button { showParentsQR = true } label: {
-                            Label("QR-код для родителей", systemImage: "qrcode")
-                                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-                                .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
-                                .foregroundStyle(Theme.accent)
-                        }
-                        .buttonStyle(.plain)
+                        AnyView(launchColumn)
                     }
                 }
                 .padding()
@@ -196,6 +210,8 @@ struct SkiRaceView: View {
                     if !ble.demoMode, !ble.status.isReady, !sessionOpen { showWizard = true }
                 }
             }
+            // Тренировка пошла (и продолжилась сама) — карточки проверки на экране нет, а она глотала бы старты и финиши.
+            .onChange(of: sessionOpen) { open in if open { BeamCheck.shared.close() } }
             .sheet(isPresented: $showParentsQR) { ParentsQRView() }
             .sheet(isPresented: $showBibScanner) {
                 BibScannerView(known: Set(roster.active.athletes.map(\.bib)), name: { roster.name($0) }) { n in
@@ -208,12 +224,39 @@ struct SkiRaceView: View {
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showBackup = false } } }
                 }
             }
+        }
+    }
+
+    /// При запуске — короткая плашка: настройка, «Начать», и только потом рабочий экран.
+    @ViewBuilder private var launchColumn: some View {
+        // Ответ на «можно ли стартовать?»: зелёная строка или что сделать, чтобы связь появилась.
+        StartVerdictCard { showWizard = true }
+        // Тренировка закончилась сама: 2 часа без заездов (09.12.2026).
+        if let auto = results.autoEndedAt, !results.isTrainingActive { autoEndedCard(auto) }
+        if ble.demoMode { DemoBanner() }
+        BeamCheckCard()
+        startBanner
+        homeHint
+        if BackupReminder.due(saved: lastFullBackup, snooze: backupSnooze, hasResults: !results.items.isEmpty) {
+            backupReminderCard
+        }
+        Button { showParentsQR = true } label: {
+            Label("QR-код для родителей", systemImage: "qrcode")
+                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
+                .foregroundStyle(Theme.accent)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func raceHooks<V: View>(_ view: V) -> some View {
+        view
             .onChange(of: hub.endTrainingRequested) { asked in
                 guard asked else { return }
                 hub.endTrainingRequested = false
                 if results.isTrainingActive { endTraining() }
             }
-            .sheet(isPresented: $showSetup) { setupSheet }
+            .sheet(isPresented: $showSetup) { AnyView(setupSheet) }
             .sheet(item: $summary) { s in TrainingSummaryView(s: s) { summary = nil } }
             .sheet(isPresented: $showWizard) { SetupWizardView() }
             // Кнопки громкости: «+» — СТАРТ (с той же защитой от двойного нажатия), «−» — окно «сошёл» для первого на трассе.
@@ -231,19 +274,30 @@ struct SkiRaceView: View {
             .sheet(item: Binding(get: { goalFor.map { GoalTarget(bib: $0) } }, set: { goalFor = $0?.bib })) { t in
                 GoalEditor(bib: t.bib, name: roster.name(t.bib) ?? "", others: roster.active.athletes)
             }
+    }
+
+    private func raceSignals<V: View>(_ view: V) -> some View {
+        view
             .onChange(of: hub.wizardRequested) { asked in
                 guard asked else { return }
                 hub.wizardRequested = false
                 wizardOffered = true
                 showWizard = true
             }
-            .onChange(of: competitions.active != nil) { started in if started { showSetup = false } }
+            .onChange(of: competitions.active != nil) { started in
+                if started { showSetup = false }
+                else { session.releaseStartGate() }
+            }
             // Новое значение — из параметра: `variant` в этом замыкании ещё прежний, и режим откатывался.
             .onChange(of: variantRaw) { raw in session.variant = RaceVariant(rawValue: raw) ?? .ski }
             // Связь с датчиком вернулась — снять у него тех, кого сняли в приложении без связи, сразу, а не со следующим
             // финишем (его датчик посчитал бы от их старта).
             .onChange(of: ble.canSendToSensor) { ok in if ok { dropSensorGhosts() } }
             .sheet(isPresented: $showConditions) { ConditionsEditor(date: results.currentDay, followsCurrent: true) }
+    }
+
+    private func racePrompts<V: View>(_ view: V) -> some View {
+        view
             .alert("№ 999 — номер пробного заезда", isPresented: $trialBibTyped) {
                 Button("Понятно", role: .cancel) {}
             } message: {
@@ -308,7 +362,6 @@ struct SkiRaceView: View {
                     dnfCandidate = nil
                 }
             }
-        }
     }
 
     // MARK: Режим
@@ -475,6 +528,7 @@ struct SkiRaceView: View {
                                  : "Табло и номера стартующих начнутся заново, на датчик уйдёт сброс. Прошлые результаты останутся в «Статистике».")
                                 .font(.footnote).foregroundStyle(Theme.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            BeamCheckCard()
                             Button {
                                 // Отмеченные галочками — рабочий список этой тренировки.
                                 if !roster.temporary.athletes.isEmpty, roster.source != .temporary { roster.source = .temporary }
@@ -697,6 +751,7 @@ struct SkiRaceView: View {
     }
 
     private func startNewTraining(deletePrevious: Bool) {
+        BeamCheck.shared.close()
         // Зритель прошлые результаты не удаляет — даже если запрос остался с прежней роли.
         results.startNewTraining(deletePrevious: deletePrevious && role != .watch)
         session.clearCourse()
@@ -1003,6 +1058,26 @@ struct SkiRaceView: View {
                 if readinessBlocked { readinessBlockCard }
                 if pultBlocked { pultBlockCard }
 
+                if session.startGateOpen, competitions.active != nil, variant == .ski {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(ble.pult.online ? StartGate.pultText : StartGate.openText, systemImage: "lock.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.wait)
+                        if !ble.pult.online {
+                            Button {
+                                session.releaseStartGate()
+                                ble.send(Cmd.sync)
+                            } label: {
+                                Label("Старт готов", systemImage: "checkmark")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.best)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 BigButton(title: "СТАРТ  № \(String(format: "%03d", bib))",
                           subtitle: startSubtitle,
                           systemImage: "flag.checkered", color: Theme.accent, large: gloves) {
@@ -1332,6 +1407,7 @@ struct SkiRaceView: View {
             setup = ModeSetup.apply(variant, sensorTotal: sensorTotal, includePending: session.onCourse.isEmpty)
             ble.assumeSensorMode(want)
         }
+        BeamCheck.shared.close()
         athlete = number
         lastStartTap = Date()
         lastStartBib = number
@@ -1624,6 +1700,7 @@ struct SkiRaceView: View {
                     .disabled(ble.pultHoldsSensor)
                     .opacity(ble.pultHoldsSensor ? 0.45 : 1)
                     RoundAction(title: "Старт готов", code: "#T", systemImage: "checkmark", color: Theme.best) {
+                        session.releaseStartGate()
                         ble.send(Cmd.sync)
                     }
                     .disabled(ble.pultHoldsSensor)   // пульт ведёт старты — его взвод не сбиваем

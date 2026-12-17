@@ -262,6 +262,8 @@ struct FotoFinishApp: App {
         // без связи), спортсмен с этим номером заводится на трассе. № 999 — пробный заезд, не заводим.
         let journalStart: (String, Date, Int?) -> Bool = { [weak race, weak store] text, at, bib in
             guard let session = race, case .start(let number) = SensorReply.parse(text) else { return false }
+            // Проверка луча ещё открыта: старт из журнала номер не открывает.
+            if BeamCheck.shared.on { return true }
             // Старт старше 10 минут (телефон был без связи дольше, старты вёл пульт): едущих им не отмечаем, но того,
             // о ком телефон не знал, заводим по номеру записи — если после этого старта у него нет результата
             // (находка 10.12.2026: его финиш оставался без номера).
@@ -325,6 +327,12 @@ struct FotoFinishApp: App {
             let journalLane: Int? = ParallelHeat.journalLane(rec.text, fresh: fresh, variant: session.variant, heat: lanes)
             let laneBib: Int? = journalLane.flatMap { lanes?.bib(lane: $0) }
             let athlete = laneBib ?? fromQueue ?? (fresh ? nil : rec.athlete) ?? (usesCurrent ? current : nil)
+            if fresh, BeamCheck.shared.on { return false }
+            if fresh {
+                let startedAt = athlete.flatMap { bib in session.onCourse.first { $0.bib == bib } }.map { $0.crossedAt ?? $0.startedAt }
+                if results.parkFinish(line: rec.text, at: when, variant: session.variant, hasLane: journalLane != nil,
+                                      athlete: athlete, startedAt: startedAt) { return false }
+            }
             let saved = results.consider(rec.text, athlete: athlete,
                                          mode: rec.isNew && rec.date != nil ? session.variant.title : ResultsStore.journalMode,
                                          lastCommand: nil, now: when,
@@ -346,6 +354,7 @@ struct FotoFinishApp: App {
             if let saved, let lane = journalLane {
                 lanes?.record(saved, lane: lane)
                 results.setLane(lane, name: lanes?.name(lane), for: saved.id)
+                if let lanes { lanes.writeProtocol(lanes.lanes, into: results) }
             }
             if saved != nil, let fromQueue {
                 if session.variant == .shortTrack, let s = saved { session.lapFinished(fromQueue, at: s.date) }
@@ -386,6 +395,11 @@ struct FotoFinishApp: App {
             // «Num … Fin: …» — только сверка номера с уже записанным финишем, ни нового финиша, ни сдвига
             // трассы, ни пробного заезда (аудит 07.12.2026).
             if results.checkNumLine(line) { return }
+            // Проверка луча: пересечение пищит и на экран, в протокол не пишется, номер не расходуется.
+            if BeamCheck.shared.absorb(line) {
+                if case .finish = SensorReply.parse(line) { BeamCheck.shared.armLater(ble) }
+                return
+            }
             // Пробный заезд: его старт и финиш — только на экране «Пробный заезд», не в протокол.
             if TrialRun.shared.consume(line) { return }
             let reply = SensorReply.parse(line)
@@ -401,6 +415,11 @@ struct FotoFinishApp: App {
             if case .start(let number) = reply {
                 // Уже пришла уведомлением журнала моста (живая строка задержалась) — второй раз не учитываем.
                 guard session.takeStartLine(line) else { return }
+                // Соревнование, лыжи: после принятого старта канал глухой. Пульт подтвердил — эта волна его старт.
+                if session.dropsGateWave(competition: CompetitionStore.shared.active != nil) {
+                    return
+                }
+                session.takePultConfirmedWave()
                 if session.variant != .turn || session.onCourse.isEmpty { pendingSplits = [:] }
                 // Момент старта — по часам датчика из строки «Start n: гг/мм/дд чч-мм-сс», если строка дошла
                 // с задержкой (повторы в эфире, переподключение). Часы телефона — только когда строка дошла.
@@ -424,8 +443,8 @@ struct FotoFinishApp: App {
                     // событие ещё в пути. Номер в строке — тот, кого пульт взвёл (#n): он на трассе с этим моментом.
                     // Раньше старт пропадал, и финиш этого спортсмена доставался другому (сквозной стенд 08.12.2026).
                     session.lateSensorStart(number: number, at: crossed, journalBib: number)
-                } else {
-                    session.sensorStarted(at: crossed)
+                } else if session.sensorStarted(at: crossed) {
+                    session.holdStartGate(competition: CompetitionStore.shared.active != nil)
                 }
                 return
             }
@@ -509,6 +528,13 @@ struct FotoFinishApp: App {
             // Номер: лыжи — только по старту; параллельный старт — только с дорожки (без дорожки — пустой,
             // а не «текущий номер» телефона); остальные — по старту, иначе «текущий номер» с пометкой.
             let athlete: Int? = session.variant == .ski ? fromQueue : parallel ? laneBib : (fromQueue ?? current)
+            let startedAt = athlete.flatMap { bib in session.onCourse.first { $0.bib == bib } }.map { $0.crossedAt ?? $0.startedAt }
+            let hasLane = parallel && (lane != nil || lateHeat != nil)
+            // Блок 5 с, повторный финиш и импульс параллели без дорожки — в «Не в зачёт», не на номер.
+            if results.parkFinish(line: line, at: finishedAt, variant: session.variant, hasLane: hasLane,
+                                  athlete: athlete, startedAt: startedAt) {
+                return
+            }
             // Если этот финиш уже записан по пульту (то же время), второй записи не будет.
             let saved = results.consider(line, athlete: athlete, mode: session.variant.title,
                                          lastCommand: ble.lastSensorCommand, now: finishedAt, demo: ble.demoMode)
@@ -545,11 +571,13 @@ struct FotoFinishApp: App {
             if fromPreviousHeat, let late = lateHeat {
                 if late.resultID == nil { lanes?.recordPrevious(saved, lane: late.id) }
                 results.setLane(late.id, name: lanes?.name(late.id), for: saved.id)
+                if let lanes { lanes.writeProtocol(lanes.previous, into: results) }
                 return
             }
             if let lane {
                 lanes?.record(saved, lane: lane)
                 results.setLane(lane, name: lanes?.name(lane), for: saved.id)
+                if let lanes { lanes.writeProtocol(lanes.lanes, into: results) }
                 return
             }
             if let fromQueue {
@@ -668,11 +696,17 @@ struct FotoFinishApp: App {
                 // Сообщение пульта могло прийти с опозданием (пульт хранит события, пока мост не на связи):
                 // старт, уже отмеченный датчиком, не перезаписываем — иначе финиш искал бы старт не там.
                 if session.onCourse.contains(where: { $0.bib == bib && $0.crossedAt != nil }) { return }
+                if BeamCheck.shared.on { return }
                 // Пульт 2.2 сообщает, сколько секунд назад был старт: момент — не приход сообщения (аудит 08.12.2026).
                 // Старт старше 3 ч (так долго на трассе не держим — см. загрузку трассы) не заводим: раньше старт
                 // старше часа становился «сейчас», и финиш искал его не там (находка 10.12.2026).
                 if let age, age > RaceSession.courseMaxAge { return }
+                let competition = CompetitionStore.shared.active != nil
+                // Глухая калитка: старт с кнопки пульта принимаем только после его подтверждения.
+                if session.dropsGateWave(competition: competition) { return }
+                session.takePultConfirmedWave()
                 session.started(bib, at: Date().addingTimeInterval(-(age ?? 0)), crossed: true)
+                session.holdStartGate(competition: competition)
             case .dnf(let bib):
                 guard session.onCourse.contains(where: { $0.bib == bib }) else { return }
                 // Пульт 2.3 шлёт «#u» за сошедшего не первым, когда тот станет первым у датчика; 2.2 — сразу.
@@ -715,6 +749,11 @@ struct FotoFinishApp: App {
                     athlete = match.bib
                     if match.guessed { note = RaceSession.guessNote }
                 }
+                let pultStart = athlete.flatMap { b in session.onCourse.first { $0.bib == b } }.map { $0.crossedAt ?? $0.startedAt }
+                let pultLane = session.variant == .parallel && athlete.flatMap { lanes?.waitingLane(bib: $0) } != nil
+                if BeamCheck.shared.on { return }
+                if results.parkFinish(line: result, at: now, variant: session.variant, hasLane: pultLane,
+                                      athlete: athlete, startedAt: pultStart) { return }
                 if let saved = results.addFromPult(result, athlete: athlete, mode: session.variant.title) {
                     if session.takeStrayFinish(saved.athlete) { note = note.map { $0 + "; " + RaceSession.strayNote } ?? RaceSession.strayNote }
                     if let note { results.flagBib(note, for: saved.id) }
@@ -728,6 +767,7 @@ struct FotoFinishApp: App {
                     if session.variant == .parallel, let b = saved.athlete, let lane = lanes?.waitingLane(bib: b) {
                         lanes?.record(saved, lane: lane)
                         results.setLane(lane, name: lanes?.name(lane), for: saved.id)
+                        if let lanes { lanes.writeProtocol(lanes.lanes, into: results) }
                     }
                     liveFinish(saved)
                 } else if session.variant != .shortTrack,   // круг уже отмечен по строке датчика
@@ -744,6 +784,14 @@ struct FotoFinishApp: App {
                    let right = results.items.prefix(20).first(where: { !$0.isFromBridgeLog && abs(($0.seconds ?? -1) - s) < 0.02 })?.athlete,
                    right != bib {
                     ble.pultCorrectFinish(was: bib, now: right)
+                }
+            case .countdownDone:
+                // Сигнал «СТАРТ» на пульте: следующая волна — старт с его кнопки.
+                session.notePultStartReady(competition: CompetitionStore.shared.active != nil)
+            case .command(let cmd):
+                // «Старт готов» пульта (#T), в том числе перед отсчётом. Установка времени (#t…) — не оно.
+                if StartGate.isPultReady(cmd) {
+                    session.notePultStartReady(competition: CompetitionStore.shared.active != nil)
                 }
             default:
                 break

@@ -92,7 +92,7 @@ struct TerminalView: View {
                         Button {
                             if let url = ble.exportLog() { share = ShareItem(items: [url]) }
                         } label: { Label("Поделиться журналом", systemImage: "square.and.arrow.up") }
-                        .disabled(ble.log.isEmpty)
+                        .disabled(!ble.hasSavedLog())
                         Button(role: .destructive) { ble.clearLog() } label: { Label("Очистить", systemImage: "trash") }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -144,5 +144,58 @@ struct TerminalView: View {
         case .info: return .secondary
         case .error: return .red
         }
+    }
+}
+
+/// «?» → «Журнал отчетов»: только дни, когда приложение запускалось.
+struct SessionReportsView: View {
+    @State private var days: [String] = []
+
+    var body: some View {
+        List {
+            if days.isEmpty {
+                Text("Журнал появится в день, когда приложение запускалось.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(days, id: \.self) { day in
+                    NavigationLink(SessionLog.title(day)) {
+                        SessionReportDayView(day: day)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Журнал отчетов")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { days = SessionLog.documents().days() }
+    }
+}
+
+struct SessionReportDayView: View {
+    let day: String
+    @State private var share: ShareItem?
+
+    var body: some View {
+        ScrollView {
+            Text(SessionLog.documents().text(day: day))
+                .font(.caption.monospaced())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding()
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle(SessionLog.title(day))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    if let url = SessionLog.documents().export(day: day) {
+                        share = ShareItem(items: [url])
+                    }
+                } label: {
+                    Label("Поделиться", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
+        .sheet(item: $share) { ShareSheet(items: $0.items) }
     }
 }

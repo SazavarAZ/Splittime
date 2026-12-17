@@ -441,6 +441,7 @@ struct ModeControls: View {
             BigButton(title: "Старт готов",
                       subtitle: ble.pultHoldsSensor ? "стартом управляет пульт" : "Sync · #T",
                       systemImage: "flag.checkered", color: Theme.best) {
+                session.releaseStartGate()
                 if variant == .parallel { heat.newHeat(); heat.markStart(demo: ble.demoMode) }   // новый заезд: дорожки ждут финиш
                 ble.send(Cmd.sync)
             }
