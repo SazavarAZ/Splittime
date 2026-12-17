@@ -396,7 +396,10 @@ struct FotoFinishApp: App {
             // трассы, ни пробного заезда (аудит 07.12.2026).
             if results.checkNumLine(line) { return }
             // Проверка луча: пересечение пищит и на экран, в протокол не пишется, номер не расходуется.
-            if BeamCheck.shared.absorb(line) { return }
+            if BeamCheck.shared.absorb(line) {
+                if case .finish = SensorReply.parse(line) { BeamCheck.shared.armLater(ble) }
+                return
+            }
             // Пробный заезд: его старт и финиш — только на экране «Пробный заезд», не в протокол.
             if TrialRun.shared.consume(line) { return }
             let reply = SensorReply.parse(line)

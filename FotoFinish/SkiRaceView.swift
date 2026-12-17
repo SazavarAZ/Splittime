@@ -210,6 +210,8 @@ struct SkiRaceView: View {
                     if !ble.demoMode, !ble.status.isReady, !sessionOpen { showWizard = true }
                 }
             }
+            // Тренировка пошла (и продолжилась сама) — карточки проверки на экране нет, а она глотала бы старты и финиши.
+            .onChange(of: sessionOpen) { open in if open { BeamCheck.shared.close() } }
             .sheet(isPresented: $showParentsQR) { ParentsQRView() }
             .sheet(isPresented: $showBibScanner) {
                 BibScannerView(known: Set(roster.active.athletes.map(\.bib)), name: { roster.name($0) }) { n in

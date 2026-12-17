@@ -135,30 +135,103 @@ enum HeatGap {
 // MARK: - Проверка луча
 
 /// До старта: пересечение пищит и показывает, что луч жив. В протокол не пишется, номер не расходуется.
+/// Датчик сообщает о пересечении только взведённым: до «старт готов» (#T) луч выключен. Раньше кнопка меняла лишь
+/// флаг в приложении, датчик молчал, и проверка не показывала ничего (17.12.2026).
 final class BeamCheck: ObservableObject {
     static let shared = BeamCheck()
+
+    /// Какого пересечения ждём.
+    enum Waiting: Equatable { case start, finish }
 
     @Published var on = false
     @Published private(set) var lastHit: Date?
     @Published private(set) var hits = 0
+    @Published private(set) var waiting: Waiting = .start
+    /// Датчик ответил «Invalid action» — не взведён.
+    @Published private(set) var refused = false
+    /// Отложенный взвод чужой (проверку закрыли или начали заново) — не выполняем.
+    private var round = 0
 
-    func close() { on = false }
+    /// Почему проверку сейчас начать нельзя: взвод сбил бы чужой старт или до датчика не дойдёт.
+    static func blocked(connected: Bool, observer: Bool, watching: Bool, riders: Bool, pultBusy: Bool, sensorBusy: Bool) -> String? {
+        if observer { return "Луч проверяет телефон оператора" }
+        if watching { return "Роль «Я смотрю»: на датчик ничего не отправляется" }
+        if !connected { return "Нет связи с датчиком — проверить луч нельзя" }
+        if riders { return "На трассе спортсмены — дождитесь финиша" }
+        if pultBusy { return "Пульт ведёт старты" }
+        if sensorBusy { return "Датчик занят: проверка радио, часы или смена режима" }
+        return nil
+    }
+
+    func begin(_ ble: BLEManager) {
+        hits = 0
+        lastHit = nil
+        on = true
+        arm(ble)
+        ble.note("проверка луча: датчик взведён — пересеките стартовый луч")
+    }
+
+    /// № 999 — как у пробного заезда: по нему пересечения из журнала моста не станут результатами.
+    private func arm(_ ble: BLEManager) {
+        round += 1
+        waiting = .start
+        refused = false
+        ble.sendSequence([Cmd.athlete(TrialRun.bib), Cmd.sync])
+    }
+
+    /// Снова ждать стартовый луч: сброс, пауза (датчик после #c занят 2–3 с) и взвод.
+    func again(_ ble: BLEManager) {
+        guard on else { return }
+        ble.send(Cmd.reset)
+        armLater(ble)
+    }
+
+    /// После финиша датчик снова надо взвести, иначе следующее пересечение он не сообщит.
+    func armLater(_ ble: BLEManager) {
+        round += 1
+        waiting = .start
+        let mine = round
+        DispatchQueue.main.asyncAfter(deadline: .now() + BLEManager.clockSettle) { [weak self, weak ble] in
+            guard let self, let ble, self.on, self.round == mine, ble.canSendToSensor, !ble.pultHoldsSensor else { return }
+            self.arm(ble)
+        }
+    }
+
+    /// «Закончить»: датчик остался взведённым — сбрасываем, если им управляет этот телефон.
+    func finish(_ ble: BLEManager) {
+        guard on else { return }
+        close()
+        if ble.canSendToSensor, !ble.pultHoldsSensor { ble.send(Cmd.reset) }
+    }
+
+    /// Без команды датчику: начало тренировки и «СТАРТ» шлют свои.
+    func close() {
+        on = false
+        refused = false
+        waiting = .start
+        round += 1
+    }
 
     /// true — строка поглощена проверкой.
     @discardableResult
     func absorb(_ line: String, now: Date = Date()) -> Bool {
-        guard on, Self.isCrossing(line) else { return false }
+        guard on else { return false }
+        switch SensorReply.parse(line) {
+        case .start:
+            waiting = .finish
+        case .finish:
+            waiting = .start
+        case .invalidAction:
+            refused = true
+            return false
+        default:
+            return false
+        }
+        refused = false
         lastHit = now
         hits += 1
         AudioServicesPlaySystemSound(1052)
         return true
-    }
-
-    static func isCrossing(_ line: String) -> Bool {
-        switch SensorReply.parse(line) {
-        case .start, .finish: return true
-        default: return false
-        }
     }
 
     func status(now: Date = Date()) -> String {
@@ -168,15 +241,23 @@ final class BeamCheck: ObservableObject {
     }
 }
 
-/// Кнопка «Проверка луча» до старта дня. Пробный № 999 её не заменяет.
+/// Кнопка «Проверка луча» до старта дня. Пробный заезд её не заменяет.
 struct BeamCheckCard: View {
+    @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var session: RaceSession
     @ObservedObject private var check = BeamCheck.shared
+    @AppStorage(SessionRole.storageKey) private var roleRaw = ""
+
+    private var blocked: String? {
+        BeamCheck.blocked(connected: ble.demoMode || ble.canSendToSensor, observer: ble.isBridgeObserver,
+                          watching: roleRaw == SessionRole.watch.rawValue, riders: !session.onCourse.isEmpty,
+                          pultBusy: ble.pultHoldsSensor, sensorBusy: ble.radioBusy || ble.clockBusy || ble.sensorSwitching)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                check.on.toggle()
-                if check.on { Haptics.tap() }
+                if check.on { check.finish(ble) } else if blocked == nil { check.begin(ble) }
             } label: {
                 Label(check.on ? "Закончить проверку луча" : "Проверка луча", systemImage: "wave.3.right")
                     .font(.headline)
@@ -184,15 +265,30 @@ struct BeamCheckCard: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(check.on ? Theme.wait : Theme.accent)
+            .disabled(!check.on && blocked != nil)
             if check.on {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(check.status(now: context.date))
                         .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Theme.best)
+                        .foregroundStyle(check.hits > 0 ? Theme.best : Theme.wait)
                 }
-                Text(check.hits == 0 ? "Пересеките луч: будет звук, строка протокола не появится."
-                     : "Пересечений: \(check.hits). Номер не расходуется.")
+                if !ble.demoMode && !ble.canSendToSensor {
+                    warning("Связь с датчиком пропала")
+                } else if check.refused {
+                    warning("Датчик не принял взвод. Подождите полминуты и нажмите «Снова со старта»")
+                }
+                Text((check.waiting == .start ? "Пересеките стартовый луч или откройте калитку: будет звук."
+                                              : "Старт сработал. Теперь пересеките финишный луч.")
+                     + (check.hits > 0 ? " Пересечений: \(check.hits)." : "") + " В протокол не пишется.")
                     .font(.caption).foregroundStyle(Theme.secondary)
+                if check.waiting == .finish || check.refused {
+                    Button("Снова со старта") { check.again(ble) }
+                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.borderless)
+                        .disabled(blocked != nil)
+                }
+            } else if let why = blocked {
+                warning(why)
             } else {
                 Text("До старта: каждое пересечение пищит и показывает, что луч жив. В протокол не пишется.")
                     .font(.caption).foregroundStyle(Theme.secondary)
@@ -201,5 +297,10 @@ struct BeamCheckCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.card))
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote).foregroundStyle(Theme.wait)
     }
 }

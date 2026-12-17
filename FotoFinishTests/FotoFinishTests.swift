@@ -5699,6 +5699,49 @@ final class RaceJudgementTests: XCTestCase {
         XCTAssertFalse(check.on)
         XCTAssertFalse(check.absorb("Start 1"))
     }
+
+    /// 17.12.2026: кнопка меняла только флаг, датчик не взводился и о пересечениях молчал.
+    func testBeamCheckArmsSensor() {
+        let check = BeamCheck.shared
+        let ble = BLEManager()
+        ble.demoMode = true
+        check.begin(ble)
+        XCTAssertTrue(check.on)
+        XCTAssertEqual(check.hits, 0)
+        let armed = expectation(description: "#T ушла на датчик")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            XCTAssertEqual(ble.lastSensorCommand?.text, Cmd.sync)
+            armed.fulfill()
+        }
+        wait(for: [armed], timeout: 3)
+        XCTAssertFalse(check.absorb("Invalid action"))
+        XCTAssertTrue(check.refused)
+        XCTAssertTrue(check.absorb("Start 1"))
+        XCTAssertFalse(check.refused)
+        XCTAssertEqual(check.waiting, .finish)
+        XCTAssertTrue(check.absorb("Fin: 00-00-05-00"))
+        XCTAssertEqual(check.waiting, .start)
+        ble.demoMode = true   // новый BLEManager сам пошёл подключаться по Wi-Fi и вышел из демо
+        check.finish(ble)
+        XCTAssertFalse(check.on)
+        XCTAssertEqual(ble.lastSensorCommand?.text, Cmd.reset)
+        ble.demoMode = false
+    }
+
+    func testBeamCheckSaysWhyBlocked() {
+        func why(connected: Bool = true, observer: Bool = false, watching: Bool = false, riders: Bool = false,
+                 pult: Bool = false, busy: Bool = false) -> String? {
+            BeamCheck.blocked(connected: connected, observer: observer, watching: watching, riders: riders,
+                              pultBusy: pult, sensorBusy: busy)
+        }
+        XCTAssertNil(why())
+        XCTAssertNotNil(why(connected: false))
+        XCTAssertNotNil(why(observer: true))
+        XCTAssertNotNil(why(watching: true))
+        XCTAssertNotNil(why(riders: true))
+        XCTAssertNotNil(why(pult: true))
+        XCTAssertNotNil(why(busy: true))
+    }
 }
 
 final class SessionLogTests: XCTestCase {
