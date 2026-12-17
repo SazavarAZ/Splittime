@@ -2400,7 +2400,17 @@ private fun TrialStep(ui: UiState, vm: ConsoleViewModel, showArm: Boolean) {
     if (ui.trialBlock.isNotEmpty()) {
         Text(ui.trialBlock, color = RaceColors.wait, fontWeight = FontWeight.SemiBold)
     }
-    if (ui.trialText.isNotEmpty()) Text(ui.trialText, color = RaceColors.text, fontSize = 16.sp)
+    if (ui.trialWarning.isNotEmpty()) {
+        Text(ui.trialWarning, color = RaceColors.worst, fontSize = 16.sp)
+    }
+    if (ui.trialText.isNotEmpty()) {
+        val color = when (ui.trialOk) {
+            true -> RaceColors.best
+            false -> RaceColors.worst
+            null -> RaceColors.text
+        }
+        Text(ui.trialText, color = color, fontSize = 16.sp)
+    }
     val started = ui.trialRunningAt
     if (started != null) {
         val seconds = (now - started).coerceAtLeast(0) / 1000.0

@@ -20,19 +20,21 @@ class TrialRun {
     private var window: LongRange? = null
     private val texts = ArrayList<String>()
 
+    /** Старт пришёл раньше, чем его просили дать. */
+    var startedEarly = false
+        private set
+
+    /** Когда взвели; null — старт не проверяем (в демо он приходит сам через секунду). */
+    private var armedAt: Long? = null
+
     val isActive: Boolean
         get() = phase is Phase.Armed || phase is Phase.Running
 
-    fun arm() {
+    /** Взвести: окно и проверка раннего старта — от заданного момента. */
+    fun armAt(now: Long, demo: Boolean = false) {
         texts.clear()
-        val start = System.currentTimeMillis()
-        window = start..start + 600_000
-        phase = Phase.Armed
-    }
-
-    /** Для тестов: окно от заданного момента. */
-    fun armAt(now: Long) {
-        texts.clear()
+        startedEarly = false
+        armedAt = if (demo) null else now
         window = now..now + 600_000
         phase = Phase.Armed
     }
@@ -57,6 +59,9 @@ class TrialRun {
         return when (val reply = SensorReply.parse(line)) {
             is SensorReply.Start -> {
                 texts += line
+                // Повторная строка «Start» решение не меняет: важен первый старт.
+                val armed = armedAt
+                if (phase is Phase.Armed && armed != null) startedEarly = now - armed < EARLY_START_MS
                 phase = Phase.Running(now)
                 true
             }
@@ -108,10 +113,19 @@ class TrialRun {
         const val BIB = 999
         const val SUSPICIOUS_SECONDS = 1.0
 
-        fun verdict(seconds: Double): Pair<Boolean, String> {
+        /**
+         * Старт раньше этого срока после «Взвести старт» подозрителен: луч мог сработать сам.
+         * Не секунда: #T уходит через 0,4 с, потом датчик сверяется с финишем и лишь тогда включает луч, а об этом не сообщает.
+         */
+        const val EARLY_START_MS = 5_000L
+        const val EARLY_START_TEXT = "Старт пришёл раньше 5 секунд после взвода. Если луч никто не пересекал и калитку не открывали, старт сработал сам: выровняйте стартовый датчик и отражатель, уберите флажки и ветки из луча. Затем повторите пробный заезд"
+
+        fun verdict(seconds: Double, startedEarly: Boolean = false): Pair<Boolean, String> {
             if (seconds < SUSPICIOUS_SECONDS) {
-                return false to "Слишком быстро: финишный луч сработал сам. Выровняйте финишный датчик и отражатель (Sync 3 с), уберите флажки и ветки из луча"
+                val finish = "Слишком быстро: финишный луч сработал сам. Выровняйте финишный датчик и отражатель (Sync 3 с), уберите флажки и ветки из луча"
+                return false to if (startedEarly) "$finish. $EARLY_START_TEXT" else finish
             }
+            if (startedEarly) return false to EARLY_START_TEXT
             return true to "Цепочка работает: старт, радио и финиш. Можно начинать тренировку"
         }
 
@@ -140,7 +154,7 @@ class TrialRun {
          * Шаг экрана «Пробный заезд», как `stepView` на iPhone.
          * Пока старт засчитан, [Step.clock] — секунды с десятой. Кнопка взвода скрыта.
          */
-        fun step(phase: Phase, now: Long, blocked: String?, demo: Boolean): Step {
+        fun step(phase: Phase, now: Long, blocked: String?, demo: Boolean, startedEarly: Boolean = false): Step {
             val waiting = phase is Phase.Idle || phase is Phase.Failed || phase is Phase.Done
             val block = if (waiting) blocked.orEmpty() else ""
             return when (phase) {
@@ -163,7 +177,7 @@ class TrialRun {
                     demoFinish = false,
                 )
                 Phase.Armed -> Step(
-                    message = "Откройте калитку или пересеките стартовый луч",
+                    message = "Подождите 5 секунд у датчика, луч не пересекайте. Затем откройте калитку или пересеките стартовый луч",
                     block = "",
                     clock = null,
                     armTitle = "",
@@ -173,6 +187,7 @@ class TrialRun {
                 )
                 is Phase.Running -> Step(
                     message = "Старт засчитан. Пересеките финишный луч",
+                    warning = if (startedEarly) EARLY_START_TEXT else "",
                     block = "",
                     clock = String.format(Locale.US, "%.1f", ((now - phase.at).coerceAtLeast(0)) / 1000.0),
                     armTitle = "",
@@ -181,7 +196,7 @@ class TrialRun {
                     demoFinish = demo,
                 )
                 is Phase.Done -> {
-                    val verdict = verdict(phase.seconds)
+                    val verdict = verdict(phase.seconds, startedEarly)
                     Step(
                         message = String.format(Locale.US, "%.2f с. %s", phase.seconds, verdict.second),
                         block = block,
@@ -190,6 +205,7 @@ class TrialRun {
                         canArm = block.isEmpty(),
                         canCancel = false,
                         demoFinish = false,
+                        ok = verdict.first,
                     )
                 }
             }
@@ -204,5 +220,9 @@ class TrialRun {
         val canArm: Boolean,
         val canCancel: Boolean,
         val demoFinish: Boolean,
+        /** Предупреждение, пока заезд ещё идёт. */
+        val warning: String = "",
+        /** Вывод по заезду; null — заезд не закончен. */
+        val ok: Boolean? = null,
     )
 }

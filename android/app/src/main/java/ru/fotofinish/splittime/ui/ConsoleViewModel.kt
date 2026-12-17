@@ -217,6 +217,8 @@ data class UiState(
     val draftGender: String = "М",
     val trialText: String = "",
     val trialBlock: String = "",
+    val trialWarning: String = "",
+    val trialOk: Boolean? = null,
     val trialRunningAt: Long? = null,
     val trialArmTitle: String = "",
     val trialCanArm: Boolean = false,
@@ -2095,6 +2097,8 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             draftGender = screenText(draftGender),
             trialText = screenText(trial.message),
             trialBlock = screenText(trial.block),
+            trialWarning = screenText(trial.warning),
+            trialOk = trial.ok,
             trialRunningAt = (console.trial.phase as? TrialRun.Phase.Running)?.at,
             trialArmTitle = screenText(trial.armTitle),
             trialCanArm = trial.canArm,
@@ -3033,7 +3037,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             return
         }
-        console.trial.armAt(System.currentTimeMillis())
+        console.trial.armAt(System.currentTimeMillis(), console.demo)
         sendSequence(console.trial.commands())
         publish()
     }
@@ -3056,7 +3060,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private fun trialStep(): TrialRun.Step = TrialRun.step(
-        console.trial.phase, System.currentTimeMillis(), trialBlocked(), console.demo,
+        console.trial.phase, System.currentTimeMillis(), trialBlocked(), console.demo, console.trial.startedEarly,
     )
 
     fun cancelTrial() {

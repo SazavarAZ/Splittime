@@ -95,6 +95,34 @@ class DayGapTest {
         assertTrue(c.results.isEmpty())
     }
 
+    /** Стартовый луч сработал сам: время пошло сразу после взвода, финиш — по пересечению (17.12.2026). */
+    @Test
+    fun trialRunWarnsAboutSelfTriggeredStart() {
+        fun run(delay: Long, demo: Boolean = false) = TrialRun().apply {
+            armAt(1_000, demo)
+            assertTrue(consume("Start 1: 26/12/17 10-00-00", 1_000 + delay))
+        }
+        assertTrue(run(600).startedEarly)
+        assertTrue(run(3_000).startedEarly)
+        assertFalse(run(5_000).startedEarly)
+        assertFalse(run(1_400, demo = true).startedEarly)
+        val t = run(600)
+        assertTrue(t.consume("Start 1: 26/12/17 10-00-00", 9_000))
+        assertTrue(t.startedEarly)
+        assertEquals(TrialRun.EARLY_START_TEXT, TrialRun.step(t.phase, 9_500, null, false, t.startedEarly).warning)
+        assertTrue(t.consume("Fin: 00-00-12-00", 13_000))
+        val bad = TrialRun.step(t.phase, 13_000, null, false, t.startedEarly)
+        assertEquals(false, bad.ok)
+        assertEquals("12.00 с. " + TrialRun.EARLY_START_TEXT, bad.message)
+        val late = run(6_000)
+        assertTrue(late.consume("Fin: 00-00-12-00", 19_000))
+        assertEquals(true, TrialRun.step(late.phase, 19_000, null, false, late.startedEarly).ok)
+        val both = TrialRun.verdict(0.25, true).second
+        assertTrue(both.contains("финишный луч") && both.contains(TrialRun.EARLY_START_TEXT))
+        t.armAt(20_000)
+        assertFalse(t.startedEarly)
+    }
+
     @Test
     fun demoTrialStartOpensTheGateWithoutABridge() {
         assertEquals(DemoSensor.Kind.SYNC, DemoSensor.kind("#T"))
