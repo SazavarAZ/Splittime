@@ -192,6 +192,8 @@ final class ParallelHeat: ObservableObject {
     func recordPrevious(_ result: RaceResult, lane: Int) {
         guard let i = previous.firstIndex(where: { $0.id == lane }) else { return }
         previous[i].resultID = result.id
+        previous[i].seconds = TimeParser.seconds(from: result.text)
+        previous[i].text = result.text
     }
 
     /// У дорожки в этом заезде уже есть результат.
@@ -298,6 +300,23 @@ final class ParallelHeat: ObservableObject {
         return out
     }
 
+    /// «дорожка 1 быстрее на 0,32», когда время есть хотя бы у двух дорожек.
+    func cardGapLine(of source: [Lane]? = nil) -> String? {
+        HeatGap.cardLine(clocks(source ?? lanes))
+    }
+
+    /// В протокол: оба времени и разница. Пока времени одно — пометку снимаем.
+    func writeProtocol(_ source: [Lane], into results: ResultsStore) {
+        let line = HeatGap.protocolLine(clocks(source))
+        results.setHeatNotes(source.compactMap { lane in lane.resultID.map { ($0, line) } })
+    }
+
+    private func clocks(_ source: [Lane]) -> [LaneClock] {
+        source.compactMap { lane in
+            lane.seconds.map { LaneClock(lane: lane.id, name: name(lane.id), seconds: $0) }
+        }
+    }
+
     /// Место в заезде (1 — лучший) и отставание от лучшего.
     func place(lane: Int) -> (place: Int, gap: Double)? {
         let times = lanes.compactMap(\.seconds).sorted()
@@ -331,6 +350,12 @@ struct ParallelLanesCard: View {
                 }
                 .pickerStyle(.segmented)
                 ForEach(heat.lanes) { lane in laneRow(lane) }
+                if let gap = heat.cardGapLine() {
+                    Text(gap)
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(Theme.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Toggle("Все датчики на финише", isOn: $heat.allOnFinish)
                     .font(.footnote)
                 HStack(spacing: 10) {
@@ -373,6 +398,7 @@ struct ParallelLanesCard: View {
                             results.setAthlete(m.bib, for: m.id)
                             results.setLane(m.lane, name: heat.name(m.lane), for: m.id)
                         }
+                        heat.writeProtocol(heat.lanes, into: results)
                     }
                     moveLane = nil
                 }

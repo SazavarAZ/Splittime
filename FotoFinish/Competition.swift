@@ -443,6 +443,8 @@ struct CompetitionSetupView: View {
                 }
                 if embedded {
                     Section {
+                        BeamCheckCard()
+                            .listRowBackground(Color.clear)
                         Button { start() } label: {
                             Label("Начать соревнование", systemImage: "flag.checkered")
                                 .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -483,6 +485,7 @@ struct CompetitionSetupView: View {
 
     private func start() {
         guard !SessionRole.isWatching else { return }
+        BeamCheck.shared.close()
         var c = Competition(name: name.trimmingCharacters(in: .whitespaces),
                             attempts: knockout == nil ? max(2, attempts) : attempts,
                             reverseTop: reverseTop, startList: startList, dnfContinue: dnfContinue)

@@ -74,6 +74,20 @@ enum Cmd {
 
     static func group(_ n: Int) -> String { "#!" + pad(n, 4) }
     static func sensorId(_ x: Int, of y: Int) -> String { "#i\(x)-\(y)" }
+    /// Сколько ждать после команды, прежде чем слать следующую. После смены номера (#i) датчик ещё 2 с отвечает на #f
+    /// «Invalid action», через 4 с принимает; после «Сброса» занят 2–3 с (живой датчик, прошивка 3.3, 20.12.2026).
+    static func pauseAfter(_ command: String) -> TimeInterval {
+        if command.hasPrefix("#i") { return 4.5 }
+        return command == reset ? 3 : 0.4
+    }
+    /// Через сколько секунд после начала уйдёт каждая команда пачки.
+    static func offsets(_ commands: [String], interval: TimeInterval = 0.4) -> [TimeInterval] {
+        var at: TimeInterval = 0
+        return commands.map { c in defer { at += max(interval, pauseAfter(c)) }; return at }
+    }
+    /// За сколько уйдёт вся пачка.
+    static func span(_ commands: [String]) -> TimeInterval { offsets(commands).last ?? 0 }
+
     static func board(_ present: Bool) -> String { present ? "#b1" : "#b0" }
     static func width(_ cm: Int) -> String { "#w" + pad(cm, 3) }
     static func mode(_ m: TimerMode) -> String { "#f" + pad(m.rawValue, 2) }

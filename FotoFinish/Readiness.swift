@@ -153,8 +153,8 @@ enum Readiness {
                 : SessionRole.isWatching ? "роль «Я смотрю»"
                 : !ble.canSendToSensor ? "команды датчику даёт телефон оператора" : nil
             list.append(sensorModeCheck(c, variant: variant, courseEmpty: courseEmpty, blockedBy: blockedBy) {
-                ble.sendSequence(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total))
-                ble.assumeSensorMode(variant.timerMode.rawValue)   // и через 3 с перечитать настройки датчика
+                // Сброс, режим и через 3 с после них — перечитать настройки датчика.
+                ble.applySensorMode(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total), mode: variant.timerMode.rawValue)
             })
             // Табло: в датчике должно быть то же, что в настройке, иначе финиш теряется или табло пустое.
             let want = ScoreboardPlace.stored()

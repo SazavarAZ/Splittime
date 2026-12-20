@@ -147,12 +147,14 @@ final class RaceSession: ObservableObject {
     /// Есть взведённый, кто ещё не пересёк калитку (ему достанется строка старта).
     var hasWaitingStarter: Bool { onCourse.contains { $0.crossedAt == nil && $0.passedOver != true } }
 
-    func sensorStarted(at date: Date = Date()) {
+    /// true — взмах открыл номер (кто-то из взведённых ушёл). false — пересечение ничьё или взведённых нет.
+    @discardableResult
+    func sensorStarted(at date: Date = Date()) -> Bool {
         // Старт отменили, а калитка осталась взведённой (сброс оборвал бы едущих): пересечение — ничьё.
         if gateArmedForNobody {
             gateArmedForNobody = false
             strayStart = (date, Set(onCourse.filter { $0.crossedAt != nil }.map(\.bib)))
-            return
+            return false
         }
         // Обойдённый следующим «СТАРТ» уже не стартует — старт ему не отдаём (раньше доставался «соседу»).
         // Старт — последнего взведённого ДО момента пересечения (с запасом 1 с на часы датчика): строка старта,
@@ -161,9 +163,42 @@ final class RaceSession: ObservableObject {
         // Взведённых до пересечения нет (часы датчика сбились) — как раньше, последний взведённый.
         let waiting: (Starter) -> Bool = { $0.crossedAt == nil && $0.passedOver != true }
         guard let i = onCourse.lastIndex(where: { waiting($0) && $0.startedAt <= date.addingTimeInterval(1) })
-                ?? onCourse.lastIndex(where: waiting) else { return }
+                ?? onCourse.lastIndex(where: waiting) else { return false }
         markCrossed(i, at: date)
         lastStartAt = date
+        return true
+    }
+
+    /// Соревнование, лыжи: после принятого старта канал глухой. Следующий взмах номер не открывает,
+    /// пока стартер не нажмёт «Старт готов» или пульт не подтвердит старт своей кнопкой. В тренировке не взводится.
+    @Published private(set) var startGateOpen = false
+    /// Пульт прислал «Старт готов» или сигнал «СТАРТ»: следующая волна — старт с его кнопки.
+    @Published private(set) var pultStartConfirmed = false
+
+    func holdStartGate(competition: Bool) {
+        guard StartGate.shouldHold(competition: competition, ski: variant == .ski) else { return }
+        startGateOpen = true
+        pultStartConfirmed = false
+    }
+
+    /// Подтверждение пульта в соревновании на лыжах, пока калитка глухая. В тренировке флаг не ставится.
+    func notePultStartReady(competition: Bool) {
+        guard startGateOpen, StartGate.shouldHold(competition: competition, ski: variant == .ski) else { return }
+        pultStartConfirmed = true
+    }
+
+    /// Волна, которую пустило подтверждение пульта, подтверждение расходует.
+    func takePultConfirmedWave() { pultStartConfirmed = false }
+
+    /// «Старт готов» на телефоне снова взводит канал.
+    func releaseStartGate() {
+        startGateOpen = false
+        pultStartConfirmed = false
+    }
+
+    func dropsGateWave(competition: Bool) -> Bool {
+        StartGate.dropsWave(open: startGateOpen, competition: competition, ski: variant == .ski,
+                            pultConfirmed: pultStartConfirmed)
     }
 
     /// Старт отменили за 5 секунд, но сброс датчику не ушёл (на трассе едут другие): калитка взведена ни для кого.
@@ -217,12 +252,15 @@ final class RaceSession: ObservableObject {
     /// этот номер заводится на трассе со временем пересечения, и финиш из журнала находит его по времени.
     /// Раньше такой финиш приходил без номера (аудит «после обрыва», 08.12.2026).
     func lateSensorStart(number: Int?, at date: Date, journalBib: Int? = nil) {
-        if variant == .turn, let number, takeDisownedStart(number, at: date) { return }
+        if variant == .turn, let number, takeDisownedStart(journalBib ?? number, at: date) { return }
         if variant == .turn, let number {
             // Последовательный старт: номер — из строки датчика; спортсмена взвели раньше, он на своём месте.
             // Номера нет на трассе — заводим, только если и запись журнала говорит тот же номер: одной строке
             // датчика без взведённого не верим (случайное пересечение калитки, прогон 26–27.11).
-            if !stampWaitingTurn(number, at: date), let jb = journalBib {
+            // Номер записи журнала («#n») надёжнее числа в «Start N»: оно бывает счётчиком (20.12.2026).
+            let own = journalBib.flatMap { jb in onCourse.contains { $0.bib == jb && $0.crossedAt == nil } ? jb : nil }
+                ?? turnBib(number, at: date)
+            if !(own.map { stampWaitingTurn($0, at: date) } ?? false), let jb = journalBib {
                 // Номер записи журнала — тот, кого взвёл мост («#n»): ему и верим, даже если номер в строке датчика
                 // другой (находка 10.12.2026: старт из журнала номер не заводил). Одной строке датчика без записи —
                 // нет (случайное пересечение калитки, прогон 26–27.11).
@@ -260,6 +298,31 @@ final class RaceSession: ObservableObject {
     /// Ставим время пересечения на его месте, как журнал моста. В конец очереди не переносим и номер
     /// в стартовом блоке не меняем: иначе финиш без совпадения по времени достаётся другому, а номер
     /// из старт-листа затирается. Номера нет в очереди — не заводим (одной строке без взведённого не верим).
+    /// Номер в «Start N» последовательного старта — не всегда спортсмен: прошивка 3.3 после «#n005» и «#n006» оба раза
+    /// прислала «Start 1», а открытую без взвода калитку посчитала как «Start 2» (живой датчик, 20.12.2026).
+    /// Верим ему, пока он совпадает с кем-то из ждущих; иначе ушёл тот, кого взвели последним. nil — старт ничей.
+    /// `observer` — взводят не с этого телефона (ведущий или пульт): его «СТАРТ» мог не дойти, и ждущих здесь нет.
+    func turnBib(_ number: Int, at date: Date, pultGate: Int? = nil, pultQueue: [Int] = [], observer: Bool = false) -> Int? {
+        let waiting: (Starter) -> Bool = { $0.crossedAt == nil && $0.passedOver != true }
+        guard let armed = onCourse.last(where: { waiting($0) && $0.startedAt <= date.addingTimeInterval(1) })
+                ?? onCourse.last(where: waiting) else {
+            if let disownedArm { return disownedArm }
+            // Номер из очереди пульта надёжнее его «ждёт калитку»: тот мог уже уйти, а сообщение об этом опоздать.
+            if pultQueue.contains(number) { return number }
+            if let pultGate, !onCourse.contains(where: { $0.bib == pultGate && $0.crossedAt != nil }) { return pultGate }
+            return observer && !turnNumberIsNotBib ? number : nil
+        }
+        if !turnNumberIsNotBib, onCourse.contains(where: { $0.bib == number && $0.crossedAt == nil }) { return number }
+        turnNumberIsNotBib = true
+        return armed.bib
+    }
+    private var turnNumberIsNotBib = false
+
+    /// Калитку или луч прошли без «СТАРТ»: датчик ведёт лишнего, финиши едущих — на проверку.
+    func noteStrayStart(at date: Date) {
+        strayStart = (date, Set(onCourse.filter { $0.crossedAt != nil }.map(\.bib)))
+    }
+
     func liveTurnStart(_ number: Int, at date: Date) {
         guard stampWaitingTurn(number, at: date) else { return }
         // Интервал старта — от настоящего пересечения, но опоздавшая строка более раннего старта его не откатывает.
@@ -761,5 +824,7 @@ final class RaceSession: ObservableObject {
         recentlyRemoved.removeAll()
         strayStart = nil
         gateArmedForNobody = false
+        startGateOpen = false
+        pultStartConfirmed = false
     }
 }

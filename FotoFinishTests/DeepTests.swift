@@ -616,3 +616,68 @@ final class ModeEdgeTests: XCTestCase {
         XCTAssertTrue(lanes.laneIsFromSensor(line: "Fin2: 00-00-31-48") || lanes.laneIsFromSensor(line: "Fin1: 00-00-31-48"))
     }
 }
+
+/// Строки живого датчика (прошивка 3.3), прогон всех режимов на мосту с калиткой 20.12.2026.
+final class LiveSensorTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    private func session(_ v: RaceVariant) -> RaceSession {
+        let s = RaceSession(defaults: UserDefaults(suiteName: "live-\(UUID().uuidString)")!)
+        s.clearCourse(); s.variant = v
+        return s
+    }
+    private func store() -> ResultsStore {
+        ResultsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("live-\(UUID().uuidString).json"),
+                     defaults: UserDefaults(suiteName: "live-\(UUID().uuidString)")!)
+    }
+
+    // «Sum: 00:00:52:08» записывался как 52.00.
+    func testShuttleSumKeepsHundredths() {
+        XCTAssertEqual(TimeParser.seconds(from: "Sum: 00:00:52:08") ?? 0, 52.08, accuracy: 0.0001)
+        XCTAssertEqual(TimeParser.seconds(from: "1:02,50") ?? 0, 62.5, accuracy: 0.0001)
+        XCTAssertEqual(TimeParser.seconds(from: "31.48") ?? 0, 31.48, accuracy: 0.0001)
+    }
+
+    // Параллельный старт: финиш дорожки приходит только строкой «Num 1 Res» — он терялся как сверка.
+    func testParallelFinishComesOnlyAsNumLine() {
+        let st = store()
+        XCTAssertEqual(st.parallelNumFinish("Num 1 Res: 00:00:05:95", seen: []), "Res: 00:00:05:95")
+        XCTAssertEqual(st.parallelNumFinish("Num 2 Res: 00:00:05:95", seen: [("Num 1 Res: 00:00:05:95", Date(), UUID())]),
+                       "Res: 00:00:05:95")                                       // вторая дорожка с тем же временем
+        XCTAssertNil(st.parallelNumFinish("Num 1 Res: 00:00:05:95", seen: [("Num 1 Res: 00:00:05:95", Date(), UUID())]))
+        XCTAssertNil(st.parallelNumFinish("Fin: 00-00-05-95", seen: []))
+        st.consider("Fin: 00-00-05-95", athlete: 1, mode: "m", lastCommand: nil)
+        XCTAssertNil(st.parallelNumFinish("Num 1 Fin: 00-00-05-95", seen: []))     // время уже пришло обычной строкой
+    }
+
+    // Последовательный старт: после «#n005» и «#n006» датчик оба раза прислал «Start 1».
+    func testTurnStartNumberIsNotTheBib() {
+        let s = session(.turn)
+        s.started(5, at: t0)
+        if let b = s.turnBib(1, at: t0 + 5) { s.liveTurnStart(b, at: t0 + 5) }
+        s.started(6, at: t0 + 10)
+        if let b = s.turnBib(1, at: t0 + 15) { s.liveTurnStart(b, at: t0 + 15) }
+        XCTAssertEqual(s.onCourse.map(\.bib), [5, 6])
+        XCTAssertTrue(s.onCourse.allSatisfy { $0.crossedAt != nil })
+    }
+
+    // Калитку открыли без взвода: «Start 2», «Start 3» — ничьи; с пультом номер из его очереди — его.
+    func testTurnGateWithoutArming() {
+        let s = session(.turn)
+        s.started(7, at: t0)
+        if let b = s.turnBib(1, at: t0 + 5) { s.liveTurnStart(b, at: t0 + 5) }
+        XCTAssertNil(s.turnBib(2, at: t0 + 60))
+        XCTAssertNil(s.turnBib(3, at: t0 + 70))
+        s.noteStrayStart(at: t0 + 70)
+        XCTAssertEqual(s.strayStart?.riders, [7])
+        let p = session(.turn)
+        XCTAssertEqual(p.turnBib(4, at: t0, pultQueue: [4, 5]), 4)
+        XCTAssertEqual(p.turnBib(4, at: t0, observer: true), 4)
+    }
+
+    // После «#i» датчик 2 с отвергал «#f» — режим шорт-трека не включался.
+    func testSensorGetsTimeToChangeItsNumber() {
+        XCTAssertEqual(Cmd.offsets(["#i1-1", "#f02", "#ah"]), [0, 4.5, 4.9])
+        XCTAssertEqual(Cmd.offsets(["#n005", "#T"]), [0, 0.4])
+        XCTAssertEqual(Cmd.span([Cmd.reset, "#f03", "#ah"]), 3.4, accuracy: 0.001)
+    }
+}

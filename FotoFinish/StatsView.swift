@@ -4,6 +4,7 @@ import Charts
 /// Вкладка «Статистика»: итоги тренировки по дню и виду гонки.
 struct StatsView: View {
     @EnvironmentObject var results: ResultsStore
+    @EnvironmentObject var session: RaceSession
     @Environment(\.dismiss) private var dismiss
     /// Открыть сразу на текущей тренировке (кнопка «Статистика» на экране старта).
     private let initialCurrent: Bool
@@ -357,6 +358,23 @@ struct StatsView: View {
                         if remote == nil && results.hasDemo && !watching {
                             Button("Удалить демо-результаты", role: .destructive) { results.removeDemo() }
                                 .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    let heatNotes = Array(Set(stats.results.compactMap(\.heatNote))).sorted()
+                    if !heatNotes.isEmpty {
+                        Card {
+                            VStack(alignment: .leading, spacing: 6) {
+                                SectionLabel("Заезды")
+                                ForEach(heatNotes, id: \.self) { Text($0).font(.subheadline.monospacedDigit()) }
+                            }
+                        }
+                    }
+                    if remote == nil, !results.uncounted.isEmpty {
+                        Card {
+                            VStack(alignment: .leading, spacing: 8) {
+                                SectionLabel("Не в зачёт")
+                                UncountedTape(mode: mode ?? session.variant.title)
+                            }
                         }
                     }
                     // Ненужный протокол (пробный день, демо, ошибочная тренировка) — удалить целиком, с подтверждением.

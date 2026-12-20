@@ -5524,3 +5524,267 @@ final class R91Tests: XCTestCase {
         XCTAssertEqual(re.sensorHead, 2)
     }
 }
+
+/// Пять правок 15.12.2026: глухая калитка, «Не в зачёт», проверка луча, обмен номерами, разница дорожек.
+final class RaceJudgementTests: XCTestCase {
+    private func store() -> ResultsStore {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return ResultsStore(fileURL: url, defaults: UserDefaults(suiteName: "judge-\(UUID().uuidString)")!)
+    }
+
+    private func session() -> RaceSession {
+        RaceSession(defaults: UserDefaults(suiteName: "judge-s-\(UUID().uuidString)")!)
+    }
+
+    func testDeafGateOnlyInSkiCompetition() {
+        let s = session()
+        s.variant = .ski
+        s.holdStartGate(competition: false)
+        XCTAssertFalse(s.startGateOpen)
+        s.variant = .parallel
+        s.holdStartGate(competition: true)
+        XCTAssertFalse(s.startGateOpen)
+        s.variant = .ski
+        // Пульт подключён — калитка всё равно глухая, пока он не подтвердит старт.
+        s.holdStartGate(competition: true)
+        XCTAssertTrue(s.startGateOpen)
+        XCTAssertTrue(s.dropsGateWave(competition: true))
+        XCTAssertFalse(s.dropsGateWave(competition: false))
+        s.notePultStartReady(competition: false)
+        XCTAssertFalse(s.pultStartConfirmed)
+        s.notePultStartReady(competition: true)
+        XCTAssertTrue(s.pultStartConfirmed)
+        XCTAssertFalse(s.dropsGateWave(competition: true))
+        s.takePultConfirmedWave()
+        XCTAssertTrue(s.dropsGateWave(competition: true))
+        s.variant = .timeTrial
+        XCTAssertFalse(s.dropsGateWave(competition: true))
+        s.variant = .ski
+        s.releaseStartGate()
+        XCTAssertFalse(s.startGateOpen)
+        XCTAssertFalse(s.pultStartConfirmed)
+        XCTAssertFalse(s.dropsGateWave(competition: true))
+        s.holdStartGate(competition: true)
+        s.notePultStartReady(competition: true)
+        s.clearCourse()
+        XCTAssertFalse(s.startGateOpen)
+        XCTAssertFalse(s.pultStartConfirmed)
+        XCTAssertTrue(StartGate.isPultReady("#T"))
+        XCTAssertTrue(StartGate.isPultReady("  #T  "))
+        XCTAssertFalse(StartGate.isPultReady("#t12.30.00"))
+        XCTAssertFalse(StartGate.isPultReady("#n013"))
+    }
+
+    func testSensorStartedReportsWhetherANumberOpened() {
+        let s = session()
+        XCTAssertFalse(s.sensorStarted())
+        s.started(4)
+        XCTAssertTrue(s.sensorStarted())
+        XCTAssertFalse(s.sensorStarted())
+        s.started(5)
+        s.gateArmedForNobody = true
+        XCTAssertFalse(s.sensorStarted())
+    }
+
+    func testUncountedWindowIsFiveSeconds() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func kind(_ variant: RaceVariant, _ gap: TimeInterval, lane: Bool = false, timed: Bool = false, same: Bool = false) -> UncountedKind {
+            UncountedBlock.decide(variant: variant, hasLane: lane, at: t0.addingTimeInterval(gap), lastValid: t0,
+                                  alreadyTimed: timed, sameFinish: same)
+        }
+        XCTAssertEqual(kind(.ski, 4), .blocked)
+        XCTAssertEqual(kind(.ski, 4.999), .blocked)
+        XCTAssertEqual(kind(.ski, 5), .accept)
+        XCTAssertEqual(kind(.timeTrial, 1), .blocked)
+        XCTAssertEqual(kind(.turn, 2), .blocked)
+        XCTAssertEqual(kind(.shuttle, 1), .accept)
+        XCTAssertEqual(kind(.shortTrack, 1), .accept)
+        XCTAssertEqual(kind(.parallel, 0, lane: true), .accept)
+        XCTAssertEqual(kind(.parallel, 0, lane: false), .noLane)
+        XCTAssertEqual(kind(.ski, 1, timed: true, same: true), .accept)
+        XCTAssertEqual(kind(.ski, -3), .accept)
+        XCTAssertEqual(kind(.ski, 20, timed: true), .repeatFinish)
+        XCTAssertEqual(UncountedBlock.window, 5)
+    }
+
+    func testParkDoesNotSeatACloseImpulse() {
+        let st = store()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_100)
+        XCTAssertFalse(st.parkFinish(line: "30.00", at: t0, variant: .ski, hasLane: false, athlete: 1, startedAt: nil))
+        XCTAssertTrue(st.items.isEmpty)
+        XCTAssertTrue(st.uncounted.isEmpty)
+        XCTAssertEqual(st.lastValidFinish, t0)
+        XCTAssertTrue(st.parkFinish(line: "31.00", at: t0.addingTimeInterval(4), variant: .ski, hasLane: false, athlete: nil, startedAt: nil))
+        XCTAssertTrue(st.items.isEmpty)
+        XCTAssertEqual(st.uncounted.count, 1)
+        XCTAssertEqual(st.uncounted[0].reason, "блок 5 с")
+        XCTAssertEqual(st.uncounted[0].clock.count, 8)
+        // Ровно 5 с от годного — следующий годный, не лента.
+        XCTAssertFalse(st.parkFinish(line: "32.00", at: t0.addingTimeInterval(5), variant: .ski, hasLane: false, athlete: nil, startedAt: nil))
+        XCTAssertEqual(st.uncounted.count, 1)
+        let saved = st.assignUncounted(st.uncounted[0].id, bib: 7, mode: "Лыжи")
+        XCTAssertEqual(saved?.athlete, 7)
+        XCTAssertEqual(saved?.manual, true)
+        XCTAssertTrue(saved?.manualFrom?.contains("не в зачёт") == true)
+        XCTAssertTrue(st.uncounted.isEmpty)
+        XCTAssertEqual(st.items.filter { $0.athlete == 7 }.count, 1)
+    }
+
+    func testRepeatFinishAndSamePairAndParallelLane() {
+        let st = store()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_200)
+        st.consider("30.00", athlete: 5, mode: "Лыжи", lastCommand: nil, now: t0)
+        st.noteValidFinish(at: t0)
+        XCTAssertFalse(st.parkFinish(line: "30.00", at: t0.addingTimeInterval(1), variant: .ski, hasLane: false,
+                                     athlete: 5, startedAt: t0.addingTimeInterval(-2)))
+        XCTAssertTrue(st.uncounted.isEmpty)
+        XCTAssertEqual(st.items.count, 1)
+        XCTAssertTrue(st.parkFinish(line: "40.00", at: t0.addingTimeInterval(30), variant: .ski, hasLane: false,
+                                    athlete: 5, startedAt: t0.addingTimeInterval(-2)))
+        XCTAssertEqual(st.uncounted.first?.reason, "повторный финиш")
+        XCTAssertEqual(st.items.count, 1)
+        XCTAssertTrue(st.parkFinish(line: "12.00", at: t0, variant: .parallel, hasLane: false, athlete: nil, startedAt: nil))
+        XCTAssertEqual(st.uncounted.first?.reason, "нет дорожки")
+        let clock = st.lastValidFinish
+        XCTAssertFalse(st.parkFinish(line: "11.00", at: t0.addingTimeInterval(1), variant: .parallel, hasLane: true, athlete: 1, startedAt: nil))
+        XCTAssertEqual(st.lastValidFinish, clock)
+        st.startNewTraining(deletePrevious: false, now: t0.addingTimeInterval(100))
+        XCTAssertTrue(st.uncounted.isEmpty)
+        XCTAssertNil(st.lastValidFinish)
+    }
+
+    func testSwapKeepsTimesAndMarksBothRows() {
+        let st = store()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_300)
+        let a = st.consider("30.00", athlete: 1, mode: "m", lastCommand: nil, now: t0)!
+        let b = st.consider("31.00", athlete: 2, mode: "m", lastCommand: nil, now: t0.addingTimeInterval(1))!
+        XCTAssertTrue(st.swap(a.id, withBib: 2))
+        let left = st.items.first { $0.id == a.id }!
+        let right = st.items.first { $0.id == b.id }!
+        XCTAssertEqual(left.athlete, 2)
+        XCTAssertEqual(right.athlete, 1)
+        XCTAssertEqual(left.text, "30.00")
+        XCTAssertEqual(right.text, "31.00")
+        XCTAssertEqual(left.manual, true)
+        XCTAssertEqual(right.manual, true)
+        XCTAssertFalse(st.swap(a.id, withBib: 404))
+    }
+
+    func testHeatGapLine() {
+        let a = LaneClock(lane: 1, name: "Дорожка 1", seconds: 31.48)
+        let b = LaneClock(lane: 2, name: "Дорожка 2", seconds: 31.80)
+        XCTAssertEqual(HeatGap.cardLine([a, b]), "дорожка 1 быстрее на 0,32")
+        XCTAssertEqual(HeatGap.protocolLine([a, b]), "Дорожка 1 31.48, Дорожка 2 31.80 — дорожка 1 быстрее на 0,32")
+        XCTAssertEqual(HeatGap.cardLine([a, LaneClock(lane: 2, name: "Дорожка 2", seconds: 31.48)]),
+                       "дорожка 1 и дорожка 2 — одинаковое время")
+        XCTAssertNil(HeatGap.cardLine([a]))
+        let c = LaneClock(lane: 3, name: "Дорожка 3", seconds: 32.00)
+        XCTAssertEqual(HeatGap.cardLine([c, b, a]), "дорожка 1 быстрее на 0,32")
+        XCTAssertTrue(HeatGap.protocolLine([a, b, c])?.hasPrefix("Дорожка 1 31.48, Дорожка 2 31.80, Дорожка 3 32.00") == true)
+    }
+
+    func testBeamCheckConsumesOnlyCrossings() {
+        let check = BeamCheck.shared
+        check.close()
+        let before = check.hits
+        XCTAssertFalse(check.absorb("Fin: 00-00-01-00"))
+        check.on = true
+        XCTAssertTrue(check.absorb("Fin: 00-00-01-00"))
+        XCTAssertTrue(check.absorb("Start 3"))
+        XCTAssertFalse(check.absorb("Ver=3.3"))
+        XCTAssertEqual(check.hits, before + 2)
+        XCTAssertTrue(check.status().hasPrefix("Луч жив"))
+        check.close()
+        XCTAssertFalse(check.on)
+        XCTAssertFalse(check.absorb("Start 1"))
+    }
+
+    /// 17.12.2026: кнопка меняла только флаг, датчик не взводился и о пересечениях молчал.
+    func testBeamCheckArmsSensor() {
+        let check = BeamCheck.shared
+        let ble = BLEManager()
+        ble.demoMode = true
+        check.begin(ble)
+        XCTAssertTrue(check.on)
+        XCTAssertEqual(check.hits, 0)
+        let armed = expectation(description: "#T ушла на датчик")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            XCTAssertEqual(ble.lastSensorCommand?.text, Cmd.sync)
+            armed.fulfill()
+        }
+        wait(for: [armed], timeout: 3)
+        XCTAssertFalse(check.absorb("Invalid action"))
+        XCTAssertTrue(check.refused)
+        XCTAssertTrue(check.absorb("Start 1"))
+        XCTAssertFalse(check.refused)
+        XCTAssertEqual(check.waiting, .finish)
+        XCTAssertTrue(check.absorb("Fin: 00-00-05-00"))
+        XCTAssertEqual(check.waiting, .start)
+        ble.demoMode = true   // новый BLEManager сам пошёл подключаться по Wi-Fi и вышел из демо
+        check.finish(ble)
+        XCTAssertFalse(check.on)
+        XCTAssertEqual(ble.lastSensorCommand?.text, Cmd.reset)
+        ble.demoMode = false
+    }
+
+    func testBeamCheckSaysWhyBlocked() {
+        func why(connected: Bool = true, observer: Bool = false, watching: Bool = false, riders: Bool = false,
+                 pult: Bool = false, busy: Bool = false) -> String? {
+            BeamCheck.blocked(connected: connected, observer: observer, watching: watching, riders: riders,
+                              pultBusy: pult, sensorBusy: busy)
+        }
+        XCTAssertNil(why())
+        XCTAssertNotNil(why(connected: false))
+        XCTAssertNotNil(why(observer: true))
+        XCTAssertNotNil(why(watching: true))
+        XCTAssertNotNil(why(riders: true))
+        XCTAssertNotNil(why(pult: true))
+        XCTAssertNotNil(why(busy: true))
+    }
+}
+
+final class SessionLogTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUp() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func testOnlyDaysTheAppWrote() throws {
+        let store = SessionLog(folder: folder)
+        XCTAssertTrue(store.days().isEmpty)
+        XCTAssertNil(store.export(day: "2026-12-15"))
+        var c = DateComponents()
+        c.calendar = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone.current
+        c.year = 2026; c.month = 12; c.day = 15; c.hour = 10; c.minute = 0; c.second = 1
+        let day = c.date!
+        let earlier = c.calendar!.date(byAdding: .day, value: -1, to: day)!
+        store.append(LogLine(date: day, kind: .info, text: "приложение запущено"))
+        store.append(LogLine(date: day.addingTimeInterval(3), kind: .error, text: "Связь\nпотеряна"))
+        store.append(LogLine(date: earlier, kind: .sent, text: "#T"))
+        FileManager.default.createFile(atPath: store.file("2026-01-01").path, contents: Data())
+        XCTAssertEqual(store.days(), [store.key(day), store.key(earlier)])
+        XCTAssertFalse(store.days().contains("2026-01-01"))
+        XCTAssertTrue(store.text(day: store.key(day)).contains("приложение запущено"))
+        XCTAssertTrue(store.text(day: store.key(day)).contains("Связь потеряна"))
+        XCTAssertFalse(store.text(day: store.key(day)).contains("\nпотеряна"))
+        let tail = store.tail(day: store.key(day), maxLines: 1)
+        XCTAssertEqual(tail.count, 1)
+        XCTAssertEqual(tail[0].kind, .error)
+        XCTAssertEqual(tail[0].text, "Связь потеряна")
+        let sent = store.tail(day: store.key(earlier), maxLines: 1)
+        XCTAssertEqual(sent.first?.kind, .sent)
+        XCTAssertEqual(sent.first?.text, "#T")
+        let url = try XCTUnwrap(store.export(day: store.key(day)))
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), store.text(day: store.key(day)))
+        XCTAssertTrue(store.hasEntries(on: day))
+        XCTAssertFalse(store.hasEntries(on: c.calendar!.date(byAdding: .day, value: 1, to: day)!))
+    }
+}

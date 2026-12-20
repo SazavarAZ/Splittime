@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Разделы меню «?» (кнопка вверху слева): инструкции, настройки, датчик.
 enum HubPage: Hashable {
-    case guides, settings, sensor, live, modes
+    case guides, settings, sensor, reports, live, modes
     /// Одна тема настроек — например «Гонка и спортсмены» по плашке «Спортсмены» на «Тренировке».
     case settingsTopic(SettingsTopic)
 }
@@ -95,6 +95,8 @@ struct HubView: View {
                          subtitle: "По темам: гонка, телефон, звук, данные, датчик, мост")
                     tile(.sensor, icon: "dot.radiowaves.left.and.right", title: "Датчик",
                          subtitle: sensorSubtitle)
+                    tile(.reports, icon: "doc.text.fill", title: "Журнал отчетов",
+                         subtitle: "Дни, когда приложение запускалось")
                     tile(.live, icon: "qrcode", title: "Страница для родителей",
                          subtitle: LiveServer.shared.running ? "Страница для родителей включена · QR-код" : "Страница для родителей по QR-коду")
                 }
@@ -114,6 +116,7 @@ struct HubView: View {
                 case .settings: SettingsView()
                 case .settingsTopic(let topic): SettingsView(topic: topic)
                 case .sensor: ConnectView()
+                case .reports: SessionReportsView()
                 case .live: LiveResultsView()
                 case .modes: RaceModesView(embedded: true)
                 }

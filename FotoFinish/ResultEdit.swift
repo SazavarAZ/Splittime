@@ -40,6 +40,8 @@ struct ResultEditSheet: View {
     @State private var timeText = ""
     @State private var status = Status.time
     @State private var loaded = false
+    @State private var swapBib = ""
+    @State private var swapMiss = false
 
     private var bib: Int? { Int(bibText.trimmingCharacters(in: .whitespaces)).flatMap { (1...999).contains($0) ? $0 : nil } }
     private var seconds: Double? { ManualTime.parse(timeText) }
@@ -136,7 +138,27 @@ struct ResultEditSheet: View {
                 } header: {
                     Text("Время или статус")
                 } footer: {
-                    Text("Изменение попадёт в протокол с пометкой «изменено вручную»; исходные номер и время сохраняются у результата.")
+                    Text("Новое время — отдельная кнопка «Сохранить». Оно попадёт в протокол с пометкой «изменено вручную»; исходные номер и время сохраняются у результата.")
+                }
+                if result != nil {
+                    Section {
+                        TextField("Номер", text: $swapBib)
+                            .keyboardType(.numberPad)
+                            .font(.title3.monospacedDigit())
+                        Button {
+                            swapNumbers()
+                        } label: {
+                            Label("Поменять с номером…", systemImage: "arrow.left.arrow.right")
+                        }
+                        .disabled(Int(swapBib).map { (1...998).contains($0) } != true)
+                        if swapMiss {
+                            Text("Такого номера в протоколе нет").font(.footnote).foregroundStyle(Theme.worst)
+                        }
+                    } header: {
+                        Text("Поменять с номером")
+                    } footer: {
+                        Text("Оба времени остаются. Меняются только номера, у обеих строк пометка правки.")
+                    }
                 }
                 if let r = result, r.competition != nil {
                     Section {
@@ -195,5 +217,10 @@ struct ResultEditSheet: View {
                                          mode: session.variant.title)
         }
         dismiss()
+    }
+
+    private func swapNumbers() {
+        guard !SessionRole.isWatching, let r = result, let n = Int(swapBib) else { return }
+        if results.swap(r.id, withBib: n) { dismiss() } else { swapMiss = true }
     }
 }

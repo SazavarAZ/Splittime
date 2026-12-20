@@ -56,9 +56,21 @@ final class ParallelHeat {
     func record(_ r: RaceResult, lane: Int) {}
     func laneIsFromSensor(line: String) -> Bool { false }
     var lanes: [Int] = []
+    var previous: [Int] = []
+    var heatStartedAt: Date? { nil }
+    func writeProtocol(_ source: [Int], into results: ResultsStore) {}
+    func waitingLane(bib: Int) -> Int? { nil }
     struct Lane { var id: Int; var bib: Int; var resultID: UUID? }
     func belongsToPrevious(start: Date) -> Bool { false }
     func previousLane(for line: String) -> Lane? { nil }
     func recordPrevious(_ r: RaceResult, lane: Int) {}
     func hasResult(lane: Int) -> Bool { false }
+}
+
+/// «Проверка луча» на стенде выключена: строки идут в обработку как обычно.
+final class BeamCheck {
+    static let shared = BeamCheck()
+    var on = false
+    func absorb(_ line: String) -> Bool { false }
+    func armLater(_ ble: FakeLink) {}
 }
