@@ -207,7 +207,7 @@ fun ResultsBoardPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit) {
                 if (!watching) BarGroupIcon("trash", items.isNotEmpty(), RaceColors.worst) { confirmClear = true }
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 24.dp)) {
+        LazyColumn(Modifier.weight(1f).readable(), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 24.dp)) {
             item {
                 FormSection(
                     footer = "Номер спортсмена для результата берётся из стартового блока (кто стартовал первым, тот и финишировал), а если стартового блока нет — текущий номер на экране.",

@@ -500,9 +500,10 @@ class JudgeConsole(
         // После шорт-трека датчик мог остаться «№ 1 из 1», хотя режим уже совпадает: номер шлём до #f.
         val needRestore = course.isEmpty() && needsSensorRestore(variant, settings)
         val setup = if (needMode || needShortId || needRestore) modeCommands(variant, settings) else emptyList()
-        val commands = setup + listOf(Cmd.athlete(bib), Cmd.sync)
+        val clear = if (setup.isNotEmpty() && resetBeforeMode()) listOf(Cmd.reset) else emptyList()
+        val commands = clear + setup + listOf(Cmd.athlete(bib), Cmd.sync)
         if (setup.isNotEmpty()) lastAppliedMode = want
-        startSendingUntil = now + 400L * (commands.size - 1) + 400
+        startSendingUntil = now + Cmd.spanMs(commands) + 400
         lastStartTap = now
         course.removeAll { it.bib == bib }
         course.add(Starter(bib, now, null))
@@ -1123,6 +1124,12 @@ class JudgeConsole(
         return list
     }
 
+    /**
+     * Перед сменой режима датчику нужен «Сброс»: пока он держит прошлый результат, на #f отвечает «Invalid action»
+     * и остаётся в старом режиме (живой датчик, прошивка 3.3, 20.12.2026).
+     */
+    fun resetBeforeMode(): Boolean = !demo && course.isEmpty() && resetAllowed()
+
     fun applyMode(): List<String> {
         if (course.isNotEmpty()) {
             banner = "На трассе есть спортсмены — режим датчику не меняю"
@@ -1446,10 +1453,9 @@ class JudgeConsole(
             return emptyList()
         }
         if (variant == RaceVariant.TURN && number != null) {
-            if (takeDisowned(number, at)) return ghostsToDrop()
-            val i = course.indexOfFirst { it.bib == number && it.crossedAt == null }.let { own ->
-                if (own >= 0) own else course.indexOfFirst { it.bib == recBib && it.crossedAt == null }
-            }
+            if (takeDisowned(recBib ?: number, at)) return ghostsToDrop()
+            // Номер спортсмена мост берёт из «#n», он надёжнее числа в «Start N».
+            val i = course.indexOfFirst { it.bib == (recBib ?: turnBib(number, at)) && it.crossedAt == null }
             if (i >= 0) course[i] = course[i].copy(crossedAt = at) else recBib?.let { addMissedStart(it, at) }
             return emptyList()
         }
@@ -1514,6 +1520,8 @@ class JudgeConsole(
         unsure: Boolean,
     ): List<String> {
         if (SensorReply.numBib(line) != null) {
+            val lane = numLaneFinish(line, arrived)
+            if (lane != null) return onFinish(line, lane, arrived, unsure, bridgeSeq = null, explicit = true)
             checkNum(line, arrived)
             return emptyList()
         }
@@ -1576,17 +1584,23 @@ class JudgeConsole(
         // Строка старта опоздала (мост досылает накопленное) — финиш из той же пачки тоже опоздал.
         if (arrived - crossed > 1500) lateBurstUntil = arrived + 1500
         lastStartLineAt = arrived
-        if (variant == RaceVariant.TURN && number != null && takeDisowned(number, crossed)) return ghostsToDrop()
+        val bib = if (variant == RaceVariant.TURN && number != null) turnBib(number, crossed) else null
+        if (bib != null && takeDisowned(bib, crossed)) return ghostsToDrop()
         if (gateArmedForNobody) {
             gateArmedForNobody = false
             stray = arrived to course.filter { it.crossedAt != null }.map { it.bib }.toSet()
             return emptyList()
         }
+        if (variant == RaceVariant.TURN && number != null && bib == null) {
+            stray = arrived to course.filter { it.crossedAt != null }.map { it.bib }.toSet()
+            banner = "Калитку или луч старта прошли без «СТАРТ»: датчик ведёт лишнего, следующие финиши проверьте"
+            return emptyList()
+        }
         val waiting = course.any { it.crossedAt == null && !it.passedOver }
-        if (variant == RaceVariant.TURN && number != null) {
+        if (bib != null) {
             // Подтверждение ставит номер в конец: первым у датчика становится тот, кто ушёл раньше.
-            course.removeAll { it.bib == number }
-            course.add(Starter(number, crossed, crossed))
+            course.removeAll { it.bib == bib }
+            course.add(Starter(bib, crossed, crossed))
             lastIntervalStart = crossed
         } else if (!waiting && !gateArmedForNobody && number != null && number != Cmd.TRIAL_BIB &&
             (pult.waitingGate == number || pult.queue.any { it.bib == number })
@@ -1599,10 +1613,39 @@ class JudgeConsole(
         return emptyList()
     }
 
-    private fun sensorStarted(arrived: Long) {
+    /** Кто ушёл: взведённый последним к этому моменту. */
+    private fun lastArmed(at: Long): Int {
         val waiting: (Starter) -> Boolean = { it.crossedAt == null && !it.passedOver }
-        var i = course.indexOfLast { waiting(it) && it.armedAt <= arrived + 1000 }
-        if (i < 0) i = course.indexOfLast(waiting)
+        val i = course.indexOfLast { waiting(it) && it.armedAt <= at + 1000 }
+        return if (i >= 0) i else course.indexOfLast(waiting)
+    }
+
+    /**
+     * Номер в «Start N» последовательного старта — не всегда спортсмен: прошивка 3.3 после «#n005» и «#n006»
+     * оба раза прислала «Start 1» (живой датчик, 20.12.2026). Верим ему, пока он совпадает с кем-то из ждущих;
+     * иначе ушёл тот, кого взвели последним.
+     */
+    private fun turnBib(number: Int, at: Long): Int? {
+        val armed = course.getOrNull(lastArmed(at))?.bib
+        if (armed == null) {
+            // Ждущих нет: снятый со старта, взведённый пультом или (у наблюдателя) чужой старт. Иначе калитку
+            // открыли без взвода — датчик считает и такой старт («Start 2», «Start 3»), но спортсмена за ним нет.
+            // Работает пульт — его «СТАРТ» мог потеряться по радио: номеру верим, пока он не оказался счётчиком.
+            disownedArm?.let { return it }
+            // Номер из очереди пульта надёжнее его «ждёт калитку»: тот мог уже уйти, а сообщение об этом опоздать.
+            if (pult.queue.any { q -> q.bib == number }) return number
+            pult.waitingGate?.takeIf { g -> course.none { it.bib == g && it.crossedAt != null } }?.let { return it }
+            return number.takeIf { (observer || pult.online) && !turnNumberIsNotBib }
+        }
+        if (!turnNumberIsNotBib && course.any { it.bib == number && it.crossedAt == null }) return number
+        turnNumberIsNotBib = true
+        return armed
+    }
+
+    private var turnNumberIsNotBib = false
+
+    private fun sensorStarted(arrived: Long) {
+        val i = lastArmed(arrived)
         if (i < 0) return
         markCrossed(i, arrived)
         lastIntervalStart = arrived
@@ -2044,6 +2087,21 @@ class JudgeConsole(
 
     /** Для теста: круг из журнала, пришедший раньше уже записанного. */
     internal fun lapForTest(bib: Int, at: Long) = lap(bib, at)
+
+    /**
+     * Параллельный старт: финиш дорожки приходит одной строкой «Num 1 Res: 00:00:16:79», отдельной «Res» нет
+     * (живой датчик, прошивка 3.3, 20.12.2026). В других режимах «Num …» — повтор уже записанного финиша.
+     * Та же строка второй раз (ответ на «?z») или время, уже пришедшее обычной строкой, — повтор и здесь.
+     */
+    private fun numLaneFinish(line: String, now: Long): Double? {
+        if (variant != RaceVariant.PARALLEL || heat.heatStartedAt == null) return null
+        val seconds = (SensorReply.parse(line) as? SensorReply.Finish)?.seconds ?: return null
+        val repeated = results.any {
+            abs(it.at - now) < 900_000 &&
+                (it.raw == line || SensorReply.numBib(it.raw) == null && it.rawSeconds()?.let { s -> abs(s - seconds) < 0.02 } == true)
+        }
+        return seconds.takeIf { !repeated }
+    }
 
     private fun checkNum(line: String, now: Long) {
         val n = SensorReply.numBib(line) ?: return

@@ -312,6 +312,8 @@ object ModeChoice {
     }
 
     /** 3 с после сброса и хвост пачки: 0,4 с между командами и 0,5 с после последней. */
+    fun lockMs(commands: List<String>): Long = 3_000L + Cmd.spanMs(commands) + 500L
+
     fun lockMs(commands: Int): Long = 3_000L + 400L * maxOf(0, commands - 1) + 500L
 }
 

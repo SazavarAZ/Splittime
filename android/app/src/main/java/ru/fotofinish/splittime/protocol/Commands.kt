@@ -29,6 +29,20 @@ object Cmd {
 
     fun group(n: Int) = "#!" + pad(n, 4)
     fun sensorId(number: Int, total: Int) = "#i$number-$total"
+
+    /**
+     * Сколько ждать после команды, прежде чем слать следующую. После смены номера (#i) датчик ещё 2 с отвечает на #f
+     * «Invalid action», через 4 с принимает; после «Сброса» занят 2–3 с (живой датчик, прошивка 3.3, 20.12.2026).
+     */
+    fun pauseAfter(command: String): Long = when {
+        command.startsWith("#i") -> 4_500L
+        command == reset -> 3_000L
+        else -> 400L
+    }
+
+    /** За сколько уйдёт вся пачка: паузы между командами, без хвоста после последней. */
+    fun spanMs(commands: List<String>): Long = commands.dropLast(1).sumOf(::pauseAfter)
+
     fun board(code: Int) = "#b${code.coerceIn(0, 3)}"
     fun width(cm: Int) = "#w" + pad(cm, 3)
     fun mode(raw: Int) = "#f" + pad(raw, 2)

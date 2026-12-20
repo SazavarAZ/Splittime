@@ -3,11 +3,9 @@ package ru.fotofinish.splittime.ui
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.background
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -104,15 +102,7 @@ fun RaceSheet(
         tonalElevation = 0.dp,
     ) {
         androidx.compose.runtime.CompositionLocalProvider(LocalElevated provides true) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .statusBarsPadding()
-                .padding(top = 10.dp)
-                .background(ground ?: sheetGround, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
-                .padding(top = 6.dp),
-        ) {
+        SheetFrame(ground ?: sheetGround, onDismiss) { Column(Modifier.fillMaxSize()) {
             // Шапка листа как на iPhone: «Закрыть»/«Отмена» слева на подложке, «Готово» справа оранжевым.
             val confirm = BarDismiss.isConfirm(dismissLabel)
             IosBar(
@@ -129,7 +119,7 @@ fun RaceSheet(
                     .padding(bottom = 16.dp),
                 content = content,
             )
-        }
+        } }
         }
     }
 }

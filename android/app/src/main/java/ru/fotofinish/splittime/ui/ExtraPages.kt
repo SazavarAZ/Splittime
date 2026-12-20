@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,7 +101,7 @@ fun OnboardingCover(onSkip: () -> Unit, onConnect: () -> Unit, onLater: () -> Un
     var page by remember { mutableIntStateOf(0) }
     val item = FirstRun.pages[page]
     Column(
-        Modifier.fillMaxSize().background(RaceColors.background).padding(24.dp),
+        Modifier.fillMaxSize().background(RaceColors.background).systemBarsPadding().readable().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

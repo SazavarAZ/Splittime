@@ -111,7 +111,7 @@ internal fun ConnectPage(ui: UiState, vm: ConsoleViewModel, onBack: () -> Unit, 
             }
         }
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             LinkStatus(ui, vm)

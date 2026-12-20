@@ -96,7 +96,7 @@ internal fun ModesPage(page: String?, ui: UiState, vm: ConsoleViewModel, onBack:
     Column(Modifier.fillMaxSize()) {
         InlineBar("Режим гонки", onBack = onBack)
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             RaceVariant.entries.forEach { item ->
@@ -115,7 +115,7 @@ private fun ModeSheet(variant: RaceVariant, ui: UiState, vm: ConsoleViewModel, o
         Column(Modifier.fillMaxSize()) {
             IosBar("", leading = { DismissButton("Закрыть", onClose) })
             Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {

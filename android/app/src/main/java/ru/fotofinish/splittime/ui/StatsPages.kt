@@ -303,7 +303,7 @@ internal fun AthleteStatsPage(ui: UiState, results: List<ProtocolEntry>, bib: In
     Column(Modifier.fillMaxSize()) {
         InlineBar(title, onBack = onBack)
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

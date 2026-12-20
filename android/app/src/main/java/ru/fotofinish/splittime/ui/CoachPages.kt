@@ -559,7 +559,7 @@ private fun RemoteStats(ui: UiState, vm: ConsoleViewModel, session: SharedSessio
             } else {
                 Column(Modifier.fillMaxSize()) {
                     IosBar("Статистика", trailing = { BarCapsuleButton("Готово", onClose) })
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (session.results.isEmpty()) Text("Пока нет результатов", color = RaceColors.secondary)
                         else StatsBody(there, session.results, sum, { sum = it; vm.setStatsBySum(it) }) { bib = it }
                     }

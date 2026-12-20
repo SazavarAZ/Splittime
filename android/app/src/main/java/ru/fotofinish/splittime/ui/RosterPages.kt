@@ -78,7 +78,7 @@ internal fun FormScreen(bar: @Composable () -> Unit, content: @Composable Column
     Column(Modifier.fillMaxSize().imePadding()) {
         bar()
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
             content = content,
         )

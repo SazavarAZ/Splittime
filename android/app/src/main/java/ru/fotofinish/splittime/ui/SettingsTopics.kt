@@ -93,7 +93,7 @@ internal fun SettingsTopicPage(topic: String, ui: UiState, vm: ConsoleViewModel,
     Column(Modifier.fillMaxSize()) {
         InlineBar(SettingsTopics.title(topic).orEmpty(), onBack = onBack)
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             when (topic) {

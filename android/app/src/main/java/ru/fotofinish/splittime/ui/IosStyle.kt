@@ -135,6 +135,11 @@ fun SplitTimeTheme(content: @Composable () -> Unit) {
         val bars = androidx.core.view.WindowCompat.getInsetsController(window, view)
         bars.isAppearanceLightStatusBars = !dark
         bars.isAppearanceLightNavigationBars = !dark
+        // До Android 10 полосу кнопок красит приложение, и её цвет шёл от темы системы: белая полоса под тёмным экраном.
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
     }
     MaterialTheme(colorScheme = colors, typography = type, content = content)
 }

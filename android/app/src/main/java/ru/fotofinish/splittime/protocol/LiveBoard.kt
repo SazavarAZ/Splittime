@@ -9,7 +9,9 @@ object LiveBoard {
     const val QUIET_MS = 20L * 60L * 1000L
     const val ENABLED_KEY = "s.liveActivity"
     const val NOTIFICATION_ID = 8
-    const val CHANNEL_ID = "live-board"
+    /** Звук созданного канала поменять нельзя, поэтому беззвучный — под новым именем. */
+    const val CHANNEL_ID = "live-board-quiet"
+    const val OLD_CHANNEL_ID = "live-board"
 
     data class Place(val place: Int, val gap: Double?)
 

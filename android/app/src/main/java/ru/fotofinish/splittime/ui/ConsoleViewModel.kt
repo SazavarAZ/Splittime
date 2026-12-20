@@ -796,7 +796,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch {
                     if (bypass) allowPultStart = true
                     outcome.commands.forEachIndexed { i, cmd ->
-                        if (i > 0) delay(400)
+                        if (i > 0) delay(Cmd.pauseAfter(outcome.commands[i - 1]))
                         send(cmd)
                         publish()
                     }
@@ -909,6 +909,9 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         saveRace()
     }
 
+    /** Время «Отменить» вышло — убрать полосу (`publish` сам проверяет срок). */
+    fun expireUndo() = publish()
+
     fun resetSensor() {
         if (!console.resetAllowed()) {
             console.banner = if (console.pultOwnsStarts()) {
@@ -948,7 +951,18 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun applyMode() {
+    /** [afterReset] — «Сброс» уже ушёл и свои 3 с датчик отстоял. */
+    fun applyMode(afterReset: Boolean = false) {
+        if (!afterReset && console.resetBeforeMode()) {
+            modeBusyUntil = System.currentTimeMillis() + ru.fotofinish.splittime.protocol.ModeChoice.lockMs(console.modeCommands())
+            send(Cmd.reset)
+            publish()
+            viewModelScope.launch {
+                delay(3_000)
+                applyMode(afterReset = true)
+            }
+            return
+        }
         val cmds = console.applyMode()
         savePrefs()
         if (cmds.isEmpty()) {
@@ -957,7 +971,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         }
         sendSequence(cmds)
         viewModelScope.launch {
-            delay(400L * cmds.size + 400)
+            delay(Cmd.spanMs(cmds) + 800)
             send(Cmd.query)
             publish()
         }
@@ -983,7 +997,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (!step.applyVariant && !step.send) return
         if (step.applyVariant) setVariant(variant)
         if (step.holdMs > 0) {
-            modeBusyUntil = System.currentTimeMillis() + step.holdMs
+            modeBusyUntil = System.currentTimeMillis() + ru.fotofinish.splittime.protocol.ModeChoice.lockMs(console.modeCommands(variant))
             publish()
         }
         if (step.clearCourse) {
@@ -993,7 +1007,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             if (step.send) {
                 viewModelScope.launch {
                     delay(3_000)
-                    applyMode()
+                    applyMode(afterReset = true)
                 }
             }
             return
@@ -1907,7 +1921,7 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
         if (commands.isEmpty()) return
         viewModelScope.launch {
             commands.forEachIndexed { i, cmd ->
-                if (i > 0) delay(interval)
+                if (i > 0) delay(maxOf(interval, Cmd.pauseAfter(commands[i - 1])))
                 send(cmd)
                 publish()
             }
@@ -4372,9 +4386,14 @@ class ConsoleViewModel(app: Application) : AndroidViewModel(app) {
             if (Build.VERSION.SDK_INT >= 26) {
                 val channel = NotificationChannel(LiveBoard.CHANNEL_ID, "Экран блокировки", NotificationManager.IMPORTANCE_DEFAULT)
                 channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                // Время на карточке меняется каждую секунду: со звуком канала планшет пищал или вибрировал весь заезд.
+                channel.setSound(null, null)
+                channel.enableVibration(false)
                 manager.createNotificationChannel(channel)
+                manager.deleteNotificationChannel(LiveBoard.OLD_CHANNEL_ID)
             }
             val notification = Notification.Builder(app, LiveBoard.CHANNEL_ID)
+                .setOnlyAlertOnce(true)
                 .setContentTitle(card.title)
                 .setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))

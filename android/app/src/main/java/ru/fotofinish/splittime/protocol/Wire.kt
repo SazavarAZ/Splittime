@@ -435,12 +435,18 @@ sealed class SensorReply {
 object TimeFormat {
     const val MAX_SECONDS = 86_400.0
     private const val SLACK_CS = 0.00001
+    /** «Sum: 00:00:52:08» челнока и шорт-трека: четыре группы, последняя — сотые. Общий разбор брал первые три и терял их. */
+    private val clock4 = Regex("""(?<!\d)(\d{1,2})[-:.](\d{1,2})[-:.](\d{1,2})[-:.,](\d{1,3})(?!\d)""")
     private val loose = Regex("""\d+(?::\d+){0,2}[.,]\d+|\d+(?::\d+){1,2}""")
 
     fun seconds(line: String): Double? {
         val parsed = SensorReply.parse(line)
         if (parsed is SensorReply.Finish) {
             return parsed.seconds.takeIf { it.isFinite() && it < MAX_SECONDS }
+        }
+        clock4.find(line)?.groupValues?.let { g ->
+            val total = g[1].toInt() * 3600 + g[2].toInt() * 60 + g[3].toInt() + g[4].toInt() / 10.0.pow(g[4].length)
+            return total.takeIf { it < MAX_SECONDS }
         }
         val m = loose.find(line) ?: return null
         var total = 0.0

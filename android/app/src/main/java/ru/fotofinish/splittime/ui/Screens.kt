@@ -137,14 +137,7 @@ internal fun SheetPage(onDismiss: () -> Unit, locked: Boolean = false, content: 
         shape = androidx.compose.ui.graphics.RectangleShape,
         tonalElevation = 0.dp,
     ) {
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .statusBarsPadding()
-                .padding(top = 10.dp)
-                .background(RaceColors.background, androidx.compose.foundation.shape.RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
-                .padding(top = 6.dp),
-        ) { content() }
+        SheetFrame(RaceColors.background, onDismiss, locked) { content() }
     }
 }
 
@@ -238,7 +231,9 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
         containerColor = RaceColors.background,
         bottomBar = {
             if (!hideBar && !typing) Column(Modifier.background(RaceColors.card).navigationBarsPadding()) {
-                if (ui.undoText != null) UndoBar(ui, vm)
+                // Планшет боком: «Отменить» и «На трассе» — в одной полосе, иначе они закрывают «СТАРТ».
+                val oneStrip = raceInTwoColumns() && ui.undoText != null && ui.course.isNotEmpty()
+                if (ui.undoText != null && !oneStrip) UndoBar(ui, vm)
                 if (!ui.observer && ui.bridgePhones > 1) {
                     Text(
                         "На вас смотрят ещё ${ui.bridgePhones - 1} устр. — не сворачивайте приложение",
@@ -248,24 +243,21 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                         modifier = Modifier.fillMaxWidth().background(Color(0xFFFFCC00)).padding(vertical = 6.dp),
                     )
                 }
-                if (ui.course.isNotEmpty()) {
+                if (oneStrip) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { OnCourseBar(ui) { tab = JudgeTab.TRAIN.ordinal } }
+                        Box(Modifier.weight(1f)) { UndoBar(ui, vm) }
+                    }
+                } else if (ui.course.isNotEmpty()) {
                     OnCourseBar(ui) { tab = JudgeTab.TRAIN.ordinal }
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(RaceColors.text.copy(alpha = 0.08f)))
+                val lowTablet = isLowTablet()
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                     tabs.forEachIndexed { i, item ->
                         val selected = tab == i
                         val tint = if (selected) RaceColors.accent else RaceColors.secondary
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = 56.dp)
-                                .semantics { this.selected = selected }
-                                .clickable { tab = i }
-                                .padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
+                        val mark: @Composable () -> Unit = {
                             SymbolMark(item.symbol, tint, 24.dp)
                             // Подписи вкладок, как на iPhone, от крупности шрифта в системе не зависят.
                             FitText(
@@ -274,6 +266,21 @@ fun SplitTimeApp(vm: ConsoleViewModel = viewModel()) {
                                 fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { 13.dp.toSp() },
                                 fontWeight = FontWeight.SemiBold,
                             )
+                        }
+                        val press = Modifier.weight(1f).semantics { this.selected = selected }.clickable { tab = i }
+                        if (lowTablet) {
+                            // Подпись рядом со значком, как у iPhone боком: полоса ниже.
+                            Row(
+                                press.height(44.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) { mark() }
+                        } else {
+                            Column(
+                                press.heightIn(min = 56.dp).padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) { mark() }
                         }
                     }
                 }
@@ -613,10 +620,12 @@ private fun TrainingScreen(
         return
     }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).readable(TabletLayout.race).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        GuidesBar(onGuides)
+        // Планшет боком: высоты мало, «?» встаёт в строку состояния — «СТАРТ» виден без прокрутки.
+        val twoColumns = raceInTwoColumns()
+        if (!twoColumns) GuidesBar(onGuides)
         val startNotice = ui.banner?.takeIf { it.contains("999") || it.contains("уже использовал") }
         if (startNotice != null) {
             RaceAlert(
@@ -658,16 +667,21 @@ private fun TrainingScreen(
             )
         }
         Spacer(Modifier.height(4.dp))
-        StatusRow(
-            ui,
-            onDetails = { vm.openReadiness(true) },
-            onWizard = { trainStack = trainStack + "wizard" },
-            onTrial = { trainStack = trainStack + "trial" },
-            onDismissBanner = vm::dismissBanner,
-            onBecomeOperator = vm::becomeOperator,
-            onCheck = vm::readinessAction,
-            onJournal = { vm.loadJournal(true) },
-        )
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (twoColumns) GuidesMark(onGuides)
+            Box(Modifier.weight(1f)) {
+                StatusRow(
+                    ui,
+                    onDetails = { vm.openReadiness(true) },
+                    onWizard = { trainStack = trainStack + "wizard" },
+                    onTrial = { trainStack = trainStack + "trial" },
+                    onDismissBanner = vm::dismissBanner,
+                    onBecomeOperator = vm::becomeOperator,
+                    onCheck = vm::readinessAction,
+                    onJournal = { vm.loadJournal(true) },
+                )
+            }
+        }
         if (!ui.canSend && !ui.demo) StartVerdictCard(ui, vm) { trainStack = trainStack + "wizard" }
         ui.editRight?.let { EditRight(it) }
         if (ui.role != PhoneRole.START || ui.variant == RaceVariant.PARALLEL) {
@@ -684,6 +698,7 @@ private fun TrainingScreen(
         }
         // У параллельного старта свой экран: номера стоят на дорожках. «Я смотрю» — в любом режиме только трасса и табло.
         val lanesScreen = ui.variant == RaceVariant.PARALLEL && ui.role != PhoneRole.WATCH
+        val startPart: @Composable () -> Unit = {
         if (lanesScreen) {
             ModeSetupCard(ui, vm)
             LanesCard(ui, vm)
@@ -691,9 +706,10 @@ private fun TrainingScreen(
             ModeControls(ui, vm)
         }
         if (ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL) {
+            val low = isLowTablet()
             Column(
-                Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(if (low) 12.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (low) 8.dp else 14.dp),
             ) {
             val queueEmpty = ui.queue.isEmpty()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -743,7 +759,8 @@ private fun TrainingScreen(
                 }
             }
             val shown = (ui.queue + ui.athletes).firstOrNull { it.bib == ui.shownBib }
-            BibLine(ui.shownBib, ui.entry.isEmpty() && ui.queueNext != null, shown?.name ?: ui.shownName, shown?.details, ui.gloves) {
+            val bibPart: @Composable () -> Unit = {
+            BibLine(ui.shownBib, ui.entry.isEmpty() && ui.queueNext != null, shown?.name ?: ui.shownName, shown?.details, ui.gloves, low) {
                 if (ui.shownBib != 0) nameEditor = ui.shownBib
             }
             if (ui.entry.isNotEmpty() && ui.shownBib !in ui.athletes.map { it.bib } && ui.shownBib != Cmd.TRIAL_BIB && ui.shownBib != 0) {
@@ -798,7 +815,20 @@ private fun TrainingScreen(
                     }
                 }
             }
-            if (StartTools.keypadShown(showKeypad, queueEmpty)) Keypad(ui.gloves, vm::press)
+            }
+            val keypad = StartTools.keypadShown(showKeypad, queueEmpty)
+            if (twoColumns && keypad) {
+                // Планшет боком: цифры справа от номера — и они, и «СТАРТ» видны без прокрутки.
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (low) 8.dp else 14.dp)) { bibPart() }
+                    Box(Modifier.weight(1f)) {
+                        Keypad(ui.gloves, low = low, onKey = vm::press)
+                    }
+                }
+            } else {
+                bibPart()
+                if (keypad) Keypad(ui.gloves, onKey = vm::press)
+            }
             StartWarnings(ui, vm)
             if (ui.blockers.isNotEmpty()) BlockerCard(ui, vm)
             if (ui.pultBlocked) PultBlockCard(vm)
@@ -807,7 +837,7 @@ private fun TrainingScreen(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = if (ui.gloves) 96.dp else 70.dp)
+                    .heightIn(min = if (ui.gloves) 96.dp else if (low) 56.dp else 70.dp)
                     .alpha(if (canStart) 1f else 0.45f)
                     .clip(RoundedCornerShape(18.dp))
                     .background(accentGradient())
@@ -858,6 +888,8 @@ private fun TrainingScreen(
                 modifier = Modifier.fillMaxWidth().background(RaceColors.card, RaceShape.card).padding(16.dp),
             )
         }
+        }
+        val coursePart: @Composable () -> Unit = {
         if (ui.course.isNotEmpty() && !lanesScreen) CourseCard(ui, now, vm)
         if (ui.role == PhoneRole.WATCH) {
             Row(
@@ -880,9 +912,13 @@ private fun TrainingScreen(
                 trainStack = trainStack + "board"
             }
         }
+        }
+        val queuePart: @Composable () -> Unit = {
         if (ui.role == PhoneRole.START && ui.queue.isNotEmpty() && ui.competitionLine.isEmpty()) {
             QueueRow(ui, vm)
         }
+        }
+        val restPart: @Composable () -> Unit = {
         // «В перчатках» у старта на экране только номер, СТАРТ, «На трассе» и последнее время; остальное — под «Ещё».
         val judgeFocus = ui.gloves && ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL
         val modeCard: @Composable () -> Unit = {
@@ -1053,6 +1089,26 @@ private fun TrainingScreen(
             }
         }
         if (ui.competitionLine.isNotEmpty()) CompetitionCard(ui, vm)
+        }
+        if (twoColumns) {
+            // Планшет боком: слева — кого и чем стартовать, справа — кто на трассе и результаты.
+            val ownStart = ui.role == PhoneRole.START && ui.variant != RaceVariant.PARALLEL
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    startPart()
+                    if (ownStart) queuePart() else coursePart()
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (ownStart) coursePart()
+                    restPart()
+                }
+            }
+        } else {
+            startPart()
+            coursePart()
+            queuePart()
+            restPart()
+        }
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -1439,7 +1495,7 @@ private fun ProtocolScreen(
         }
     LazyColumn(
         state = listState,
-        modifier = Modifier.weight(1f).fillMaxWidth(),
+        modifier = Modifier.weight(1f).readable(TabletLayout.protocol),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1718,7 +1774,7 @@ private fun MoreTabScreen(
             InlineBar("Меню", onBack = if (hubRoot) null else ({ goBack() })) {
                 BarCapsuleButton("Готово", { if (hubRoot) onHubDone?.invoke() else goBack() })
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 HubMenu.tiles.forEach { row ->
                     val live = when (row.id) {
                         "connect" -> when {
@@ -1769,7 +1825,7 @@ private fun MoreHome(ui: UiState, onOpen: (String) -> Unit) {
     val tiles = MoreMenu.tiles(ui.pultSeen)
     Column(Modifier.fillMaxSize()) {
     InlineBar("Ещё", onGuides = { onOpen("hub") })
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         tiles.filter { it.wide }.forEach { row ->
             WideTile(row.title, moreSubtitle(ui, row.id, row.subtitle), row.symbol) { onOpen(row.id) }
         }
@@ -1814,7 +1870,7 @@ private fun SettingsHome(ui: UiState, onBack: () -> Unit, onOpen: (String) -> Un
     Column(Modifier.fillMaxSize()) {
         InlineBar("Настройки", onBack = onBack) { StatusBadge(ui) }
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             GroupedSection(
@@ -1843,7 +1899,7 @@ internal fun InfoPage(
     Column(Modifier.fillMaxSize()) {
         InlineBar(title, onBack = onBack, trailing = trailing)
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) { content() }
     }
@@ -2109,7 +2165,7 @@ private fun StatusDot(caption: String, symbol: String, color: Color) {
 }
 
 @Composable
-private fun BibLine(bib: Int, fromList: Boolean, name: String?, details: String?, gloves: Boolean, onName: () -> Unit) {
+private fun BibLine(bib: Int, fromList: Boolean, name: String?, details: String?, gloves: Boolean, low: Boolean = false, onName: () -> Unit) {
     val ink = if (fromList) RaceColors.text.copy(alpha = 0.75f) else RaceColors.text
     Row(
         Modifier.fillMaxWidth().background(RaceColors.background, RoundedCornerShape(16.dp)).padding(vertical = 4.dp),
@@ -2118,7 +2174,7 @@ private fun BibLine(bib: Int, fromList: Boolean, name: String?, details: String?
     ) {
         Text("№", color = RaceColors.secondary, fontSize = 34.sp, fontWeight = FontWeight.Bold, fontFamily = RaceType.face, maxLines = 1, softWrap = false)
         Spacer(Modifier.width(8.dp))
-        DigitText(if (bib == 0) "—" else Cmd.pad(bib, 3), if (gloves) 104.sp else 86.sp, ink)
+        DigitText(if (bib == 0) "—" else Cmd.pad(bib, 3), if (low) 64.sp else if (gloves) 104.sp else 86.sp, ink)
     }
     if (!name.isNullOrBlank()) {
         Column(Modifier.fillMaxWidth().clickable(onClick = onName), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2332,15 +2388,15 @@ private fun CheckRow(check: ReadinessCheck, vm: ConsoleViewModel) {
 }
 
 @Composable
-private fun Keypad(gloves: Boolean, onKey: (String) -> Unit) {
+private fun Keypad(gloves: Boolean, low: Boolean = false, onKey: (String) -> Unit) {
     val rows = listOf(
         listOf("1", "2", "3"),
         listOf("4", "5", "6"),
         listOf("7", "8", "9"),
         listOf("C", "0", "⌫"),
     )
-    val gap = if (gloves) 12.dp else 10.dp
-    val keyHeight = if (gloves) 80.dp else 60.dp
+    val gap = if (gloves) 12.dp else if (low) 8.dp else 10.dp
+    val keyHeight = if (gloves) 80.dp else if (low) 42.dp else 60.dp
     val keySize = if (gloves) 40.sp else 30.sp
     Column(verticalArrangement = Arrangement.spacedBy(gap), modifier = Modifier.fillMaxWidth()) {
         rows.forEach { row ->
@@ -2486,10 +2542,12 @@ internal fun barStatus(crossedAt: Long?, now: Long): String {
 private fun UndoBar(ui: UiState, vm: ConsoleViewModel) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(ui.undoUntil) {
-        while (ui.undoText != null) {
-            now = System.currentTimeMillis()
+        while (now <= ui.undoUntil) {
             delay(100)
+            now = System.currentTimeMillis()
         }
+        // Без этого полоса висела до следующего события: отменять уже нечего, а место она занимает.
+        vm.expireUndo()
     }
     val left = (ui.undoUntil - now).coerceAtLeast(0)
     val fraction = if (ui.undoUntil == 0L) 0f else (left / 5000f).coerceIn(0f, 1f)
@@ -2736,7 +2794,7 @@ private fun JoinTrainingSheet(
                 return@Column
             }
             IosBar("Идёт тренировка", leading = { BarCapsuleButton("Закрыть", onDismiss) })
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("На мосту уже идёт тренировка — ею управляет другой телефон.", color = RaceColors.secondary, fontSize = 17.sp, lineHeight = 22.sp)
                 JoinCard(
                     "Смотреть текущую тренировку", "eye",
@@ -2831,14 +2889,11 @@ private fun GoalRow(ui: UiState, vm: ConsoleViewModel) {
         enabled = bib != 0,
         modifier = Modifier.heightIn(min = 28.dp).fillMaxWidth(),
     ) {
-        Text(
+        FitText(
             ui.goalLine.ifEmpty { "Поставить цель на заезд" },
             color = RaceColors.accent,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
         )
     }
     target?.let { GoalSheet(ui, vm, it) { target = null } }
@@ -2994,7 +3049,7 @@ private fun BackupPage(vm: ConsoleViewModel, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         InlineBar(DataBackup.TITLE, onBack = onBack)
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             FormSection(DataBackup.SAVE_HEADER, DataBackup.SAVE_FOOTER) {
@@ -3043,20 +3098,26 @@ private fun TrainingHome(
     onGuides: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).readable().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        GuidesBar(onGuides)
-        StatusRow(
-            ui,
-            onDetails = { vm.openReadiness(true) },
-            onWizard = onWizard,
-            onTrial = onTrial,
-            onDismissBanner = vm::dismissBanner,
-            onBecomeOperator = vm::becomeOperator,
-            onCheck = vm::readinessAction,
-            onJournal = { vm.loadJournal(true) },
-        )
+        val low = isLowTablet()
+        if (!low) GuidesBar(onGuides) else Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (low) GuidesMark(onGuides)
+            Box(Modifier.weight(1f)) {
+                StatusRow(
+                    ui,
+                    onDetails = { vm.openReadiness(true) },
+                    onWizard = onWizard,
+                    onTrial = onTrial,
+                    onDismissBanner = vm::dismissBanner,
+                    onBecomeOperator = vm::becomeOperator,
+                    onCheck = vm::readinessAction,
+                    onJournal = { vm.loadJournal(true) },
+                )
+            }
+        }
         if (!ui.demo) StartVerdictCard(ui, vm, onWizard)
         if (ui.autoEndedAt > 0L) {
             AutoEndedCard(ui, vm)
@@ -3233,7 +3294,7 @@ internal fun ConditionsPage(vm: ConsoleViewModel, onBack: () -> Unit, at: Long? 
                 )
                 Text(partLine, color = RaceColors.secondary, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), textAlign = TextAlign.Center)
                 Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp),
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(top = 8.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     FormSection("Трасса") { field(ProtocolMenu.TRACK_HINT, track, lines = 4) { track = it } }

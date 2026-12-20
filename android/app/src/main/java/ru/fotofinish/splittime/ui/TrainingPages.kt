@@ -117,7 +117,7 @@ internal fun TodayPage(
                     modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp),
                 )
                 Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     CompetitionCard(ui, vm)
@@ -137,7 +137,7 @@ internal fun TodayPage(
 @Composable
 internal fun ColumnScope.FormColumn(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp),
+        Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
         content = content,
     )
@@ -317,7 +317,7 @@ internal fun NewSessionPage(
                 return@Column
             }
             Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).readable().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 RolePicker(ui, vm)
