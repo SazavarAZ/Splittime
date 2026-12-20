@@ -218,6 +218,8 @@ struct FotoFinishApp: App {
         // Финиши пульта, уже принятые: пульт повторяет событие, если подтверждение моста потерялось, а мост после
         // перезагрузки (или долгой пачки сообщений) не узнаёт повтор — второй «F» давал вторую запись (стенд 08.12.2026).
         var seenPultFinishes: [(key: String, at: Date)] = []
+        // Финиши дорожек из строк «Num …»: датчик повторяет их, например, в ответ на «?z».
+        var seenNumFinishes: [(line: String, at: Date, id: UUID?)] = []
 
         // Голосом: время, место среди спортсменов этой попытки / тренировки.
         let announce: (RaceResult) -> Void = { [weak store] r in
@@ -390,8 +392,15 @@ struct FotoFinishApp: App {
         // Проверка радио делает сброс датчика — во время забега её не запускаем.
         manager.raceInProgress = { [weak race] in !(race?.onCourse.isEmpty ?? true) }
 
-        manager.onSensorLine = { [weak manager, weak store, weak race, weak lanes] line in
+        manager.onSensorLine = { [weak manager, weak store, weak race, weak lanes] raw in
             guard let ble = manager, let results = store, let session = race else { return }
+            var line = raw
+            // Параллельный старт: финиш дорожки приходит только строкой «Num 1 Res: …» (живой датчик, 20.12.2026).
+            var numFinish = false
+            if session.variant == .parallel, lanes?.heatStartedAt != nil {
+                seenNumFinishes.removeAll { Date().timeIntervalSince($0.at) > 900 }
+                if let finish = results.parallelNumFinish(raw, seen: seenNumFinishes) { line = finish; numFinish = true }
+            }
             // «Num … Fin: …» — только сверка номера с уже записанным финишем, ни нового финиша, ни сдвига
             // трассы, ни пробного заезда (аудит 07.12.2026).
             if results.checkNumLine(line) { return }
@@ -430,13 +439,21 @@ struct FotoFinishApp: App {
                 // с ней одной пачкой, тоже опоздал: его момент считается от старта, а не от прихода.
                 if received.timeIntervalSince(crossed) > SensorStartClock.lateAfter { session.noteLateLine(at: received) }
                 session.noteStartLine(at: received)
-                if session.variant == .turn, let number, session.takeDisownedStart(number, at: crossed) {
+                // Число в «Start N» бывает счётчиком датчика, а не номером (живой датчик, 20.12.2026).
+                let turnBib: Int? = session.variant == .turn ? number.flatMap {
+                    session.turnBib($0, at: crossed, pultGate: ble.pult.waitingGate, pultQueue: ble.pult.queue.map(\.bib),
+                                    observer: ble.isBridgeObserver || ble.pult.online)
+                } : nil
+                if let turnBib, session.takeDisownedStart(turnBib, at: crossed) {
                     // Датчик был взведён на номер убранного «Не стартовал»: пересечение ничьё, у датчика его снимем.
                     dropSensorGhosts()
-                } else if session.variant == .turn, let number {
+                } else if let turnBib {
                     // Последовательный старт: номер уже в очереди. Живая строка только отмечает пересечение
                     // на его месте. `started` ставил бы его в конец и писал в блок «номер + 1».
-                    session.liveTurnStart(number, at: crossed)
+                    session.liveTurnStart(turnBib, at: crossed)
+                } else if session.variant == .turn, number != nil {
+                    // Калитку открыли без взвода: спортсмена за этим стартом нет.
+                    session.noteStrayStart(at: crossed)
                 } else if !session.hasWaitingStarter, !session.gateArmedForNobody, let number, number != TrialRun.bib,
                           ble.pult.waitingGate == number || ble.pult.queue.contains(where: { $0.bib == number }) {
                     // Старты ведёт пульт, а его «S» нет: пульт был без радио и строку не получил (мост её выбросил) или
@@ -539,6 +556,7 @@ struct FotoFinishApp: App {
             let saved = results.consider(line, athlete: athlete, mode: session.variant.title,
                                          lastCommand: ble.lastSensorCommand, now: finishedAt, demo: ble.demoMode)
             guard let saved else { return }
+            if numFinish { seenNumFinishes.append((raw, Date(), saved.id)) }
             // Номер под сомнением — пометка «Проверить номер» с причиной.
             var note: String?
             if parallel, fromPreviousHeat {

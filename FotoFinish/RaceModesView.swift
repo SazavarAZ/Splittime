@@ -183,9 +183,11 @@ struct ModeInfoSheet: View {
         if didReset {
             // После сброса датчик 2–3 с занят: команды режима — через 3 с, «СТАРТ» до тех пор закрыт.
             ble.sendModeAfterReset(setup, mode: doSetup ? variant.timerMode.rawValue : nil)
+        } else if doSetup, session.onCourse.isEmpty {
+            ble.applySensorMode(setup, mode: variant.timerMode.rawValue)
         } else if doSetup {
             ble.sendSequence(setup)
-            ble.assumeSensorMode(variant.timerMode.rawValue)
+            ble.assumeSensorMode(variant.timerMode.rawValue, sending: Cmd.span(setup))
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         dismiss()
@@ -405,8 +407,7 @@ struct ModeSetupCard: View {
                 }
 
                 Button {
-                    ble.sendSequence(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total))
-                    ble.assumeSensorMode(variant.timerMode.rawValue)
+                    ble.applySensorMode(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total), mode: variant.timerMode.rawValue)
                 } label: {
                     Label("Настроить датчик на этот режим", systemImage: "slider.horizontal.3")
                         .frame(maxWidth: .infinity)

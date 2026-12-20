@@ -1136,8 +1136,9 @@ struct SkiRaceView: View {
                 .font(.subheadline)
             if canSend {
                 Button("Вернуть номер датчика") {
-                    ble.sendSequence(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total, includePending: true))
-                    ble.assumeSensorMode(variant.timerMode.rawValue)   // и через 3 с перечитать настройки датчика
+                    // Сброс, режим и через 3 с после них — перечитать настройки датчика.
+                    ble.applySensorMode(ModeSetup.apply(variant, sensorTotal: ble.sensorConfig?.total, includePending: true),
+                                        mode: variant.timerMode.rawValue)
                 }
                 .buttonStyle(.borderedProminent)
             } else {
@@ -1405,7 +1406,9 @@ struct SkiRaceView: View {
         let pending = ModeSetup.needsRestore(for: variant, sensorTotal: sensorTotal, includePending: true) && session.onCourse.isEmpty
         if modeRaw != want || ModeSetup.needsRestore(for: variant, sensorTotal: sensorTotal) || pending || (sensorMode != nil && sensorMode != want) {
             setup = ModeSetup.apply(variant, sensorTotal: sensorTotal, includePending: session.onCourse.isEmpty)
-            ble.assumeSensorMode(want)
+            // Датчик с прошлым результатом режим не меняет — на пустой трассе сначала сброс.
+            if session.onCourse.isEmpty { setup.insert(Cmd.reset, at: 0) }
+            ble.assumeSensorMode(want, sending: Cmd.span(setup + [Cmd.athlete(number), Cmd.sync]))
         }
         BeamCheck.shared.close()
         athlete = number
@@ -1414,7 +1417,7 @@ struct SkiRaceView: View {
         let orderBefore = queueOrderRaw
         let nextBefore = session.nextBib
         let commands: [String] = setup + [Cmd.athlete(number), Cmd.sync]
-        startSendingUntil = Date().addingTimeInterval(0.4 * Double(commands.count - 1) + 0.4)
+        startSendingUntil = Date().addingTimeInterval(Cmd.span(commands) + 0.4)
         ble.sendSequence(commands)
         session.started(number)
         // «Стартовать всё равно» поверх пульта — на один старт: следующий снова закрыт (аудит 07.12.2026).

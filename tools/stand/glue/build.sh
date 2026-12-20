@@ -10,6 +10,8 @@ awk '/^struct TimingSettingsSection/{exit} {print}' $R/Timing.swift | grep -v "^
 cp $R/Protocol.swift $R/Commands.swift $R/RaceSession.swift $L/shim.swift $L/extra.swift $L/settingkey.swift \
    bles_gen.swift stubs3.swift fake.swift glue_gen.swift gen/
 cp "$1" gen/main.swift
+# Судейские правила без экранов (калитка, «не в зачёт», дорожки) — из RaceJudgement.swift до «Проверки луча».
+awk '/^final class BeamCheck/{exit} {print}' $R/RaceJudgement.swift | grep -v '^import SwiftUI\|^import AudioToolbox' > gen/judgement_core.swift
 # Виртуальные часы: каждое «Date()» (текущий момент) — vnow(); остальные конструкторы Date не трогаются.
 python3 - <<'PY'
 import glob, re

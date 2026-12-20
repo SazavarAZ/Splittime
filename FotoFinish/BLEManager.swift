@@ -439,9 +439,10 @@ final class BLEManager: NSObject, ObservableObject {
 
     /// Только что отправили датчику команду режима. Считаем, что он в этом режиме, и тут же
     /// перечитываем настройки: если датчик команду не принял, следующий старт отправит её снова.
-    func assumeSensorMode(_ mode: Int) {
+    /// `sending` — сколько ещё уходят команды режима: настройки перечитываются после них.
+    func assumeSensorMode(_ mode: Int, sending: TimeInterval = 0) {
         if var c = sensorConfig { c.mode = mode; sensorConfig = c }
-        requestSensorConfig(after: 3)
+        requestSensorConfig(after: 3 + sending)
     }
 
     /// Разобрать ответ датчика: запомнить настройки, показать ответ на служебную команду.
@@ -696,13 +697,20 @@ final class BLEManager: NSObject, ObservableObject {
     /// Смена режима после сброса (#c): датчик ещё 2–3 с занят (проверено 25.11, см. `clockPauseAfterReset`),
     /// поэтому команды режима уходят через `clockSettle`; всё это время и до конца пачки «СТАРТ» закрыт —
     /// иначе пришедший следом #f сбросил бы только что взведённый старт (аудит 07.12.2026).
+    /// Режим датчика на пустой трассе. Пока датчик держит прошлый результат, он отвечает на #f «Invalid action»,
+    /// и режим молча не менялся (живой датчик, 20.12.2026) — поэтому сначала сброс.
+    func applySensorMode(_ setup: [String], mode: Int) {
+        send(Cmd.reset)
+        sendModeAfterReset(setup, mode: mode)
+    }
+
     func sendModeAfterReset(_ setup: [String], mode: Int?) {
         sensorSwitching = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.clockSettle) { [weak self] in
             guard let self else { return }
             if !setup.isEmpty { self.sendSequence(setup) }
-            if let mode { self.assumeSensorMode(mode) }
-            let tail: TimeInterval = 0.4 * Double(max(0, setup.count - 1)) + 0.5
+            if let mode { self.assumeSensorMode(mode, sending: Cmd.span(setup)) }
+            let tail: TimeInterval = Cmd.span(setup) + 0.5
             DispatchQueue.main.asyncAfter(deadline: .now() + tail) { [weak self] in self?.sensorSwitching = false }
         }
     }
@@ -1536,8 +1544,8 @@ final class BLEManager: NSObject, ObservableObject {
 
     /// Отправить несколько команд подряд с паузой между ними.
     func sendSequence(_ commands: [String], interval: TimeInterval = 0.4) {
-        for (i, c) in commands.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + interval * Double(i)) { [weak self] in
+        for (c, at) in zip(commands, Cmd.offsets(commands, interval: interval)) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in
                 self?.send(c)
             }
         }

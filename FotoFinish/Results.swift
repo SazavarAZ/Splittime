@@ -1096,6 +1096,22 @@ final class ResultsStore: ObservableObject {
     /// Строка «Num 5 St: … Fin: …» — не новый финиш: номер в ней сверяется с уже записанным результатом
     /// с тем же временем (за последние 15 мин). Не совпал — «Проверить номер». Возвращает true, если это такая строка.
     @discardableResult
+    /// Параллельный старт: финиш дорожки приходит одной строкой «Num 1 Res: …», отдельной «Res» нет — он терялся
+    /// (живой датчик, 20.12.2026). Возвращает строку финиша без «Num N» или nil: не такая строка, та же строка второй
+    /// раз (`seen`) или время, уже пришедшее обычной строкой. `seen` — уже записанные так строки и их записи.
+    func parallelNumFinish(_ line: String, seen: [(line: String, at: Date, id: UUID?)], now: Date = Date()) -> String? {
+        guard SensorReply.numLineBib(line) != nil, case .finish(let secs) = SensorReply.parse(line),
+              let r = line.range(of: #"(?:fin|res)\s*\d{0,3}\s*:"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let fresh = seen.filter { now.timeIntervalSince($0.at) <= 900 }
+        let known = Set(fresh.compactMap(\.id))
+        if fresh.contains(where: { $0.line == line }) { return nil }
+        let repeated = items.contains { item in
+            guard !known.contains(item.id), abs(item.date.timeIntervalSince(now)) < 900, let s = item.rawSeconds else { return false }
+            return abs(s - secs) < 0.02
+        }
+        return repeated ? nil : String(line[r.lowerBound...])
+    }
+
     func checkNumLine(_ line: String, now: Date = Date()) -> Bool {
         guard let n = SensorReply.numLineBib(line) else { return false }
         guard case .finish(let secs) = SensorReply.parse(line) else { return true }

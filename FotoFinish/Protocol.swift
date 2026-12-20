@@ -625,12 +625,22 @@ enum BridgeDiag {
 
 /// Время из ответа датчика: «Fin: 00-00-31-48» → 31.48 с, «00:12.345» → 12.345 с, «1:02,50» → 62.5 с.
 enum TimeParser {
+    /// «Sum: 00:00:52:08» челночного бега: последняя группа — сотые, раньше они терялись (живой датчик, 20.12.2026).
+    private static let clock4 = try! NSRegularExpression(
+        pattern: #"(?<!\d)(\d{1,2})[-:.](\d{1,2})[-:.](\d{1,2})[-:.,](\d{1,3})(?!\d)"#)
     private static let pattern = try! NSRegularExpression(
         pattern: #"\d+(?::\d+){0,2}[.,]\d+|\d+(?::\d+){1,2}"#)
 
     static func seconds(from line: String) -> Double? {
         if case .finish(let s) = SensorReply.parse(line) { return s.isFinite && s < Self.maxSeconds ? s : nil }
         let range = NSRange(line.startIndex..., in: line)
+        if let m = clock4.firstMatch(in: line, range: range) {
+            let g = (1...4).compactMap { Range(m.range(at: $0), in: line).map { String(line[$0]) } }
+            if g.count == 4, let h = Double(g[0]), let min = Double(g[1]), let s = Double(g[2]), let f = Double("0." + g[3]) {
+                let total = h * 3600 + min * 60 + s + f
+                return total < Self.maxSeconds ? total : nil
+            }
+        }
         guard let m = pattern.firstMatch(in: line, range: range),
               let r = Range(m.range, in: line) else { return nil }
         let parts = line[r].replacingOccurrences(of: ",", with: ".").split(separator: ":")
